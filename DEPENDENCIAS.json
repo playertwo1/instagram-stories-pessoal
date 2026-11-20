@@ -1,0 +1,15 @@
+{
+  "purpose": "Manifesto de instalacao (sem executaveis embutidos, sem credenciais)",
+  "system_packages_winget": [
+    {"id": "Python.Python.3.11", "reason": "Interpretador Python 3.11 no Windows", "source": "https://www.python.org/"},
+    {"id": "Rclone.Rclone", "reason": "Leitura do Google Drive e sincronizacao", "source": "https://rclone.org/drive/"},
+    {"id": "Gyan.FFmpeg", "reason": "ffmpeg e ffprobe para verificar videos e gerar thumbnail", "source": "https://ffmpeg.org/"}
+  ],
+  "python_packages": "requirements.txt (instalar via pip em .venv isolado)",
+  "repositories_reference": [
+    "https://github.com/subzeroid/instagrapi",
+    "https://github.com/rclone/rclone"
+  ],
+  "not_required": ["Meta Developers", "API Graph oficial", "Instagram Business", "servidor VPS", "Docker", "WSL", "n8n"],
+  "security": "Nao descarregar executaveis por URLs aleatorias; preferir winget e PyPI; inspecionar codigo antes de executar."
+}

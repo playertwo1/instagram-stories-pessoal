@@ -1,0 +1,6 @@
+# Versoes testadas quanto a disponibilidade nas fontes; upload real precisa de validacao local.
+instagrapi==3.2.18
+python-dotenv>=1.0,<2
+tzdata>=2025.2
+filelock>=3.16,<4
+keyring>=25,<27
