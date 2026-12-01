@@ -2,6 +2,16 @@
 
 **Status:** proposta de implementação e testes. Base inspecionada: `879f5ebbfa98790a4d1bb630d8e6e6a96e8f01f0`. Manter a conta pessoal e a pasta de origem atuais. Aprovar este PR não é aprovar um upload real, login, instalação no PC ou mudança na tarefa agendada.
 
+## Tecnologia decidida
+
+**Python + PySide6/Qt** para a interface e bandeja do Windows; manter **Python** no motor e na CLI, **SQLite** para a fila, histórico e tentativas, e **FFmpeg/ffprobe** para vídeo. O Agendador continua acionando o mesmo motor. PySide6 é dependência opcional da interface. Não reescrever em Rust, não adicionar daemon e não criar outra fila.
+
+## Referência visual
+
+Painel Próximo, exemplos de fila e histórico e um estado alternativo do menu da bandeja. Os exemplos são independentes; um envio incerto bloqueia a publicação real. A imagem é conceitual, com dados fictícios.
+
+![Referência visual da versão 1](referencias/stories-windows-v1.svg)
+
 ## O que Rafael quer fazer
 
 Abrir o ícone da bandeja do Windows, conferir qual vídeo é o próximo, ver o restante da fila, revisar o histórico e publicar o vídeo escolhido para aquela posição sem abrir PowerShell. Não trocar o reprodutor/ordem do Instagram pelo histórico local: a tela mostra operações deste projeto, não Stories publicados fora dele.
