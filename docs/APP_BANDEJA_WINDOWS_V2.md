@@ -4,6 +4,12 @@
 
 **Tecnologia:** Python (motor e interface), PySide6/Qt (bandeja e painel Windows), SQLite (estado persistente) e FFmpeg/ffprobe (render e validação local). A UI usa o mesmo motor e lock que a CLI e a tarefa do Windows; não migrar para Rust nem criar daemon.
 
+## Referência visual
+
+Exemplo de pausa até uma data e vídeo horizontal encaixado numa prévia vertical; gerar cópia local não publica. A imagem é conceitual, com dados fictícios.
+
+![Referência visual da versão 2](referencias/stories-windows-v2.svg)
+
 ## Pausa até uma data
 
 - No menu da bandeja e no painel, oferecer **Pausar até…**. Exibir a data e a próxima execução efetivamente elegível antes da confirmação, em horário de Brasília. Definir início do dia selecionado como fim da pausa; a publicação só volta no próximo disparo normal a partir daí. Mostrar **Pausado até DD/MM** e **Retomar agendamento**.
