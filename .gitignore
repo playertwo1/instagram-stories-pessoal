@@ -19,3 +19,6 @@ rclone.conf
 *.sqlite3
 *.token
 *_secret*.json
+build/
+dist/
+release_dist/

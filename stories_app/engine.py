@@ -1,0 +1,988 @@
+"""Motor estruturado (contrato V1/V2) para leitura segura, publicação confirmada e pausa."""
+from __future__ import annotations
+
+import os
+import shutil
+import sqlite3
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta, timezone
+from pathlib import Path
+from typing import Callable
+from zoneinfo import ZoneInfo
+
+from filelock import FileLock
+
+import stories
+from .sanitizer import classify_error, sanitize_text
+from .scheduler_info import get_start_with_windows, inspect_windows_task
+
+CONTRACT_VERSION = 1
+
+
+@dataclass
+class Clock:
+    """Relógio injetável para testes determinísticos (inclusive virada de meia-noite)."""
+    now_fn: Callable[[], datetime] = stories.local_now
+
+    def local_now(self) -> datetime:
+        dt = self.now_fn()
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=ZoneInfo(stories.TIMEZONE))
+        return dt
+
+    def utc_now_iso(self) -> str:
+        return self.local_now().astimezone(timezone.utc).isoformat(timespec='seconds')
+
+
+def _format_local_dt(iso_utc: str | None, tz_name: str) -> str | None:
+    if not iso_utc:
+        return None
+    try:
+        dt = datetime.fromisoformat(iso_utc.replace('Z', '+00:00'))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(ZoneInfo(tz_name)).strftime('%d/%m/%Y %H:%M')
+    except Exception:
+        return None
+
+
+def _format_local_hhmm(iso_utc: str | None, tz_name: str) -> str | None:
+    if not iso_utc:
+        return None
+    try:
+        dt = datetime.fromisoformat(iso_utc.replace('Z', '+00:00'))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(ZoneInfo(tz_name)).strftime('%H:%M')
+    except Exception:
+        return None
+
+
+def inspect_media_file(path: Path) -> dict:
+    """Inspeção somente leitura com ffprobe e regras do motor. Nunca altera o original."""
+    if not path.is_file():
+        return {
+            'checked': False,
+            'ok': False,
+            'status': 'missing',
+            'orientation': 'desconhecida',
+            'width': 0,
+            'height': 0,
+            'rotation': 0,
+            'duration': 0.0,
+            'size_bytes': 0,
+            'codec': None,
+            'has_audio': False,
+            'issues': ['Arquivo não encontrado no cache local.'],
+            'summary': 'Arquivo ausente no cache local',
+            'needs_framing': False,
+        }
+    try:
+        data = stories.media_probe(path)
+        fmt = data.get('format') or {}
+        duration = float(fmt.get('duration') or 0.0)
+        size_bytes = int(fmt.get('size') or path.stat().st_size)
+        streams = data.get('streams') or []
+        videos = [s for s in streams if s.get('codec_type') == 'video']
+        audios = [s for s in streams if s.get('codec_type') == 'audio']
+        width = height = rotation = 0
+        codec = None
+        if videos:
+            v = videos[0]
+            codec = v.get('codec_name')
+            width, height, rotation = stories.video_display_dimensions(v)
+        if width and height:
+            if abs(width / height - 9 / 16) <= 0.08:
+                orientation = 'vertical'
+            elif width > height:
+                orientation = 'horizontal'
+            elif width == height:
+                orientation = 'quadrado'
+            else:
+                orientation = 'não 9:16'
+        else:
+            orientation = 'desconhecida'
+
+        issues = stories.media_validate(path)
+        only_aspect_issue = (
+            bool(issues)
+            and all('9:16' in item for item in issues)
+            and duration >= 1
+            and duration <= 60
+            and codec == 'h264'
+        )
+        ok = len(issues) == 0
+        status = 'ok' if ok else ('warning' if only_aspect_issue else 'blocked')
+        if ok:
+            summary = f'Vídeo vertical · {width} × {height} · {codec.upper() if codec else "MP4"}'
+        elif only_aspect_issue:
+            summary = f'Vídeo {orientation} ({width} × {height}) · exige enquadramento 9:16 ou ajuste na V2'
+        else:
+            summary = '; '.join(issues)
+        return {
+            'checked': True,
+            'ok': ok,
+            'status': status,
+            'orientation': orientation,
+            'width': width,
+            'height': height,
+            'rotation': rotation,
+            'duration': duration,
+            'size_bytes': size_bytes,
+            'codec': codec,
+            'has_audio': bool(audios),
+            'issues': issues,
+            'summary': summary,
+            'needs_framing': orientation != 'vertical',
+        }
+    except Exception as exc:
+        msg = sanitize_text(str(exc))
+        return {
+            'checked': True,
+            'ok': False,
+            'status': 'blocked',
+            'orientation': 'desconhecida',
+            'width': 0,
+            'height': 0,
+            'rotation': 0,
+            'duration': 0.0,
+            'size_bytes': path.stat().st_size if path.exists() else 0,
+            'codec': None,
+            'has_audio': False,
+            'issues': [msg],
+            'summary': msg,
+            'needs_framing': False,
+        }
+
+
+def compute_next_scheduled_run(
+    now_local: datetime,
+    post_time: str,
+    *,
+    pause_until_day: str | None = None,
+    today_posted: bool = False,
+) -> datetime:
+    """Calcula a próxima execução prevista em horário local (sem inventar se bloqueado)."""
+    hour, minute = map(int, post_time.split(':'))
+    candidate_date = now_local.date()
+    if today_posted or (now_local.hour, now_local.minute) >= (hour, minute):
+        candidate_date = candidate_date + timedelta(days=1)
+    if pause_until_day:
+        resume_d = date.fromisoformat(pause_until_day)
+        if candidate_date < resume_d:
+            candidate_date = resume_d
+    return datetime.combine(candidate_date, time(hour, minute), tzinfo=ZoneInfo(stories.TIMEZONE))
+
+
+def get_pause_state(
+    conn: sqlite3.Connection,
+    *,
+    profile: str | None = None,
+    clock: Clock | None = None,
+    post_time: str | None = None,
+) -> dict:
+    clk = clock or Clock()
+    now_loc = clk.local_now()
+    today = now_loc.date().isoformat()
+    prof = profile or stories.current_profile_name()
+    pause_until_day = stories.get_pause_until(conn, profile=prof)
+    active = bool(pause_until_day and today < pause_until_day)
+    pt = post_time or stories.POST_TIME
+    next_dt = compute_next_scheduled_run(now_loc, pt, pause_until_day=pause_until_day if active else None)
+    display = None
+    if pause_until_day:
+        try:
+            display = date.fromisoformat(pause_until_day).strftime('%d/%m')
+        except ValueError:
+            display = pause_until_day
+    return {
+        'profile': prof,
+        'active': active,
+        'pause_until_day': pause_until_day if active else None,
+        'pause_until_display': display if active else None,
+        'next_eligible_local': next_dt.strftime('%d/%m às %H:%M'),
+        'next_eligible_iso': next_dt.isoformat(),
+    }
+
+
+def set_pause_until(
+    conn: sqlite3.Connection,
+    pause_until_day: str,
+    *,
+    profile: str | None = None,
+    clock: Clock | None = None,
+) -> dict:
+    """Grava pausa durável no SQLite até o início do dia selecionado em Brasília."""
+    target_date = date.fromisoformat(pause_until_day)
+    clk = clock or Clock()
+    now_loc = clk.local_now()
+    if target_date <= now_loc.date():
+        raise ValueError('Escolha uma data futura para pausar o agendamento.')
+    prof = profile or stories.current_profile_name()
+    with conn:
+        conn.execute(
+            '''INSERT INTO profile_settings(profile, pause_until_day, updated_at)
+               VALUES(?, ?, ?)
+               ON CONFLICT(profile) DO UPDATE SET
+                 pause_until_day=excluded.pause_until_day,
+                 updated_at=excluded.updated_at''',
+            (prof, target_date.isoformat(), clk.utc_now_iso()),
+        )
+    return get_pause_state(conn, profile=prof, clock=clk)
+
+
+def clear_pause(conn: sqlite3.Connection, *, profile: str | None = None, clock: Clock | None = None) -> dict:
+    """Remove a pausa sem publicar automaticamente."""
+    clk = clock or Clock()
+    prof = profile or stories.current_profile_name()
+    with conn:
+        conn.execute(
+            '''INSERT INTO profile_settings(profile, pause_until_day, updated_at)
+               VALUES(?, NULL, ?)
+               ON CONFLICT(profile) DO UPDATE SET
+                 pause_until_day=NULL,
+                 updated_at=excluded.updated_at''',
+            (prof, clk.utc_now_iso()),
+        )
+    return get_pause_state(conn, profile=prof, clock=clk)
+
+
+def _format_origin(origin: str | None) -> tuple[str, str]:
+    val = (origin or 'legacy').lower()
+    if val == 'manual':
+        return 'manual', 'Manual'
+    if val == 'scheduled':
+        return 'scheduled', 'Agendada'
+    return 'legacy', 'Legado'
+
+
+def _format_attempt_status(status: str) -> str:
+    return {
+        'posted': 'Publicado',
+        'failed': 'Falhou antes do envio',
+        'unknown': 'Resultado incerto',
+        'claimed': 'Em andamento',
+    }.get(status, status)
+
+
+def get_dashboard_snapshot(
+    conn: sqlite3.Connection,
+    *,
+    page: int = 1,
+    page_size: int = 20,
+    status_filter: str | None = None,
+    date_filter: str | None = None,
+    video_dir: Path | None = None,
+    clock: Clock | None = None,
+    schedule_inspector: Callable[[], dict] | None = None,
+    probe_media: bool = True,
+    root: Path | None = None,
+    session_path: Path | None = None,
+) -> dict:
+    """Consulta 100% somente leitura e sem efeitos colaterais para a bandeja e o painel."""
+    clk = clock or Clock()
+    now_loc = clk.local_now()
+    today = now_loc.date().isoformat()
+    vdir = video_dir or stories.VIDEO_DIR
+    proj_root = root or stories.ROOT
+    sess_path = session_path or stories.SESSION_PATH
+    account = stories.current_profile_name()
+    tz_name = stories.TIMEZONE
+
+    # 1. Estado da rodada atual (SEM chamar ensure_cycle!)
+    cycle_id = stories.current_cycle(conn)
+    cycle_info = None
+    remaining_items: list[dict] = []
+    unavailable_items: list[dict] = []
+    pending_next_cycle: list[dict] = []
+
+    if cycle_id is not None:
+        cyc_row = conn.execute('SELECT id, started_at, completed_at FROM cycles WHERE id=?', (cycle_id,)).fetchone()
+        rows = conn.execute(
+            '''SELECT ci.cycle_id, ci.video_id, ci.position, ci.status, ci.posted_at,
+                      v.filename, v.sha256, v.active
+               FROM cycle_items ci
+               JOIN videos v ON v.id = ci.video_id
+               WHERE ci.cycle_id=?
+               ORDER BY ci.position''',
+            (cycle_id,),
+        ).fetchall()
+        completed_count = 0
+        skipped_count = 0
+        for r in rows:
+            entry = {
+                'cycle_id': r['cycle_id'],
+                'video_id': r['video_id'],
+                'position': r['position'],
+                'status': r['status'],
+                'filename': r['filename'],
+                'sha256': r['sha256'],
+                'active': bool(r['active']),
+                'file_exists': (vdir / r['filename']).is_file(),
+            }
+            if r['status'] == 'posted':
+                completed_count += 1
+            elif r['status'] == 'skipped' or not r['active']:
+                skipped_count += 1
+                unavailable_items.append(entry)
+            else:
+                remaining_items.append(entry)
+
+        # Vídeos ativos que entraram depois e só participam da próxima rodada.
+        extra_rows = conn.execute(
+            '''SELECT v.id, v.filename, v.sha256, v.first_seen_at
+               FROM videos v
+               WHERE v.active = 1
+                 AND v.id NOT IN (SELECT video_id FROM cycle_items WHERE cycle_id=?)
+               ORDER BY lower(v.filename)''',
+            (cycle_id,),
+        ).fetchall()
+        for r in extra_rows:
+            pending_next_cycle.append({
+                'video_id': r['id'],
+                'filename': r['filename'],
+                'sha256': r['sha256'],
+                'first_seen_at': r['first_seen_at'],
+            })
+        cycle_info = {
+            'id': cycle_id,
+            'started_at': cyc_row['started_at'] if cyc_row else None,
+            'started_at_local': _format_local_dt(cyc_row['started_at'], tz_name) if cyc_row else None,
+            'total': len(rows),
+            'completed': completed_count,
+            'remaining': len(remaining_items),
+            'skipped': skipped_count,
+        }
+    else:
+        active_rows = conn.execute(
+            'SELECT id, filename, sha256, first_seen_at FROM videos WHERE active=1 ORDER BY lower(filename)'
+        ).fetchall()
+        for r in active_rows:
+            pending_next_cycle.append({
+                'video_id': r['id'],
+                'filename': r['filename'],
+                'sha256': r['sha256'],
+                'first_seen_at': r['first_seen_at'],
+            })
+
+    # 2. Candidato próximo (somente leitura)
+    next_candidate = None
+    next_row = stories.next_video(conn, cycle_id) if cycle_id is not None else None
+    if next_row is not None:
+        source_path = vdir / next_row['filename']
+        media_info = (
+            inspect_media_file(source_path)
+            if probe_media
+            else {
+                'checked': False,
+                'ok': source_path.is_file(),
+                'status': 'pending' if source_path.is_file() else 'missing',
+                'orientation': 'desconhecida',
+                'width': 0,
+                'height': 0,
+                'rotation': 0,
+                'duration': 0.0,
+                'size_bytes': source_path.stat().st_size if source_path.is_file() else 0,
+                'codec': None,
+                'has_audio': False,
+                'issues': [] if source_path.is_file() else ['Arquivo não encontrado no cache local.'],
+                'summary': 'Verificação pendente' if source_path.is_file() else 'Arquivo ausente no cache local',
+                'needs_framing': False,
+            }
+        )
+        next_candidate = {
+            'identity': {
+                'account': account,
+                'cycle_id': next_row['cycle_id'],
+                'position': next_row['position'],
+                'video_id': next_row['video_id'],
+                'original_sha256': next_row['sha256'],
+            },
+            'cycle_id': next_row['cycle_id'],
+            'video_id': next_row['video_id'],
+            'position': next_row['position'],
+            'total_in_cycle': cycle_info['total'] if cycle_info else 0,
+            'filename': next_row['filename'],
+            'sha256': next_row['sha256'],
+            'path': str(source_path),
+            'account': account,
+            'media_check': media_info,
+        }
+
+    # 3. Histórico paginado e filtros
+    page = max(1, int(page))
+    page_size = max(1, min(100, int(page_size)))
+    where_clauses: list[str] = []
+    params: list[object] = []
+    if status_filter and status_filter != 'all':
+        where_clauses.append('a.status = ?')
+        params.append(status_filter)
+    if date_filter:
+        where_clauses.append('COALESCE(a.observed_local_day, a.local_day) = ?')
+        params.append(date_filter)
+    where_sql = ('WHERE ' + ' AND '.join(where_clauses)) if where_clauses else ''
+    total_history = conn.execute(
+        f'SELECT COUNT(*) AS n FROM attempts a {where_sql}',
+        params,
+    ).fetchone()['n']
+    offset = (page - 1) * page_size
+    hist_rows = conn.execute(
+        f'''SELECT a.*, v.filename, v.sha256
+            FROM attempts a
+            JOIN videos v ON v.id = a.video_id
+            {where_sql}
+            ORDER BY a.id DESC
+            LIMIT ? OFFSET ?''',
+        [*params, page_size, offset],
+    ).fetchall()
+
+    # 4. Bloqueios e tentativas de hoje
+    stuck_row = conn.execute(
+        '''SELECT a.*, v.filename
+           FROM attempts a JOIN videos v ON v.id = a.video_id
+           WHERE a.status IN ('claimed', 'unknown')
+           ORDER BY a.id DESC LIMIT 1'''
+    ).fetchone()
+    today_posted_row = conn.execute(
+        '''SELECT a.*, v.filename
+           FROM attempts a JOIN videos v ON v.id = a.video_id
+           WHERE a.status = 'posted'
+             AND (
+               a.observed_local_day = ?
+               OR (a.observed_local_day IS NULL AND (a.local_day = ? OR a.plausible_end_day = ?))
+             )
+           ORDER BY a.id DESC LIMIT 1''',
+        (today, today, today),
+    ).fetchone()
+
+    history_items = []
+    for r in hist_rows:
+        origin_code, origin_label = _format_origin(r['origin'])
+        err_code, err_msg = classify_error(r['error']) if r['error'] else (None, '')
+        eff_day = r['observed_local_day'] or r['local_day']
+        can_retry = (
+            r['status'] == 'failed'
+            and stuck_row is None
+            and today_posted_row is None
+            and next_candidate is not None
+            and next_candidate['video_id'] == r['video_id']
+        )
+        history_items.append({
+            'id': r['id'],
+            'local_day': r['local_day'],
+            'observed_local_day': r['observed_local_day'],
+            'effective_day': eff_day,
+            'plausible_end_day': r['plausible_end_day'],
+            'cycle_id': r['cycle_id'],
+            'video_id': r['video_id'],
+            'filename': r['filename'],
+            'status': r['status'],
+            'status_label': _format_attempt_status(r['status']),
+            'origin': origin_code,
+            'origin_label': origin_label,
+            'started_at_utc': r['started_at'],
+            'started_at_local': _format_local_dt(r['started_at'], tz_name),
+            'started_hhmm': _format_local_hhmm(r['started_at'], tz_name),
+            'finished_at_utc': r['finished_at'],
+            'observed_at_utc': r['observed_at'],
+            'observed_at_local': _format_local_dt(r['observed_at'], tz_name),
+            'observed_hhmm': _format_local_hhmm(r['observed_at'], tz_name),
+            'resolved_at_utc': r['resolved_at'],
+            'story_pk': r['story_pk'],
+            'error_code': err_code,
+            'error_message': err_msg,
+            'framing_mode': r['framing_mode'],
+            'can_retry_manual': can_retry,
+        })
+
+    # 5. Sync cache & schedule & pause
+    sync_row = conn.execute('SELECT * FROM sync_metadata WHERE id=1').fetchone()
+    last_sync = {
+        'last_attempt_at': sync_row['last_attempt_at'] if sync_row else None,
+        'last_success_at': sync_row['last_success_at'] if sync_row else None,
+        'last_success_local': _format_local_dt(sync_row['last_success_at'], tz_name) if sync_row else None,
+        'stale': bool(sync_row['stale']) if sync_row else False,
+        'error': sanitize_text(sync_row['last_error'], root=proj_root) if (sync_row and sync_row['last_error']) else None,
+    }
+    schedule = schedule_inspector() if schedule_inspector is not None else inspect_windows_task(expected_timezone=tz_name)
+    schedule['start_with_windows'] = get_start_with_windows(proj_root)
+    schedule['configured_post_time'] = stories.POST_TIME
+    pause = get_pause_state(conn, profile=account, clock=clk)
+
+    # 6. Estado consolidado e bloqueios
+    active_count = conn.execute('SELECT COUNT(*) AS n FROM videos WHERE active=1').fetchone()['n']
+    blocking_reason = None
+    session_missing = not sess_path.is_file()
+
+    if stuck_row is not None:
+        o_code, o_label = _format_origin(stuck_row['origin'])
+        blocking_reason = {
+            'code': 'uncertain_attempt',
+            'attempt_id': stuck_row['id'],
+            'status': stuck_row['status'],
+            'filename': stuck_row['filename'],
+            'local_day': stuck_row['local_day'],
+            'plausible_end_day': stuck_row['plausible_end_day'],
+            'started_hhmm': _format_local_hhmm(stuck_row['started_at'], tz_name),
+            'origin': o_code,
+            'origin_label': o_label,
+            'message': 'Possivelmente publicado; confira no Instagram antes de tentar novamente.',
+        }
+        tray_state = 'needs_attention'
+        tray_label = 'Aguardando verificação'
+        today_status = 'attention'
+        headline = 'Precisa de atenção'
+    elif today_posted_row is not None:
+        hhmm = _format_local_hhmm(today_posted_row['observed_at'] or today_posted_row['finished_at'] or today_posted_row['started_at'], tz_name) or '--:--'
+        tray_state = 'ready'
+        tray_label = f'Publicado às {hhmm}'
+        today_status = 'posted'
+        headline = f'Publicado hoje às {hhmm}'
+    elif pause['active']:
+        tray_state = 'paused'
+        tray_label = f'Pausado até {pause["pause_until_display"]}'
+        today_status = 'paused'
+        headline = f'Pausado até {pause["pause_until_display"]}'
+    elif active_count == 0 or next_candidate is None:
+        tray_state = 'no_videos'
+        tray_label = 'Sem vídeos'
+        today_status = 'idle'
+        headline = 'Ordem da próxima rodada ainda não definida' if (cycle_id is None and active_count > 0) else 'Sem vídeos disponíveis na fila'
+        if active_count == 0:
+            blocking_reason = {
+                'code': 'empty_queue',
+                'message': 'Nenhum vídeo MP4 ativo no cache local. Sincronize o Google Drive ou adicione arquivos.',
+            }
+    elif last_sync['stale']:
+        tray_state = 'offline'
+        tray_label = 'Sem conexão'
+        today_status = 'idle'
+        headline = 'Fila em cache (última sincronização falhou)'
+    elif schedule.get('exists') and schedule.get('enabled') and not schedule.get('timezone_mismatch'):
+        next_dt = compute_next_scheduled_run(now_loc, stories.POST_TIME, today_posted=False)
+        tray_state = 'ready'
+        tray_label = f'Próximo previsto às {stories.POST_TIME}'
+        today_status = 'scheduled'
+        day_label = 'hoje' if next_dt.date() == now_loc.date() else next_dt.strftime('%d/%m')
+        headline = f'Próximo previsto {day_label} às {stories.POST_TIME}'
+    else:
+        tray_state = 'ready'
+        tray_label = 'Pronto'
+        today_status = 'idle'
+        headline = 'Pronto para prévia e confirmação manual'
+
+    if session_missing and blocking_reason is None:
+        session_warning = 'Sessão do Instagram ainda não validada neste computador (faça login pela CLI oficial antes de publicar).'
+    else:
+        session_warning = None
+
+    queue_empty_msg = None
+    if cycle_id is None:
+        queue_empty_msg = (
+            'Ordem da próxima rodada ainda não definida'
+            if active_count > 0
+            else 'Sem vídeos no cache'
+        )
+
+    return {
+        'version': CONTRACT_VERSION,
+        'generated_at_utc': clk.utc_now_iso(),
+        'timezone': tz_name,
+        'local_now': now_loc.isoformat(timespec='seconds'),
+        'account': account,
+        'tray_state': tray_state,
+        'tray_label': tray_label,
+        'today_status': today_status,
+        'headline': headline,
+        'cycle': cycle_info,
+        'next_candidate': next_candidate,
+        'queue': {
+            'remaining': remaining_items,
+            'unavailable': unavailable_items,
+            'pending_next_cycle': pending_next_cycle,
+            'empty_message': queue_empty_msg,
+        },
+        'history': {
+            'items': history_items,
+            'page': page,
+            'page_size': page_size,
+            'total': total_history,
+            'status_filter': status_filter or 'all',
+            'date_filter': date_filter,
+        },
+        'schedule': schedule,
+        'pause': pause,
+        'last_sync': last_sync,
+        'blocking_reason': blocking_reason,
+        'session_ready': not session_missing,
+        'session_warning': session_warning,
+    }
+
+
+def sync_queue(
+    conn: sqlite3.Connection,
+    *,
+    video_dir: Path | None = None,
+    lock_path: Path | None = None,
+    drive_sync_fn: Callable[[], None] | None = None,
+    clock: Clock | None = None,
+) -> dict:
+    """Sincroniza Drive -> cache e atualiza inventário sob lock, preservando cache em erro de rede."""
+    clk = clock or Clock()
+    vdir = video_dir or stories.VIDEO_DIR
+    lpath = lock_path or (stories.STATE_DIR / 'process.lock')
+    lpath.parent.mkdir(parents=True, exist_ok=True)
+    sync_fn = drive_sync_fn or stories.sync_drive
+    with FileLock(str(lpath), timeout=0):
+        try:
+            sync_fn()
+            count = stories.sync_files(conn, vdir)
+            stories.record_sync_status(conn, True, when_utc=clk.utc_now_iso())
+            return {'ok': True, 'count': count, 'message': f'Fila atualizada: {count} vídeo(s) no cache.'}
+        except Exception as exc:
+            code, msg = classify_error(exc)
+            stories.record_sync_status(conn, False, msg, when_utc=clk.utc_now_iso())
+            return {'ok': False, 'code': code, 'message': msg}
+
+
+def publish_confirmed(
+    conn: sqlite3.Connection,
+    candidate_identity: dict,
+    *,
+    allow_during_pause: bool = False,
+    do_sync: bool = False,
+    drive_sync_fn: Callable[[], None] | None = None,
+    uploader: Callable[[Path, Path, str], object] | None = None,
+    cl_factory: Callable[[], object] | None = None,
+    clock: Clock | None = None,
+    video_dir: Path | None = None,
+    work_dir: Path | None = None,
+    thumb_dir: Path | None = None,
+    lock_path: Path | None = None,
+) -> dict:
+    """Executa publicação manual estritamente vinculada ao candidato visto na prévia."""
+    clk = clock or Clock()
+    vdir = video_dir or stories.VIDEO_DIR
+    wdir = work_dir or stories.WORK_DIR
+    lpath = lock_path or (stories.STATE_DIR / 'process.lock')
+    lpath.parent.mkdir(parents=True, exist_ok=True)
+
+    with FileLock(str(lpath), timeout=0):
+        if do_sync:
+            try:
+                (drive_sync_fn or stories.sync_drive)()
+                stories.sync_files(conn, vdir)
+                stories.record_sync_status(conn, True, when_utc=clk.utc_now_iso())
+            except Exception as exc:
+                code, msg = classify_error(exc)
+                stories.record_sync_status(conn, False, msg, when_utc=clk.utc_now_iso())
+                return {'ok': False, 'code': code, 'message': msg}
+
+        now_loc = clk.local_now()
+        today = now_loc.date().isoformat()
+        account = stories.current_profile_name()
+
+        stuck = conn.execute(
+            "SELECT id, local_day, status FROM attempts WHERE status IN ('claimed', 'unknown') ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if stuck:
+            return {
+                'ok': False,
+                'code': 'uncertain_attempt',
+                'attempt_id': stuck['id'],
+                'message': 'Há uma publicação com resultado incerto aguardando verificação no Instagram.',
+            }
+
+        pause_state = get_pause_state(conn, profile=account, clock=clk)
+        if pause_state['active'] and not allow_during_pause:
+            return {
+                'ok': False,
+                'code': 'paused_confirmation_required',
+                'message': f'O agendamento está pausado até {pause_state["pause_until_display"]}. Confirme que deseja publicar agora mantendo a pausa.',
+            }
+
+        already = conn.execute(
+            '''SELECT id FROM attempts
+               WHERE status='posted'
+                 AND (observed_local_day=? OR (observed_local_day IS NULL AND (local_day=? OR plausible_end_day=?)))
+               LIMIT 1''',
+            (today, today, today),
+        ).fetchone()
+        if already:
+            return {
+                'ok': False,
+                'code': 'already_posted_today',
+                'message': 'Já existe um Story publicado e confirmado hoje.',
+            }
+
+        if candidate_identity.get('account') != account:
+            return {
+                'ok': False,
+                'code': 'account_changed',
+                'message': 'A conta de destino mudou após a prévia. Atualize e confirme novamente.',
+            }
+
+        cycle_id = stories.current_cycle(conn)
+        item = stories.next_video(conn, cycle_id) if cycle_id is not None else None
+        if (
+            item is None
+            or cycle_id != candidate_identity.get('cycle_id')
+            or item['video_id'] != candidate_identity.get('video_id')
+            or item['position'] != candidate_identity.get('position')
+            or item['sha256'] != candidate_identity.get('original_sha256')
+        ):
+            return {
+                'ok': False,
+                'code': 'candidate_changed',
+                'message': 'O próximo vídeo da fila mudou após a prévia. Nenhuma publicação foi feita; confira o novo vídeo.',
+            }
+
+        source = vdir / item['filename']
+        if not source.is_file():
+            return {
+                'ok': False,
+                'code': 'source_missing',
+                'message': 'O arquivo original não está mais no cache local. Atualize a fila.',
+            }
+        actual_orig_sha = stories.sha256_file(source)
+        if actual_orig_sha != candidate_identity.get('original_sha256'):
+            return {
+                'ok': False,
+                'code': 'source_modified',
+                'message': 'O arquivo foi modificado após a prévia. Atualize e confirme novamente.',
+            }
+
+        framed_copy_path_raw = candidate_identity.get('framed_copy_path')
+        framed_copy_sha = candidate_identity.get('framed_copy_sha256')
+        framing_mode = candidate_identity.get('framing_mode')
+        upload_source = source
+        expected_upload_sha = actual_orig_sha
+        if framed_copy_path_raw or framed_copy_sha:
+            if not framed_copy_path_raw or not framed_copy_sha:
+                return {
+                    'ok': False,
+                    'code': 'framed_copy_invalid',
+                    'message': 'Referência de cópia enquadrada incompleta. Gere a cópia novamente.',
+                }
+            framed_path = Path(framed_copy_path_raw)
+            if not framed_path.is_file():
+                return {
+                    'ok': False,
+                    'code': 'framed_copy_missing',
+                    'message': 'A cópia enquadrada não existe mais. Gere a cópia novamente antes de enviar.',
+                }
+            if stories.sha256_file(framed_path) != framed_copy_sha:
+                return {
+                    'ok': False,
+                    'code': 'framed_copy_modified',
+                    'message': 'A cópia enquadrada foi alterada após a geração. Gere e confirme novamente.',
+                }
+            framed_issues = stories.media_validate(framed_path)
+            if framed_issues:
+                return {
+                    'ok': False,
+                    'code': 'framed_copy_invalid',
+                    'message': 'Cópia enquadrada inválida: ' + '; '.join(framed_issues),
+                }
+            upload_source = framed_path
+            expected_upload_sha = framed_copy_sha
+
+        start_utc = clk.utc_now_iso()
+        claim = stories.claim_one(
+            conn,
+            today,
+            scheduled=False,
+            origin='manual',
+            started_at=start_utc,
+            profile=account,
+            allow_during_pause=allow_during_pause,
+            framed_copy_sha256=framed_copy_sha,
+            framing_mode=framing_mode,
+        )
+        if claim is None:
+            return {'ok': False, 'code': 'not_eligible', 'message': 'Nenhum vídeo elegível para publicar hoje.'}
+        attempt_id, _ = claim
+        wdir.mkdir(parents=True, exist_ok=True)
+        staged = wdir / f'{attempt_id}.mp4'
+        thumb_out = (thumb_dir / f'{attempt_id}.jpg') if thumb_dir else None
+
+        try:
+            shutil.copy2(upload_source, staged)
+            if stories.sha256_file(staged) != expected_upload_sha:
+                raise RuntimeError('Integridade da cópia de trabalho falhou (SHA-256 divergente).')
+            problems = stories.media_validate(staged)
+            if problems:
+                raise RuntimeError('Vídeo fora do perfil recomendado: ' + '; '.join(problems))
+            video = next(stream for stream in stories.media_probe(staged)['streams'] if stream.get('codec_type') == 'video')
+            w, h, _ = stories.video_display_dimensions(video)
+            resize_mode = 'fill' if w * 16 == h * 9 else 'fit'
+            thumbnail = stories.make_thumbnail(staged, output_path=thumb_out)
+            if uploader is None:
+                cl = cl_factory() if cl_factory is not None else stories.auth_client()
+        except Exception as exc:
+            code, msg = classify_error(exc)
+            stories.mark_result(conn, attempt_id, 'failed', error=msg, finished_at=clk.utc_now_iso())
+            staged.unlink(missing_ok=True)
+            return {'ok': False, 'code': code, 'status': 'failed', 'attempt_id': attempt_id, 'message': msg}
+
+        try:
+            if uploader is not None:
+                story = uploader(staged, thumbnail, resize_mode)
+            else:
+                story = cl.video_upload_to_story(staged, thumbnail=thumbnail, resize_mode=resize_mode)
+            pk = str(getattr(story, 'pk', '') or '')
+            if not pk:
+                raise RuntimeError('A biblioteca não confirmou o identificador do Story.')
+        except Exception as exc:
+            end_loc = clk.local_now()
+            end_day = end_loc.date().isoformat()
+            plausible_end = end_day if end_day != today else None
+            code, msg = classify_error(exc)
+            stories.mark_result(
+                conn,
+                attempt_id,
+                'unknown',
+                error=msg,
+                plausible_end_day=plausible_end,
+                finished_at=end_loc.astimezone(timezone.utc).isoformat(timespec='seconds'),
+            )
+            return {
+                'ok': False,
+                'code': 'uncertain_result',
+                'status': 'unknown',
+                'attempt_id': attempt_id,
+                'message': 'Não foi possível confirmar a publicação. Confira no aplicativo oficial do Instagram.',
+                'detail_code': code,
+            }
+
+        obs_loc = clk.local_now()
+        obs_utc = obs_loc.astimezone(timezone.utc).isoformat(timespec='seconds')
+        stories.mark_result(
+            conn,
+            attempt_id,
+            'posted',
+            story_pk=pk,
+            observed_at=obs_utc,
+            observed_local_day=obs_loc.date().isoformat(),
+            finished_at=obs_utc,
+        )
+        staged.unlink(missing_ok=True)
+        return {
+            'ok': True,
+            'status': 'posted',
+            'attempt_id': attempt_id,
+            'story_pk': pk,
+            'filename': item['filename'],
+            'observed_hhmm': obs_loc.strftime('%H:%M'),
+            'message': f'Publicado: {item["filename"]}',
+        }
+
+
+def resolve_attempt(
+    conn: sqlite3.Connection,
+    attempt_id: int,
+    resolution: str,
+    *,
+    observed_local_day: str | None = None,
+    work_dir: Path | None = None,
+    clock: Clock | None = None,
+) -> dict:
+    """Resolve tentativa específica após verificação humana explícita no Instagram."""
+    if resolution not in ('posted', 'not-posted'):
+        raise ValueError('Resolução inválida')
+    clk = clock or Clock()
+    wdir = work_dir or stories.WORK_DIR
+    row = conn.execute(
+        "SELECT * FROM attempts WHERE id=? AND status IN ('claimed', 'unknown')",
+        (attempt_id,),
+    ).fetchone()
+    if not row:
+        return {'ok': False, 'message': 'Tentativa não encontrada ou já resolvida.'}
+
+    res_utc = clk.utc_now_iso()
+    if resolution == 'posted':
+        stories.mark_result(
+            conn,
+            attempt_id,
+            'posted',
+            story_pk='confirmado-manualmente',
+            observed_local_day=observed_local_day,
+            finished_at=res_utc,
+            resolved_at=res_utc,
+            resolution_note='Confirmado manualmente após verificação no aplicativo',
+        )
+        (wdir / f'{attempt_id}.mp4').unlink(missing_ok=True)
+        return {'ok': True, 'status': 'posted', 'attempt_id': attempt_id, 'message': 'Tentativa confirmada como publicada.'}
+
+    stories.mark_result(
+        conn,
+        attempt_id,
+        'failed',
+        error='Confirmado manualmente como não publicado',
+        finished_at=res_utc,
+        resolved_at=res_utc,
+        resolution_note='Confirmado manualmente como não publicado',
+    )
+    (wdir / f'{attempt_id}.mp4').unlink(missing_ok=True)
+    return {'ok': True, 'status': 'failed', 'attempt_id': attempt_id, 'message': 'Tentativa marcada como não publicada; vídeo voltou à fila.'}
+
+
+class IncidentTracker:
+    """Garante no máximo uma notificação por incidente (mesmo após reiniciar o aplicativo)."""
+
+    def __init__(self, conn: sqlite3.Connection, clock: Clock | None = None) -> None:
+        self.conn = conn
+        self.clock = clock or Clock()
+
+    def pending_notification(self, snapshot: dict) -> dict | None:
+        """Retorna um único aviso seguro (sem nome de vídeo/conta) se houver incidente novo."""
+        incident = self._detect_incident(snapshot)
+        if incident is None:
+            return None
+        key, kind, title, body, target_tab = incident
+        row = self.conn.execute('SELECT notified_at FROM ui_incidents WHERE incident_key=?', (key,)).fetchone()
+        if row and row['notified_at']:
+            return None
+        now_iso = self.clock.utc_now_iso()
+        with self.conn:
+            self.conn.execute(
+                '''INSERT INTO ui_incidents(incident_key, kind, first_seen_at, notified_at)
+                   VALUES(?, ?, ?, ?)
+                   ON CONFLICT(incident_key) DO UPDATE SET notified_at=excluded.notified_at''',
+                (key, kind, now_iso, now_iso),
+            )
+        return {'incident_key': key, 'kind': kind, 'title': title, 'body': body, 'target_tab': target_tab}
+
+    def _detect_incident(self, snapshot: dict) -> tuple[str, str, str, str, str] | None:
+        block = snapshot.get('blocking_reason') or {}
+        code = block.get('code')
+        if code == 'uncertain_attempt':
+            attempt_id = block.get('attempt_id')
+            return (
+                f'uncertain:{attempt_id}',
+                'uncertain_attempt',
+                'Stories Pessoal',
+                'Há uma tentativa aguardando sua verificação no aplicativo oficial.',
+                'history',
+            )
+        if code == 'empty_queue':
+            cycle_id = (snapshot.get('cycle') or {}).get('id') or 'none'
+            return (
+                f'empty_queue:{cycle_id}',
+                'empty_queue',
+                'Stories Pessoal',
+                'A fila de vídeos está vazia. Adicione vídeos ou atualize o cache.',
+                'queue',
+            )
+        # Verifica sessão expirada confirmada no último erro de tentativa
+        items = (snapshot.get('history') or {}).get('items') or []
+        if items and items[0].get('error_code') in ('session_expired', 'two_factor_required', 'challenge_required'):
+            latest = items[0]
+            return (
+                f'session:{latest["id"]}:{latest["error_code"]}',
+                'session_expired',
+                'Stories Pessoal',
+                'A sessão precisa de revisão antes do próximo envio.',
+                'history',
+            )
+        return None

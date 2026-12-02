@@ -1,0 +1,569 @@
+"""Componentes reutilizáveis, diálogos de confirmação, recuperação e prévia 9:16."""
+from __future__ import annotations
+
+import threading
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Callable
+
+from PySide6.QtCore import Qt, QDate, QRectF, QThread, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QCheckBox,
+    QDateEdit,
+    QDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QProgressBar,
+    QPushButton,
+    QRadioButton,
+    QSlider,
+    QVBoxLayout,
+    QWidget,
+)
+
+from stories_app.engine import compute_next_scheduled_run
+from stories_app.framing import FramedCopyResult, compute_crop_rect, render_framed_copy
+from stories_app.ui.theme import PALETTE
+
+
+def create_tray_icon(state: str = 'ready') -> QIcon:
+    """Desenha ícone vetorial de bandeja sem depender de arquivos externos."""
+    color_map = {
+        'ready': PALETTE['success'],
+        'paused': PALETTE['primary'],
+        'needs_attention': PALETTE['attention'],
+        'no_videos': PALETTE['text_secondary'],
+        'offline': PALETTE['text_muted'],
+        'publishing': PALETTE['scheduled'],
+    }
+    accent = QColor(color_map.get(state, PALETTE['primary']))
+    pm = QPixmap(64, 64)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setBrush(QColor(PALETTE['surface']))
+    p.setPen(QPen(accent, 4))
+    p.drawRoundedRect(4, 4, 56, 56, 16, 16)
+    # Moldura interna vertical 9:16 estilizada
+    p.setBrush(QColor(PALETTE['surface_alt']))
+    p.setPen(QPen(QColor(PALETTE['text']), 2.5))
+    p.drawRoundedRect(20, 13, 24, 38, 5, 5)
+    # Indicador de estado no canto
+    p.setBrush(accent)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.drawEllipse(42, 42, 14, 14)
+    p.end()
+    return QIcon(pm)
+
+
+def make_badge(text: str, fg: str, bg: str) -> QLabel:
+    lbl = QLabel(text)
+    lbl.setStyleSheet(
+        f'background-color: {bg}; color: {fg}; border-radius: 7px; '
+        'padding: 4px 10px; font-weight: 700; font-size: 9pt;'
+    )
+    return lbl
+
+
+class FramingPreviewWidget(QWidget):
+    """Canvas de prévia 9:16 que desenha Encaixar ou Preencher com limites de recorte."""
+
+    def __init__(self, pixmap: QPixmap | None, src_w: int, src_h: int, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._pixmap = pixmap
+        self._src_w = max(1, src_w)
+        self._src_h = max(1, src_h)
+        self._mode = 'fit'
+        self._offset = 0.0
+        self.setMinimumSize(216, 384)
+        self.setAccessibleName('Prévia de enquadramento 9 por 16')
+
+    def set_framing(self, mode: str, offset: float) -> None:
+        self._mode = mode
+        self._offset = max(-1.0, min(1.0, float(offset)))
+        self.update()
+
+    def set_pixmap(self, pixmap: QPixmap | None, src_w: int | None = None, src_h: int | None = None) -> None:
+        self._pixmap = pixmap
+        if src_w and src_h:
+            self._src_w = src_w
+            self._src_h = src_h
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+
+        w, h = self.width(), self.height()
+        target_ratio = 9 / 16
+        if w / max(1, h) > target_ratio:
+            frame_h = h - 16
+            frame_w = int(frame_h * target_ratio)
+        else:
+            frame_w = w - 16
+            frame_h = int(frame_w / target_ratio)
+        fx = (w - frame_w) / 2
+        fy = (h - frame_h) / 2
+        frame_rect = QRectF(fx, fy, frame_w, frame_h)
+
+        p.fillRect(self.rect(), QColor(PALETTE['bg']))
+        p.setBrush(QColor('#11121B'))
+        p.setPen(QPen(QColor(PALETTE['border']), 2))
+        p.drawRoundedRect(frame_rect, 10, 10)
+
+        if self._pixmap and not self._pixmap.isNull():
+            p.save()
+            p.setClipRect(frame_rect.adjusted(2, 2, -2, -2))
+            src_ratio = self._src_w / self._src_h
+            if self._mode == 'fit':
+                if src_ratio > target_ratio:
+                    draw_w = frame_w
+                    draw_h = draw_w / src_ratio
+                else:
+                    draw_h = frame_h
+                    draw_w = draw_h * src_ratio
+                dx = fx + (frame_w - draw_w) / 2
+                dy = fy + (frame_h - draw_h) / 2
+                p.drawPixmap(QRectF(dx, dy, draw_w, draw_h), self._pixmap, QRectF(self._pixmap.rect()))
+            else:
+                info = compute_crop_rect(self._src_w, self._src_h, 'fill', self._offset)
+                if src_ratio > target_ratio:
+                    draw_h = frame_h
+                    draw_w = draw_h * src_ratio
+                    dx = fx - info['crop_x'] * draw_w
+                    dy = fy
+                else:
+                    draw_w = frame_w
+                    draw_h = draw_w / src_ratio
+                    dx = fx
+                    dy = fy - info['crop_y'] * draw_h
+                p.drawPixmap(QRectF(dx, dy, draw_w, draw_h), self._pixmap, QRectF(self._pixmap.rect()))
+            p.restore()
+        else:
+            p.setPen(QColor(PALETTE['text_secondary']))
+            p.drawText(frame_rect, Qt.AlignmentFlag.AlignCenter, 'Prévia local\n9:16')
+
+        # Moldura destacando o limite 9:16 do Story
+        pen = QPen(QColor(PALETTE['primary']), 2, Qt.PenStyle.DashLine)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(frame_rect.adjusted(1, 1, -1, -1), 10, 10)
+        p.end()
+
+
+class _RenderWorker(QThread):
+    progress_changed = Signal(int)
+    render_done = Signal(object)
+    render_failed = Signal(str)
+
+    def __init__(
+        self,
+        source_path: Path,
+        mode: str,
+        offset: float,
+        original_sha256: str,
+        out_dir: Path | None,
+        cancel_event: threading.Event,
+    ) -> None:
+        super().__init__()
+        self.source_path = source_path
+        self.mode = mode
+        self.offset = offset
+        self.original_sha256 = original_sha256
+        self.out_dir = out_dir
+        self.cancel_event = cancel_event
+
+    def run(self) -> None:
+        try:
+            res = render_framed_copy(
+                self.source_path,
+                self.mode,
+                self.offset,
+                out_dir=self.out_dir,
+                original_sha256=self.original_sha256,
+                progress_cb=self.progress_changed.emit,
+                cancel_event=self.cancel_event,
+            )
+            self.render_done.emit(res)
+        except Exception as exc:
+            self.render_failed.emit(str(exc))
+
+
+class FramingDialog(QDialog):
+    """Diálogo V2 para enquadramento 9:16 com geração de cópia local (nunca publica)."""
+
+    def __init__(
+        self,
+        source_path: Path,
+        filename: str,
+        original_sha256: str,
+        media_check: dict,
+        thumb_pixmap: QPixmap | None,
+        *,
+        out_dir: Path | None = None,
+        open_video_fn: Callable[[Path], None] | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle('Ajustar para Story (9:16)')
+        self.setMinimumSize(720, 520)
+        self.source_path = source_path
+        self.original_sha256 = original_sha256
+        self.out_dir = out_dir
+        self.open_video_fn = open_video_fn
+        self.result_copy: FramedCopyResult | None = None
+        self._cancel_event: threading.Event | None = None
+        self._worker: _RenderWorker | None = None
+
+        root = QHBoxLayout(self)
+        root.setSpacing(18)
+
+        self.preview = FramingPreviewWidget(
+            thumb_pixmap,
+            int(media_check.get('width') or 16),
+            int(media_check.get('height') or 9),
+        )
+        root.addWidget(self.preview, 0)
+
+        right = QVBoxLayout()
+        right.setSpacing(10)
+        title = QLabel('Ajustar para Story')
+        title.setObjectName('SectionTitle')
+        right.addWidget(title)
+
+        sub = QLabel(f'{filename} · original {media_check.get("orientation", "")} ({media_check.get("width", 0)}×{media_check.get("height", 0)})')
+        sub.setObjectName('Muted')
+        sub.setWordWrap(True)
+        right.addWidget(sub)
+
+        mode_row = QHBoxLayout()
+        self.rb_fit = QRadioButton('Encaixar (vídeo inteiro)')
+        self.rb_fill = QRadioButton('Preencher (cortar bordas)')
+        self.rb_fit.setChecked(True)
+        grp = QButtonGroup(self)
+        grp.addButton(self.rb_fit)
+        grp.addButton(self.rb_fill)
+        mode_row.addWidget(self.rb_fit)
+        mode_row.addWidget(self.rb_fill)
+        right.addLayout(mode_row)
+
+        self.offset_label = QLabel('Posição do recorte: centralizado')
+        self.offset_label.setObjectName('Muted')
+        right.addWidget(self.offset_label)
+
+        self.offset_slider = QSlider(Qt.Orientation.Horizontal)
+        self.offset_slider.setRange(-100, 100)
+        self.offset_slider.setValue(0)
+        self.offset_slider.setEnabled(False)
+        self.offset_slider.setAccessibleName('Posição do recorte 9 por 16')
+        right.addWidget(self.offset_slider)
+
+        note = QLabel('O arquivo original não será alterado. Gerar a cópia local não publica.')
+        note.setStyleSheet(f'color: {PALETTE["success"]};')
+        note.setWordWrap(True)
+        right.addWidget(note)
+
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.progress.setVisible(False)
+        right.addWidget(self.progress)
+
+        self.status_label = QLabel('')
+        self.status_label.setWordWrap(True)
+        self.status_label.setObjectName('Muted')
+        right.addWidget(self.status_label)
+
+        right.addStretch(1)
+
+        btn_row1 = QHBoxLayout()
+        self.btn_render = QPushButton('Gerar cópia local')
+        self.btn_render.setObjectName('PrimaryButton')
+        self.btn_cancel_render = QPushButton('Cancelar render')
+        self.btn_cancel_render.setVisible(False)
+        self.btn_preview_copy = QPushButton('Ver cópia')
+        self.btn_preview_copy.setVisible(False)
+        btn_row1.addWidget(self.btn_render)
+        btn_row1.addWidget(self.btn_cancel_render)
+        btn_row1.addWidget(self.btn_preview_copy)
+        btn_row1.addStretch(1)
+        right.addLayout(btn_row1)
+
+        btn_row2 = QHBoxLayout()
+        self.btn_apply = QPushButton('Usar cópia na prévia')
+        self.btn_apply.setObjectName('PrimaryButton')
+        self.btn_apply.setEnabled(False)
+        self.btn_close = QPushButton('Fechar')
+        btn_row2.addStretch(1)
+        btn_row2.addWidget(self.btn_apply)
+        btn_row2.addWidget(self.btn_close)
+        right.addLayout(btn_row2)
+        root.addLayout(right, 1)
+
+        self.rb_fit.toggled.connect(self._on_controls_changed)
+        self.rb_fill.toggled.connect(self._on_controls_changed)
+        self.offset_slider.valueChanged.connect(self._on_controls_changed)
+        self.btn_render.clicked.connect(self._start_render)
+        self.btn_cancel_render.clicked.connect(self._cancel_render)
+        self.btn_preview_copy.clicked.connect(self._open_copy)
+        self.btn_apply.clicked.connect(self.accept)
+        self.btn_close.clicked.connect(self.reject)
+
+    def _current_mode(self) -> str:
+        return 'fill' if self.rb_fill.isChecked() else 'fit'
+
+    def _current_offset(self) -> float:
+        return self.offset_slider.value() / 100.0
+
+    def _on_controls_changed(self) -> None:
+        mode = self._current_mode()
+        offset = self._current_offset()
+        self.offset_slider.setEnabled(mode == 'fill')
+        if mode == 'fit':
+            self.offset_label.setText('Encaixar mantém o vídeo inteiro com fundo discreto.')
+        else:
+            self.offset_label.setText(f'Posição do recorte: {int(offset * 100):+d}%')
+        self.preview.set_framing(mode, offset)
+        # Qualquer troca de modo/posição invalida uma cópia gerada antes.
+        if self.result_copy is not None:
+            self.result_copy = None
+            self.btn_apply.setEnabled(False)
+            self.btn_preview_copy.setVisible(False)
+            self.status_label.setText('Ajuste alterado; gere uma nova cópia local para confirmar.')
+
+    def _start_render(self) -> None:
+        self._cancel_event = threading.Event()
+        self.progress.setValue(0)
+        self.progress.setVisible(True)
+        self.btn_render.setEnabled(False)
+        self.btn_apply.setEnabled(False)
+        self.btn_cancel_render.setVisible(True)
+        self.status_label.setText('Gerando cópia local 1080×1920 com FFmpeg…')
+        self._worker = _RenderWorker(
+            self.source_path,
+            self._current_mode(),
+            self._current_offset(),
+            self.original_sha256,
+            self.out_dir,
+            self._cancel_event,
+        )
+        self._worker.progress_changed.connect(self.progress.setValue)
+        self._worker.render_done.connect(self._on_render_done)
+        self._worker.render_failed.connect(self._on_render_failed)
+        self._worker.start()
+
+    def _cancel_render(self) -> None:
+        if self._cancel_event is not None:
+            self._cancel_event.set()
+            self.status_label.setText('Cancelando renderização…')
+
+    def _on_render_done(self, res: FramedCopyResult) -> None:
+        self.result_copy = res
+        self.progress.setValue(100)
+        self.btn_render.setEnabled(True)
+        self.btn_cancel_render.setVisible(False)
+        self.btn_apply.setEnabled(True)
+        self.btn_preview_copy.setVisible(self.open_video_fn is not None)
+        audio_txt = 'com áudio' if res.has_audio else 'sem áudio'
+        self.status_label.setText(
+            f'Cópia local validada ({res.width}×{res.height}, {res.duration:.1f}s, {audio_txt}). '
+            f'SHA-256: {res.copy_sha256[:12]}…'
+        )
+        self.status_label.setStyleSheet(f'color: {PALETTE["success"]};')
+
+    def _on_render_failed(self, message: str) -> None:
+        self.result_copy = None
+        self.btn_render.setEnabled(True)
+        self.btn_cancel_render.setVisible(False)
+        self.btn_apply.setEnabled(False)
+        self.status_label.setText(message)
+        self.status_label.setStyleSheet(f'color: {PALETTE["attention"]};')
+
+    def _open_copy(self) -> None:
+        if self.result_copy and self.open_video_fn:
+            self.open_video_fn(self.result_copy.copy_path)
+
+
+class ConfirmPublishDialog(QDialog):
+    """Confirmação explícita vinculada ao vídeo, conta, rodada e eventual cópia V2."""
+
+    def __init__(
+        self,
+        candidate: dict,
+        thumb_pixmap: QPixmap | None,
+        *,
+        framed_copy: FramedCopyResult | None = None,
+        pause_state: dict | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle('Confirmar publicação de Story')
+        self.setMinimumWidth(480)
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+
+        title = QLabel('Confirmar envio manual')
+        title.setObjectName('SectionTitle')
+        layout.addWidget(title)
+
+        card = QFrame()
+        card.setObjectName('CardAlt')
+        card_lay = QHBoxLayout(card)
+        if thumb_pixmap and not thumb_pixmap.isNull():
+            img = QLabel()
+            img.setPixmap(thumb_pixmap.scaled(90, 160, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            card_lay.addWidget(img)
+        info = QVBoxLayout()
+        info.addWidget(QLabel(f'Vídeo: {candidate["filename"]}'))
+        info.addWidget(QLabel(f'Conta de destino: @{candidate["account"]}'))
+        info.addWidget(QLabel(f'Posição: {candidate["position"]} de {candidate.get("total_in_cycle", "?")} · Rodada {candidate["cycle_id"]}'))
+        info.addWidget(QLabel(f'SHA-256 original: {candidate["sha256"][:12]}…'))
+        if framed_copy is not None:
+            mode_pt = 'Encaixar' if framed_copy.mode == 'fit' else 'Preencher'
+            info.addWidget(QLabel(f'Cópia local 9:16 ({mode_pt}): {framed_copy.copy_sha256[:12]}…'))
+        card_lay.addLayout(info, 1)
+        layout.addWidget(card)
+
+        self.pause_checkbox: QCheckBox | None = None
+        if pause_state and pause_state.get('active'):
+            warn = QLabel(
+                f'O agendamento está pausado até {pause_state.get("pause_until_display")}. '
+                'Publicar agora envia somente este vídeo e mantém a pausa ativa.'
+            )
+            warn.setWordWrap(True)
+            warn.setStyleSheet(f'color: {PALETTE["attention"]};')
+            layout.addWidget(warn)
+            self.pause_checkbox = QCheckBox('Confirmo que o agendamento continuará pausado após este envio.')
+            layout.addWidget(self.pause_checkbox)
+
+        hint = QLabel('Cancelar não registra tentativa e não consome o vídeo.')
+        hint.setObjectName('Muted')
+        layout.addWidget(hint)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        self.btn_cancel = QPushButton('Cancelar')
+        self.btn_confirm = QPushButton('Confirmar e publicar')
+        self.btn_confirm.setObjectName('PrimaryButton')
+        if self.pause_checkbox is not None:
+            self.btn_confirm.setEnabled(False)
+            self.pause_checkbox.toggled.connect(self.btn_confirm.setEnabled)
+        btns.addWidget(self.btn_cancel)
+        btns.addWidget(self.btn_confirm)
+        layout.addLayout(btns)
+
+        self.btn_cancel.clicked.connect(self.reject)
+        self.btn_confirm.clicked.connect(self.accept)
+
+
+class PauseDialog(QDialog):
+    """Diálogo V2 para pausar o agendamento até uma data de retorno."""
+
+    def __init__(self, now_local: datetime, post_time: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle('Pausar agendamento')
+        self.setMinimumWidth(400)
+        self._now_local = now_local
+        self._post_time = post_time
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+        title = QLabel('Pausar publicações agendadas')
+        title.setObjectName('SectionTitle')
+        layout.addWidget(title)
+
+        layout.addWidget(QLabel('Voltar a publicar a partir de (início do dia em Brasília):'))
+        self.date_edit = QDateEdit()
+        self.date_edit.setCalendarPopup(True)
+        self.date_edit.setDisplayFormat('dd/MM/yyyy')
+        tomorrow = now_local.date() + timedelta(days=1)
+        self.date_edit.setMinimumDate(QDate(tomorrow.year, tomorrow.month, tomorrow.day))
+        self.date_edit.setDate(QDate(tomorrow.year, tomorrow.month, tomorrow.day))
+        layout.addWidget(self.date_edit)
+
+        self.preview_lbl = QLabel('')
+        self.preview_lbl.setObjectName('Muted')
+        layout.addWidget(self.preview_lbl)
+
+        keep_lbl = QLabel('A fila mantém a mesma ordem; dias pulados não serão repostos em lote.')
+        keep_lbl.setStyleSheet(f'color: {PALETTE["success"]};')
+        keep_lbl.setWordWrap(True)
+        layout.addWidget(keep_lbl)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        btn_cancel = QPushButton('Cancelar')
+        btn_ok = QPushButton('Confirmar pausa')
+        btn_ok.setObjectName('PrimaryButton')
+        btns.addWidget(btn_cancel)
+        btns.addWidget(btn_ok)
+        layout.addLayout(btns)
+
+        self.date_edit.dateChanged.connect(self._update_preview)
+        btn_cancel.clicked.connect(self.reject)
+        btn_ok.clicked.connect(self.accept)
+        self._update_preview()
+
+    def selected_iso_day(self) -> str:
+        qd = self.date_edit.date()
+        return date(qd.year(), qd.month(), qd.day()).isoformat()
+
+    def _update_preview(self) -> None:
+        next_dt = compute_next_scheduled_run(
+            self._now_local,
+            self._post_time,
+            pause_until_day=self.selected_iso_day(),
+        )
+        self.preview_lbl.setText(f'Próximo disparo previsto: {next_dt.strftime("%d/%m/%Y às %H:%M")} (Brasília)')
+
+
+class ResolveAttemptDialog(QDialog):
+    """Diálogo dedicado de recuperação após resultado incerto (nunca resolve ao fechar)."""
+
+    def __init__(self, attempt: dict, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle('Conferir tentativa incerta')
+        self.setMinimumWidth(460)
+        self.chosen_resolution: str | None = None
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+        badge = make_badge('NÃO FOI POSSÍVEL CONFIRMAR', PALETTE['attention'], PALETTE['attention_bg'])
+        layout.addWidget(badge, 0, Qt.AlignmentFlag.AlignLeft)
+
+        info = QLabel(
+            f'Tentativa #{attempt["id"]} · {attempt["filename"]}\n'
+            f'Data: {attempt.get("local_day", "")} {attempt.get("started_hhmm") or ""} · Origem: {attempt.get("origin_label", "Legado")}'
+        )
+        info.setWordWrap(True)
+        layout.addWidget(info)
+
+        guide = QLabel(
+            'Confira na conta correta no aplicativo oficial do Instagram se este Story apareceu.\n'
+            'Não tente publicar novamente enquanto houver dúvida. Fechar esta janela mantém o bloqueio.'
+        )
+        guide.setObjectName('Muted')
+        guide.setWordWrap(True)
+        layout.addWidget(guide)
+
+        btns = QHBoxLayout()
+        btn_yes = QPushButton('Confirmar que apareceu')
+        btn_yes.setObjectName('PrimaryButton')
+        btn_no = QPushButton('Confirmar que NÃO apareceu')
+        btn_close = QPushButton('Fechar sem resolver')
+        btns.addWidget(btn_yes)
+        btns.addWidget(btn_no)
+        btns.addWidget(btn_close)
+        layout.addLayout(btns)
+
+        btn_yes.clicked.connect(lambda: self._finish('posted'))
+        btn_no.clicked.connect(lambda: self._finish('not-posted'))
+        btn_close.clicked.connect(self.reject)
+
+    def _finish(self, res: str) -> None:
+        self.chosen_resolution = res
+        self.accept()

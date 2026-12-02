@@ -1,0 +1,2 @@
+# Dependências locais para empacotamento Windows (PyInstaller).
+pyinstaller>=6.0

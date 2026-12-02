@@ -1,0 +1,170 @@
+"""Leitura não destrutiva do Agendador de Tarefas do Windows e inicialização opcional."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from .sanitizer import sanitize_text
+
+TASK_NAME = 'InstagramStoriesPessoal'
+RUN_KEY_PATH = r'Software\Microsoft\Windows\CurrentVersion\Run'
+RUN_VALUE_NAME = 'InstagramStoriesPessoalTray'
+
+
+def _to_iso_or_none(value: object) -> str | None:
+    if not value:
+        return None
+    text = str(value).strip()
+    if not text or text.startswith('0001-') or text.startswith('1999-') or text == 'N/A':
+        return None
+    return text
+
+
+def inspect_windows_task(
+    task_name: str = TASK_NAME,
+    expected_timezone: str = 'America/Sao_Paulo',
+) -> dict:
+    """Consulta somente leitura da tarefa agendada no Windows. Nunca cria nem altera tarefas."""
+    tz_info = _inspect_timezone(expected_timezone)
+    if os.name != 'nt':
+        return {
+            'supported': False,
+            'task_name': task_name,
+            'exists': False,
+            'enabled': False,
+            'state': 'unavailable',
+            'last_run_at': None,
+            'next_run_at': None,
+            'last_result': None,
+            'timezone_mismatch': tz_info['mismatch'],
+            'system_timezone': tz_info['system_timezone'],
+            'expected_timezone': expected_timezone,
+            'stale': False,
+            'error': None,
+        }
+    ps_script = (
+        f"$t = Get-ScheduledTask -TaskName '{task_name}' -ErrorAction SilentlyContinue; "
+        "if (-not $t) { @{ exists = $false } | ConvertTo-Json -Compress; exit 0 }; "
+        "$i = Get-ScheduledTaskInfo -TaskName $t.TaskName -ErrorAction SilentlyContinue; "
+        "@{ "
+        "exists = $true; "
+        "state = [string]$t.State; "
+        "enabled = [bool]$t.Settings.Enabled; "
+        "lastRun = if ($i -and $i.LastRunTime -and $i.LastRunTime.Year -gt 1999) { $i.LastRunTime.ToString('o') } else { $null }; "
+        "nextRun = if ($i -and $i.NextRunTime -and $i.NextRunTime.Year -gt 1999) { $i.NextRunTime.ToString('o') } else { $null }; "
+        "lastResult = if ($i) { [int]$i.LastTaskResult } else { $null } "
+        "} | ConvertTo-Json -Compress"
+    )
+    try:
+        res = subprocess.run(
+            ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', ps_script],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if res.returncode != 0:
+            return {
+                'supported': True,
+                'task_name': task_name,
+                'exists': False,
+                'enabled': False,
+                'state': 'error',
+                'last_run_at': None,
+                'next_run_at': None,
+                'last_result': None,
+                'timezone_mismatch': tz_info['mismatch'],
+                'system_timezone': tz_info['system_timezone'],
+                'expected_timezone': expected_timezone,
+                'stale': True,
+                'error': sanitize_text(res.stderr or 'Não foi possível consultar o Agendador.'),
+            }
+        raw = (res.stdout or '').strip()
+        data = json.loads(raw) if raw else {'exists': False}
+        exists = bool(data.get('exists'))
+        state = str(data.get('state') or ('Disabled' if exists and not data.get('enabled') else 'Missing'))
+        enabled = bool(data.get('enabled')) and state.lower() != 'disabled'
+        return {
+            'supported': True,
+            'task_name': task_name,
+            'exists': exists,
+            'enabled': enabled,
+            'state': state if exists else 'not_registered',
+            'last_run_at': _to_iso_or_none(data.get('lastRun')),
+            'next_run_at': _to_iso_or_none(data.get('nextRun')),
+            'last_result': data.get('lastResult'),
+            'timezone_mismatch': tz_info['mismatch'],
+            'system_timezone': tz_info['system_timezone'],
+            'expected_timezone': expected_timezone,
+            'stale': False,
+            'error': None,
+        }
+    except Exception as exc:
+        return {
+            'supported': True,
+            'task_name': task_name,
+            'exists': False,
+            'enabled': False,
+            'state': 'error',
+            'last_run_at': None,
+            'next_run_at': None,
+            'last_result': None,
+            'timezone_mismatch': tz_info['mismatch'],
+            'system_timezone': tz_info['system_timezone'],
+            'expected_timezone': expected_timezone,
+            'stale': True,
+            'error': sanitize_text(str(exc)),
+        }
+
+
+def _inspect_timezone(expected_timezone: str = 'America/Sao_Paulo') -> dict:
+    try:
+        now_local = datetime.now().astimezone()
+        now_target = datetime.now(ZoneInfo(expected_timezone))
+        local_offset = now_local.utcoffset()
+        target_offset = now_target.utcoffset()
+        tz_name = str(now_local.tzname() or 'Local')
+        mismatch = local_offset != target_offset
+        return {'system_timezone': tz_name, 'mismatch': mismatch}
+    except Exception:
+        return {'system_timezone': 'Desconhecido', 'mismatch': False}
+
+
+def get_start_with_windows(project_root: Path) -> bool:
+    """Consulta somente leitura da opção 'Iniciar app com o Windows' (desligada por padrão)."""
+    if os.name != 'nt':
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY_PATH, 0, winreg.KEY_READ) as key:
+            val, _ = winreg.QueryValueEx(key, RUN_VALUE_NAME)
+            return bool(val)
+    except OSError:
+        return False
+
+
+def set_start_with_windows(enabled: bool, project_root: Path) -> bool:
+    """Ativa/desativa inicialização da bandeja no login do usuário (separado do job agendado)."""
+    if os.name != 'nt':
+        return False
+    import winreg
+    if enabled:
+        if getattr(sys, 'frozen', False):
+            cmd = f'"{Path(sys.executable).resolve()}" gui --minimized'
+        else:
+            pythonw = project_root / '.venv' / 'Scripts' / 'pythonw.exe'
+            exe = pythonw if pythonw.exists() else Path(sys.executable)
+            cmd = f'"{exe}" "{project_root / "stories.py"}" gui --minimized'
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY_PATH) as key:
+            winreg.SetValueEx(key, RUN_VALUE_NAME, 0, winreg.REG_SZ, cmd)
+        return True
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY_PATH, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.DeleteValue(key, RUN_VALUE_NAME)
+    except FileNotFoundError:
+        pass
+    return False

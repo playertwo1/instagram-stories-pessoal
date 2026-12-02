@@ -1,0 +1,3 @@
+# Dependência opcional somente para a interface gráfica e bandeja no Windows.
+# A CLI (stories.py) continua funcionando sem PySide6.
+PySide6>=6.7,<7

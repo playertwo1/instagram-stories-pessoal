@@ -1,0 +1,33 @@
+{
+  "fixture": true,
+  "timezone": "America/Sao_Paulo",
+  "scenarios": [
+    {
+      "id": "PREVIA_TROCADA",
+      "previewCandidate": "test-video-b",
+      "headAfterSync": "test-video-a",
+      "expectedUploadCalls": 0
+    },
+    {
+      "id": "MEIA_NOITE",
+      "attemptLocal": "2026-12-01T23:59:00-03:00",
+      "observedPublicationLocal": "2026-12-02T00:01:00-03:00",
+      "nextJobLocal": "2026-12-02T09:00:00-03:00",
+      "expectedPublicationDate": "2026-12-02",
+      "expectedJobUploadCalls": 0
+    },
+    {
+      "id": "INCERTO",
+      "adapterResponse": "timeout-after-call",
+      "userConfirmation": null,
+      "expectedState": "unknown",
+      "expectedSubsequentUploadCalls": 0
+    },
+    {
+      "id": "PAUSA_V2",
+      "resumeDate": "2026-12-04",
+      "skippedTriggerLocal": "2026-12-03T09:00:00-03:00",
+      "expectedScheduledReplayCalls": 0
+    }
+  ]
+}
