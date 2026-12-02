@@ -1,146 +1,178 @@
-# Instagram Stories Automático — Conta Pessoal (Windows)
+# Instagram Stories Pessoal — App de Bandeja & Automação Windows
 
-Automação diária para publicar **1 Story de vídeo por dia** em uma conta **pessoal** do Instagram (sem converter para Business e sem usar Meta Developers / Graph API), buscando vídeos `.mp4` de uma pasta do Google Drive via [rclone](https://github.com/rclone/rclone), embaralhando a fila sem repetição dentro da rodada (com estado persistido em SQLite) e publicando via [instagrapi](https://github.com/subzeroid/instagrapi) através do Agendador de Tarefas do Windows.
+[![Release v2.0.0](https://img.shields.io/badge/Release-v2.0.0-ffd0e3?style=for-the-badge&logo=github&logoColor=11121b)](https://github.com/playertwo1/instagram-stories-pessoal/releases/tag/v2.0.0)
+[![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-171823?style=for-the-badge&logo=windows&logoColor=a6ebcd)](https://github.com/playertwo1/instagram-stories-pessoal/releases/tag/v2.0.0)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-26354a?style=for-the-badge&logo=python&logoColor=b9d9ff)](requirements.txt)
+[![Tests](https://img.shields.io/badge/Tests-22%20passing-1c332b?style=for-the-badge)](tests)
 
----
-
-## Status Atual da Implantação no Windows
-
-- **Pasta local instalada:** `C:\Users\fael\.gemini\antigravity\scratch\InstagramStoriesPessoal`
-- **[CONCLUÍDO] Fase A (Pré-voo e Dependências):**
-  - Python 3.11.0 (`.venv` isolado com `instagrapi==3.2.18`, `keyring`, `filelock`, `python-dotenv`, `tzdata`, `Pillow`, `curl_cffi`)
-  - `rclone v1.76.0` instalado via `winget`
-  - `FFmpeg / ffprobe 9.0.1` validados no `PATH`
-  - Diretórios `data/cache`, `state/work`, `logs` e `backups` criados
-  - 10/10 testes automatizados (`unittest`) e simulação de 60 dias (2 rodadas completas sem repetição) aprovados
-- **[CONCLUÍDO] Fase B (Configuração do Projeto):**
-  - Arquivo `.env` local configurado (ignorado pelo Git) para o usuário `faelpedrosa`, horário `09:00` (`America/Sao_Paulo`) e pasta do Google Drive `1JJ-OPy62rI7oHGIgmJuUF82ZePz7NjSJ` (`DRIVE_REMOTE=gdrive:{1JJ-OPy62rI7oHGIgmJuUF82ZePz7NjSJ}`).
+Automação diária e painel na bandeja do Windows para publicar **1 Story de vídeo por dia** em uma conta **pessoal** do Instagram (sem converter para conta Business e sem depender de Graph API), sincronizando `.mp4` de uma pasta do Google Drive via `rclone` (somente leitura), mantendo fila aleatória persistida em SQLite sem repetições na rodada, e com interface gráfica em **PySide6/Qt**.
 
 ---
 
-## O Que Você Ainda Precisa Fazer (Passo a Passo)
+## Principais Recursos
 
-Por motivos de segurança e privacidade, as etapas abaixo exigem **sua intervenção direta no seu computador** (para que senhas, tokens OAuth e códigos 2FA nunca passem por terceiros ou pelo Git).
+### V1 — App de Bandeja, Prévia, Fila e Recuperação Segura
+- **Bandeja do Windows (`QSystemTrayIcon`):** acesso rápido ao painel, atualização da fila e estado resumido (*Pronto*, *Publicado às HH:mm*, *Próximo previsto às HH:mm*, *Pausado até DD/MM*, *Precisa de atenção*, *Sem vídeos* ou *Sem conexão*), sem notificar nomes de arquivos/contas por padrão e sem publicação por um clique.
+- **Aba Próximo:** miniatura local, duração, validação via `ffprobe`, botão **Ver vídeo** (player local sem publicar) e **Publicar agora** com diálogo de confirmação vinculado à conta, rodada, posição e **SHA-256** do arquivo.
+- **Aba Fila:** exibe os próximos vídeos na ordem exata da rodada congelada no SQLite, vídeos indisponíveis e novas mídias que entrarão apenas na próxima rodada (leituras nunca embaralham nem sincronizam sozinhas).
+- **Aba Histórico:** lista paginada (mais recentes primeiro) com filtros por data e situação (*Publicado*, *Falhou antes do envio*, *Resultado incerto*, *Em andamento*), origem (`Manual`, `Agendada`, `Legado`) e erros sanitizados (sem senhas, tokens ou tracebacks).
+- **Agendamento & Inicialização:** exibe o status da tarefa `InstagramStoriesPessoal` no Agendador de Tarefas do Windows em modo somente leitura e oferece opção separada para iniciar o painel na bandeja com o Windows (desligada por padrão).
 
-Abra o **Windows PowerShell** e entre na pasta local do projeto:
+### V2 — Pausa Programada e Enquadramento 9:16
+- **Pausa até uma data:** pause publicações agendadas até o início de uma data escolhida (horário de Brasília) mantendo intacta a ordem da fila e sem publicar dias pulados em lote ao retomar. Envio manual durante a pausa exige confirmação explícita mantendo a pausa ativa.
+- **Enquadramento 9:16 com prévia:** para vídeos horizontais ou quadrados (incluindo detecção real de metadados de rotação), escolha **Encaixar** (vídeo inteiro com fundo `#11121B`) ou **Preencher** (corte 9:16 com ajuste de posição), gerando uma cópia local em segundo plano com FFmpeg (progresso, cancelamento, preservação de áudio e original intacto).
+
+---
+
+## Prévia Conceitual da Interface
+
+| V1 · Bandeja, Próximo, Fila e Histórico | V2 · Pausa e Enquadramento 9:16 | Recuperação de Resultado Incerto |
+| :---: | :---: | :---: |
+| ![V1](docs/referencias/stories-windows-v1.svg) | ![V2](docs/referencias/stories-windows-v2.svg) | ![Recuperação](docs/referencias/stories-resultado-incerto.svg) |
+
+---
+
+## Garantias de Integridade e Segurança
+
+- **Trava por resultado incerto:** qualquer timeout, queda ou resposta inconclusiva após iniciar o upload marca a tentativa como `unknown` e bloqueia novos envios (manuais ou agendados) até verificação humana explícita no app oficial do Instagram.
+- **Anti-troca silenciosa (`PREVIA_TROCADA`):** se a sincronização ou o disco trocarem o primeiro vídeo da fila ou seus bytes após a prévia, o envio é abortado antes de reservar tentativa.
+- **Proteção na virada de meia-noite (`MEIA_NOITE`):** a contabilização diária em `America/Sao_Paulo` usa o instante observado da publicação; um envio iniciado às `23:59` e confirmado às `00:01` conta para o dia novo e impede um segundo Story às `09:00`.
+- **Concorrência segura:** interface, CLI e tarefa agendada compartilham `state/process.lock` (`FileLock`) e transações `BEGIN IMMEDIATE` no SQLite com índice único diário.
+- **Credenciais protegidas:** senha armazenada no **Gerenciador de Credenciais do Windows** (`keyring`) e sessão em `state/session.json` (ignorado pelo Git). Nenhuma senha ou mídia é incluída no repositório ou nas releases.
+
+---
+
+## Download Rápido (Windows x64)
+
+Baixe diretamente na página de [**Releases (v2.0.0)**](https://github.com/playertwo1/instagram-stories-pessoal/releases/tag/v2.0.0):
+
+- **`StoriesPessoal.exe`** — Aplicativo standalone de bandeja e painel (abre direto a interface gráfica).
+- **`StoriesPessoal-CLI.exe`** — Executável de terminal e Agendador (sem dependência do Qt).
+- **`StoriesPessoal-v2.0.0-Windows-x64.zip`** — Pacote portátil completo com ambos os executáveis, `.env.example` e documentação.
+- **`SHA256SUMS.txt`** — Checksums SHA-256 para verificação de integridade.
+
+### Testar agora sem conta real (modo demonstração)
 
 ```powershell
-cd C:\Users\fael\.gemini\antigravity\scratch\InstagramStoriesPessoal
+.\StoriesPessoal.exe --demo
 ```
 
-### Passo 1 — Configurar e Autorizar o Google Drive no `rclone` (Fase C)
+O modo `--demo` cria um banco e vídeos sintéticos temporários isolados — não lê seu `.env`, não acessa o Google Drive e não faz login nem upload no Instagram.
 
-1. Crie o seu próprio **OAuth Client ID** (tipo *Aplicativo para computador / Desktop App*) no [Google Cloud Console](https://console.cloud.google.com/) com a **Google Drive API** ativada, seguindo o guia detalhado em [`docs/GOOGLE_OAUTH.md`](docs/GOOGLE_OAUTH.md).
-2. Certifique-se de que a pasta do Google Drive (`https://drive.google.com/drive/folders/1JJ-OPy62rI7oHGIgmJuUF82ZePz7NjSJ`) contém pelo menos **3 vídeos MP4 verticais** (codec H.264, proporção 9:16, duração entre 1 e 60 segundos, até 100 MiB).
-3. No PowerShell, execute:
-   ```powershell
-   .\scripts\configurar_drive.ps1
-   ```
-4. No menu interativo do `rclone config`:
-   - Digite **`n`** (*New remote*) e dê o nome **`gdrive`**
-   - Em *Storage*, digite **`drive`** (*Google Drive*)
-   - Informe seu **`client_id`** e **`client_secret`** criados no Google Cloud
-   - Em *Scope*, escolha **`drive.readonly`** (somente leitura — nunca dê permissão total desnecessária)
-   - Pressione Enter nas opções avançadas padrão e conclua a autorização no navegador quando ele abrir
-   - Digite **`q`** para sair do configurador. O script testará automaticamente a listagem da sua pasta.
-5. Sincronize os vídeos para o cache local e valide o formato de mídia com o `ffprobe`:
-   ```powershell
-   .\scripts\verificar.ps1 -Sincronizar
-   ```
-   *(Esse comando apenas baixa os `.mp4` para `data/cache`, verifica se estão no formato correto e monta a fila no SQLite — **não publica nada**).*
+### Pré-requisitos externos no Windows
+- **`ffmpeg` e `ffprobe`** no `PATH` (prévia, validação de mídia e renderização 9:16).
+- **`rclone`** no `PATH` (caso utilize sincronização somente leitura do Google Drive).
+- Arquivo **`.env`** na mesma pasta do executável (use `.env.example` como modelo) para uso com o perfil real.
 
 ---
 
-### Passo 2 — Salvar a Senha no Cofre do Windows e Fazer Login no Instagram (Fase D)
+## Instalação a partir do Código-Fonte
 
-> **Aviso importante:** O `instagrapi` utiliza a API privada/não oficial do Instagram. Existe risco de o Instagram solicitar verificação (challenge/2FA) ou aplicar bloqueios temporários. Nunca tente contornar bloqueios automaticamente; resolva qualquer alerta pelo aplicativo oficial no celular.
+### 1. Preparar ambiente e dependências
 
-No PowerShell local, execute:
+```powershell
+# Dependências base do motor/CLI (Python >= 3.11)
+.\scripts\preparar_windows.ps1 -InstalarFerramentas
+
+# Dependência opcional para o painel/bandeja Windows
+.\.venv\Scripts\python.exe -m pip install -r requirements-ui.txt
+```
+
+### 2. Configurar projeto e Google Drive (somente leitura)
+
+1. Configure o `.env` local com `.\scripts\configurar_projeto.ps1 -InstagramUser SEU_USUARIO -Hora '09:00'`.
+2. Siga [`docs/GOOGLE_OAUTH.md`](docs/GOOGLE_OAUTH.md) para criar seu OAuth Client ID e execute:
+   ```powershell
+   .\scripts\configurar_drive.ps1
+   .\scripts\verificar.ps1 -Sincronizar
+   ```
+
+### 3. Credenciais do Instagram (execução humana local)
+
+> [!WARNING]
+> O projeto utiliza `instagrapi` (API privada/não oficial). Nunca compartilhe senhas ou `state/session.json`, e resolva qualquer verificação de segurança (2FA/challenge) diretamente pelo aplicativo oficial do Instagram.
 
 ```powershell
 .\.venv\Scripts\python.exe stories.py set-password
-```
-- Digite a senha da conta `faelpedrosa` quando solicitado (a digitação fica oculta e a senha é salva diretamente no **Gerenciador de Credenciais do Windows** via `keyring`).
-
-Em seguida, autentique e gere a sessão local (`state/session.json`, ignorada pelo Git):
-
-```powershell
 .\.venv\Scripts\python.exe stories.py login
 ```
-- Caso o Instagram solicite código 2FA ou confirmação de login no celular, aprove no aplicativo.
 
----
-
-### Passo 3 — Inspecionar a Fila e Fazer 1 Publicação Real de Teste (Fase E)
-
-1. Veja o estado da fila e qual vídeo foi sorteado para ser o próximo:
-   ```powershell
-   .\.venv\Scripts\python.exe stories.py status
-   .\.venv\Scripts\python.exe stories.py preview
-   ```
-2. **Somente quando você quiser publicar de verdade o vídeo indicado no `preview`**, execute:
-   ```powershell
-   .\.venv\Scripts\python.exe stories.py post
-   ```
-3. Confira no aplicativo do Instagram se o Story foi publicado com sucesso e verifique o registro atualizado:
-   ```powershell
-   .\.venv\Scripts\python.exe stories.py status
-   .\scripts\backup_sqlite.ps1
-   ```
-   *(Se ocorrer erro de rede após o envio e o status ficar como `unknown`, o sistema travará novas postagens para evitar duplicação. Confira no app do Instagram se o Story entrou no ar e destrave com `.\.venv\Scripts\python.exe stories.py resolve --posted` ou `--not-posted`).*
-
----
-
-### Passo 4 — Ativar o Agendamento Diário Automático no Windows (Fase F)
-
-Depois de confirmar que o Story de teste funcionou:
-
-1. Ative a tarefa diária no Agendador de Tarefas do Windows (padrão `09:00`):
-   ```powershell
-   .\scripts\register_task.ps1 -At '09:00'
-   Get-ScheduledTask -TaskName 'InstagramStoriesPessoal'
-   ```
-2. **Requisitos para o agendamento rodar:**
-   - O computador precisa estar **ligado**, **conectado à internet** e com a sua **conta do Windows logada** (a tela pode estar bloqueada com `Win + L`, mas a sessão do usuário precisa estar aberta para acessar o Cofre de Credenciais do Windows).
-   - Se o computador estiver desligado às 09:00, a opção `StartWhenAvailable` fará no máximo **1 tentativa no mesmo dia** quando o PC for ligado, sem acumular nem postar vídeos atrasados de dias anteriores em lote.
-
----
-
-## Comandos Úteis do Dia a Dia
+### 4. Abrir o painel ou agendar execução diária
 
 ```powershell
-# Diagnóstico completo do ambiente local (não posta nada)
+# Abrir o painel de bandeja
+.\.venv\Scripts\python.exe stories.py gui
+
+# Ativar tarefa diária no Agendador de Tarefas do Windows (requer sessão Windows logada)
+.\scripts\register_task.ps1 -At '09:00'
+```
+
+---
+
+## Comandos Úteis
+
+```powershell
+# Painel gráfico (ou StoriesPessoal.exe)
+.\.venv\Scripts\python.exe stories.py gui
+.\.venv\Scripts\python.exe stories.py gui --demo
+
+# Consulta estruturada somente leitura (JSON v1)
+.\.venv\Scripts\python.exe stories.py dashboard --json
+
+# Pausa / retomada programada (V2)
+.\.venv\Scripts\python.exe stories.py pause --until 2027-01-05
+.\.venv\Scripts\python.exe stories.py resume
+
+# Operações do motor CLI
 .\.venv\Scripts\python.exe stories.py doctor
-
-# Sincronizar novos vídeos do Google Drive para o cache local
 .\.venv\Scripts\python.exe stories.py sync
-
-# Validar se todos os vídeos do cache atendem ao perfil MP4 H.264 9:16 (1-60s, <=100 MiB)
 .\.venv\Scripts\python.exe stories.py media-check
-
-# Ver fila do ciclo atual e histórico das últimas tentativas
 .\.venv\Scripts\python.exe stories.py status
-
-# Ver qual é o próximo vídeo da fila sem publicar
 .\.venv\Scripts\python.exe stories.py preview
+.\.venv\Scripts\python.exe stories.py post            # publica 1 Story manualmente
+.\.venv\Scripts\python.exe stories.py resolve --posted # ou --not-posted
 
-# Fazer backup consistente do banco SQLite em backups/
+# Backup SQLite e remoção de agendamento
 .\scripts\backup_sqlite.ps1
-
-# Desativar/remover o agendamento automático do Windows (mantém dados e vídeos)
 .\scripts\remover_agendamento.ps1 -Confirmar
 ```
 
 ---
 
-## Documentação Completa
+## Testes e Build Local
 
-- [`LEIA_PRIMEIRO.md`](LEIA_PRIMEIRO.md) — Visão geral e entregáveis do projeto
-- [`PROMPT_PARA_IA.md`](PROMPT_PARA_IA.md) — Roteiro estruturado por fases e gates de aprovação
-- [`docs/GOOGLE_OAUTH.md`](docs/GOOGLE_OAUTH.md) — Como criar o OAuth Client ID próprio no Google Cloud e configurar o `rclone`
-- [`docs/OPERACAO_E_FALHAS.md`](docs/OPERACAO_E_FALHAS.md) — Operação diária, normalização com FFmpeg e resolução de falhas
-- [`docs/SEGURANCA.md`](docs/SEGURANCA.md) — Regras de segurança, armazenamento de credenciais e riscos de API privada
-- [`docs/DEPENDENCIAS.md`](docs/DEPENDENCIAS.md) — Ferramentas de sistema e pacotes Python
-- [`docs/CRITERIOS_ACEITE.md`](docs/CRITERIOS_ACEITE.md) — Checklist de validação antes da operação contínua
-- [`docs/RELATORIO_EXECUCAO.md`](docs/RELATORIO_EXECUCAO.md) — Relatório técnico da instalação realizada no Windows
-- [`docs/ESPECIFICACAO.md`](docs/ESPECIFICACAO.md) — Arquitetura, máquina de estados e modelo de dados SQLite
+```powershell
+# Executar toda a suíte automatizada (22 testes isolados, sem login/upload real)
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+
+# Gerar nova build empacotada localmente (.exe + .zip + SHA256SUMS.txt)
+.\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_release.ps1 -Version v2.0.0
+```
+
+---
+
+## Estrutura do Projeto
+
+```text
+├── stories.py                  # Motor principal, SQLite, FFprobe/FFmpeg e CLI (sem exigir Qt)
+├── stories_app/
+│   ├── engine.py               # Contrato JSON v1, publicação vinculada ao candidato, pausa e recuperação
+│   ├── framing.py              # Análise de rotação e renderização local 9:16 (Encaixar / Preencher)
+│   ├── sanitizer.py            # Sanitização de mensagens e classificação de erros
+│   ├── scheduler_info.py       # Leitura não destrutiva do Agendador do Windows
+│   └── ui/                     # Interface opcional em PySide6/Qt (bandeja, abas, diálogos e tema escuro)
+├── scripts/                    # Scripts PowerShell de instalação, backup, agendamento e build local
+├── tests/                      # Suíte unittest (ciclo, preflight, contrato V1, V2 e smoke UI)
+└── docs/                       # Especificações V1/V2, contrato, segurança, OAuth e referências visuais
+```
+
+---
+
+## Documentação Adicional
+
+- [`docs/APP_BANDEJA_WINDOWS.md`](docs/APP_BANDEJA_WINDOWS.md) — Especificação V1 (bandeja, prévia, fila, histórico e recuperação)
+- [`docs/APP_BANDEJA_WINDOWS_V2.md`](docs/APP_BANDEJA_WINDOWS_V2.md) — Especificação V2 (pausa até data e enquadramento 9:16)
+- [`docs/CONTRATO.md`](docs/CONTRATO.md) · [`docs/DESIGN_BANDEJA.md`](docs/DESIGN_BANDEJA.md) · [`docs/TESTES.md`](docs/TESTES.md)
+- [`docs/GOOGLE_OAUTH.md`](docs/GOOGLE_OAUTH.md) · [`docs/OPERACAO_E_FALHAS.md`](docs/OPERACAO_E_FALHAS.md) · [`docs/SEGURANCA.md`](docs/SEGURANCA.md)
+- [`docs/ESPECIFICACAO.md`](docs/ESPECIFICACAO.md) · [`docs/CRITERIOS_ACEITE.md`](docs/CRITERIOS_ACEITE.md)
