@@ -380,6 +380,10 @@ class MainWindow(QMainWindow):
         self.lbl_next_pos.setObjectName('Muted')
         right.addWidget(self.lbl_next_pos)
 
+        self.lbl_next_sync = QLabel('')
+        self.lbl_next_sync.setObjectName('Subtle')
+        right.addWidget(self.lbl_next_sync)
+
         self.media_box = QFrame()
         self.media_box.setObjectName('CardAlt')
         mbox_lay = QVBoxLayout(self.media_box)
@@ -489,6 +493,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(tab, 'Histórico')
 
         btn_filter.clicked.connect(self._reset_history_page_and_refresh)
+        self.txt_date.returnPressed.connect(self._reset_history_page_and_refresh)
         self.cmb_status.currentIndexChanged.connect(self._reset_history_page_and_refresh)
         self.btn_prev_page.clicked.connect(self._prev_history_page)
         self.btn_next_page.clicked.connect(self._next_history_page)
@@ -606,6 +611,11 @@ class MainWindow(QMainWindow):
         cand = snap.get('next_candidate')
         block = snap.get('blocking_reason')
         today_posted = snap.get('today_status') == 'posted'
+        sync_info = snap.get('last_sync') or {}
+        sync_txt = f'Última atualização: {sync_info.get("last_success_local") or "não registrada"}'
+        if sync_info.get('stale'):
+            sync_txt += ' (em cache — última tentativa falhou)'
+        self.lbl_next_sync.setText(sync_txt)
 
         if cand is None:
             self.lbl_thumb.setPixmap(QPixmap())
@@ -864,6 +874,8 @@ class MainWindow(QMainWindow):
             self._update_next_tab(self.snapshot)
 
     def _open_publish_confirmation(self) -> None:
+        if self._busy:
+            return
         cand = self.snapshot.get('next_candidate')
         if not cand:
             return
@@ -885,7 +897,7 @@ class MainWindow(QMainWindow):
             identity['framing_mode'] = self.active_framed_copy.mode
 
         allow_pause = bool(pause_state.get('active'))
-        self._set_busy(True, 'Enviando vídeo confirmado…')
+        self._set_busy(True, 'Enviando vídeo confirmado…', publishing=True)
         worker = _ActionWorker(lambda: self.backend.publish(identity, allow_during_pause=allow_pause))
         worker.completed.connect(self._on_publish_done)
         worker.failed.connect(self._on_action_failed)
@@ -934,6 +946,15 @@ class MainWindow(QMainWindow):
             if item['id'] == attempt_id:
                 self._open_resolve_dialog(item)
                 return
+        if attempt_id is not None:
+            self._open_resolve_dialog({
+                'id': attempt_id,
+                'filename': block.get('filename', ''),
+                'local_day': block.get('local_day', ''),
+                'started_hhmm': block.get('started_hhmm', ''),
+                'origin_label': block.get('origin_label', 'Legado'),
+            })
+            return
         self.tabs.setCurrentIndex(2)
 
     def _open_resolve_dialog(self, attempt: dict) -> None:
@@ -943,12 +964,24 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, 'Verificação registrada', res.get('message') or '')
             self.refresh_snapshot()
 
-    def _set_busy(self, busy: bool, status_text: str | None = None) -> None:
+    def _set_busy(self, busy: bool, status_text: str | None = None, *, publishing: bool = False) -> None:
         self._busy = busy
         self.btn_sync.setEnabled(not busy)
         self.btn_pause.setEnabled(not busy)
+        if busy:
+            self.btn_publish.setEnabled(False)
+            self.btn_frame.setEnabled(False)
         if status_text:
             self.lbl_subtitle.setText(status_text)
+        if busy and publishing:
+            self.lbl_status_pill.setText('Em envio')
+            self.lbl_status_pill.setStyleSheet(
+                f'background-color: {PALETTE["scheduled_bg"]}; color: {PALETTE["scheduled"]}; '
+                'border-radius: 7px; padding: 4px 10px; font-weight: 700;'
+            )
+            if self._tray is not None:
+                self._tray.setIcon(create_tray_icon('publishing'))
+                self._tray.setToolTip('Stories Pessoal — Em envio')
 
     def _on_action_failed(self, msg: str) -> None:
         self._set_busy(False)
