@@ -555,10 +555,13 @@ class MainWindow(QMainWindow):
         self.raise_()
         self.activateWindow()
 
-    def shutdown_workers(self) -> None:
+    def shutdown_workers(self, *, wait_for_completion: bool = False) -> None:
         self.poll_timer.stop()
         for w in list(self._workers):
-            w.wait(2000)
+            if wait_for_completion:
+                w.wait()
+            else:
+                w.wait(2000)
 
     def closeEvent(self, event) -> None:  # noqa: N802
         if not self.allow_quit and self.tray_available and self._tray is not None and self._tray.isVisible():
@@ -1186,9 +1189,12 @@ def run_gui(*, minimized: bool = False, demo: bool = False) -> int:
     try:
         return app.exec()
     finally:
-        guard.close()
-        if demo_tmp is not None:
-            demo_tmp.cleanup()
+        try:
+            if demo_tmp is not None:
+                win.shutdown_workers(wait_for_completion=True)
+                demo_tmp.cleanup()
+        finally:
+            guard.close()
 
 
 if __name__ == '__main__':
