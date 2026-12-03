@@ -100,11 +100,15 @@ class FramingPreviewWidget(QWidget):
 
         w, h = self.width(), self.height()
         target_ratio = 9 / 16
-        if w / max(1, h) > target_ratio:
-            frame_h = h - 16
+        src_ratio = self._src_w / self._src_h
+        margin = 56 if (self._mode == 'fill' and src_ratio > target_ratio and w >= 200) else 16
+        avail_w = max(72, w - margin)
+        avail_h = max(128, h - 16)
+        if avail_w / avail_h > target_ratio:
+            frame_h = avail_h
             frame_w = int(frame_h * target_ratio)
         else:
-            frame_w = w - 16
+            frame_w = avail_w
             frame_h = int(frame_w / target_ratio)
         fx = (w - frame_w) / 2
         fy = (h - frame_h) / 2
@@ -116,10 +120,9 @@ class FramingPreviewWidget(QWidget):
         p.drawRoundedRect(frame_rect, 10, 10)
 
         if self._pixmap and not self._pixmap.isNull():
-            p.save()
-            p.setClipRect(frame_rect.adjusted(2, 2, -2, -2))
-            src_ratio = self._src_w / self._src_h
             if self._mode == 'fit':
+                p.save()
+                p.setClipRect(frame_rect.adjusted(2, 2, -2, -2))
                 if src_ratio > target_ratio:
                     draw_w = frame_w
                     draw_h = draw_w / src_ratio
@@ -129,6 +132,7 @@ class FramingPreviewWidget(QWidget):
                 dx = fx + (frame_w - draw_w) / 2
                 dy = fy + (frame_h - draw_h) / 2
                 p.drawPixmap(QRectF(dx, dy, draw_w, draw_h), self._pixmap, QRectF(self._pixmap.rect()))
+                p.restore()
             else:
                 info = compute_crop_rect(self._src_w, self._src_h, 'fill', self._offset)
                 if src_ratio > target_ratio:
@@ -141,8 +145,18 @@ class FramingPreviewWidget(QWidget):
                     draw_h = draw_w / src_ratio
                     dx = fx
                     dy = fy - info['crop_y'] * draw_h
-                p.drawPixmap(QRectF(dx, dy, draw_w, draw_h), self._pixmap, QRectF(self._pixmap.rect()))
-            p.restore()
+                full_rect = QRectF(dx, dy, draw_w, draw_h)
+                # Desenha a área que será cortada fora do quadro 9:16 com opacidade reduzida.
+                p.save()
+                p.setClipRect(self.rect().adjusted(4, 4, -4, -4))
+                p.setOpacity(0.28)
+                p.drawPixmap(full_rect, self._pixmap, QRectF(self._pixmap.rect()))
+                p.restore()
+                # Desenha o recorte ativo 9:16 dentro dos limites do Story.
+                p.save()
+                p.setClipRect(frame_rect.adjusted(2, 2, -2, -2))
+                p.drawPixmap(full_rect, self._pixmap, QRectF(self._pixmap.rect()))
+                p.restore()
         else:
             p.setPen(QColor(PALETTE['text_secondary']))
             p.drawText(frame_rect, Qt.AlignmentFlag.AlignCenter, 'Prévia local\n9:16')
@@ -386,6 +400,20 @@ class FramingDialog(QDialog):
     def _open_copy(self) -> None:
         if self.result_copy and self.open_video_fn:
             self.open_video_fn(self.result_copy.copy_path)
+
+    def _stop_worker(self) -> None:
+        if self._cancel_event is not None:
+            self._cancel_event.set()
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.wait(3000)
+
+    def reject(self) -> None:
+        self._stop_worker()
+        super().reject()
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self._stop_worker()
+        super().closeEvent(event)
 
 
 class ConfirmPublishDialog(QDialog):

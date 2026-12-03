@@ -195,6 +195,27 @@ class AppBackend:
         finally:
             conn.close()
 
+    def load_framed_thumb(self, framed_copy: FramedCopyResult) -> str | None:
+        if not framed_copy.copy_path.is_file():
+            return None
+        target_thumb = self.thumb_dir / f'framed_{framed_copy.copy_sha256[:16]}.jpg'
+        if not target_thumb.is_file():
+            try:
+                stories.make_thumbnail(framed_copy.copy_path, output_path=target_thumb)
+            except Exception:
+                return None
+        return str(target_thumb) if target_thumb.is_file() else None
+
+    def protected_framed_hashes(self) -> set[str]:
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT framed_copy_sha256 FROM attempts WHERE status IN ('claimed', 'unknown') AND framed_copy_sha256 IS NOT NULL"
+            ).fetchall()
+            return {str(r['framed_copy_sha256']) for r in rows if r['framed_copy_sha256']}
+        finally:
+            conn.close()
+
 
 class _SnapshotWorker(QThread):
     loaded = Signal(dict, object, object)
@@ -245,10 +266,13 @@ class MainWindow(QMainWindow):
         self.allow_quit = False
         self.snapshot: dict = {}
         self.current_thumb: QPixmap | None = None
+        self.framed_thumb: QPixmap | None = None
         self.active_framed_copy: FramedCopyResult | None = None
         self.history_page = 1
         self._busy = False
         self._tray: QSystemTrayIcon | None = None
+        self._tray_pause_status_action: QAction | None = None
+        self._tray_pause_action: QAction | None = None
         self._last_notif_tab = 'history'
         self._workers: list[QThread] = []
 
@@ -493,9 +517,28 @@ class MainWindow(QMainWindow):
         self.btn_prev_page.clicked.connect(self._prev_history_page)
         self.btn_next_page.clicked.connect(self._next_history_page)
 
-    def attach_tray(self, tray: QSystemTrayIcon) -> None:
+    def attach_tray(
+        self,
+        tray: QSystemTrayIcon,
+        *,
+        pause_status_action: QAction | None = None,
+        pause_action: QAction | None = None,
+    ) -> None:
         self._tray = tray
+        self._tray_pause_status_action = pause_status_action
+        self._tray_pause_action = pause_action
         self._tray.messageClicked.connect(self._on_tray_message_clicked)
+        if self.snapshot:
+            self._sync_tray_pause_menu(self.snapshot.get('pause') or {})
+
+    def _sync_tray_pause_menu(self, pause: dict) -> None:
+        is_paused = bool(pause.get('active'))
+        if self._tray_pause_status_action is not None:
+            self._tray_pause_status_action.setVisible(is_paused)
+            if is_paused:
+                self._tray_pause_status_action.setText(f'Pausado até {pause.get("pause_until_display") or ""}')
+        if self._tray_pause_action is not None:
+            self._tray_pause_action.setText('Retomar agendamento' if is_paused else 'Pausar até…')
 
     def _on_tray_message_clicked(self) -> None:
         self.show_and_focus()
@@ -545,6 +588,7 @@ class MainWindow(QMainWindow):
         if self.active_framed_copy is not None:
             if not cand or cand['sha256'] != self.active_framed_copy.original_sha256:
                 self.active_framed_copy = None
+                self.framed_thumb = None
 
         self.lbl_subtitle.setText(snap.get('headline') or '')
         self._update_status_badge(snap)
@@ -556,6 +600,7 @@ class MainWindow(QMainWindow):
 
         pause = snap.get('pause') or {}
         self.btn_pause.setText('Retomar agendamento' if pause.get('active') else 'Pausar até…')
+        self._sync_tray_pause_menu(pause)
 
         if self._tray is not None:
             self._tray.setIcon(create_tray_icon(snap.get('tray_state', 'ready')))
@@ -624,9 +669,14 @@ class MainWindow(QMainWindow):
             self.lbl_framed_active.setVisible(False)
             return
 
-        if self.current_thumb and not self.current_thumb.isNull():
+        active_thumb = (
+            self.framed_thumb
+            if (self.active_framed_copy is not None and self.framed_thumb and not self.framed_thumb.isNull())
+            else self.current_thumb
+        )
+        if active_thumb and not active_thumb.isNull():
             self.lbl_thumb.setPixmap(
-                self.current_thumb.scaled(216, 384, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                active_thumb.scaled(216, 384, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
             )
         else:
             self.lbl_thumb.setPixmap(QPixmap())
@@ -849,40 +899,67 @@ class MainWindow(QMainWindow):
         cand = self.snapshot.get('next_candidate')
         if not cand:
             return
+        framed_dir = self.backend.work_dir / 'framed'
         dlg = FramingDialog(
             Path(cand['path']),
             cand['filename'],
             cand['sha256'],
             cand['media_check'],
             self.current_thumb,
+            out_dir=framed_dir,
             open_video_fn=self.backend.open_video_fn,
             parent=self,
         )
         if dlg.exec() == FramingDialog.DialogCode.Accepted and dlg.result_copy is not None:
             self.active_framed_copy = dlg.result_copy
-            cleanup_abandoned_copies(protected_paths={dlg.result_copy.copy_path})
+            thumb_file = self.backend.load_framed_thumb(dlg.result_copy)
+            self.framed_thumb = QPixmap(thumb_file) if thumb_file and Path(thumb_file).is_file() else None
+            cleanup_abandoned_copies(
+                framed_dir,
+                protected_paths={dlg.result_copy.copy_path},
+                protected_hashes=self.backend.protected_framed_hashes(),
+            )
             self._update_next_tab(self.snapshot)
 
     def _open_publish_confirmation(self) -> None:
         cand = self.snapshot.get('next_candidate')
         if not cand:
             return
+        framed_at_open = self.active_framed_copy
         pause_state = self.snapshot.get('pause') or {}
+        confirm_thumb = (
+            self.framed_thumb
+            if (framed_at_open is not None and self.framed_thumb and not self.framed_thumb.isNull())
+            else self.current_thumb
+        )
         dlg = ConfirmPublishDialog(
             cand,
-            self.current_thumb,
-            framed_copy=self.active_framed_copy,
+            confirm_thumb,
+            framed_copy=framed_at_open,
             pause_state=pause_state,
             parent=self,
         )
         if dlg.exec() != ConfirmPublishDialog.DialogCode.Accepted:
             return
 
+        current_cand = self.snapshot.get('next_candidate')
+        if (
+            not current_cand
+            or current_cand.get('identity') != cand.get('identity')
+            or self.active_framed_copy != framed_at_open
+        ):
+            QMessageBox.warning(
+                self,
+                'Atenção',
+                'O vídeo ou enquadramento mudou após a prévia. Confira novamente antes de enviar.',
+            )
+            return
+
         identity = dict(cand['identity'])
-        if self.active_framed_copy is not None:
-            identity['framed_copy_path'] = str(self.active_framed_copy.copy_path)
-            identity['framed_copy_sha256'] = self.active_framed_copy.copy_sha256
-            identity['framing_mode'] = self.active_framed_copy.mode
+        if framed_at_open is not None:
+            identity['framed_copy_path'] = str(framed_at_open.copy_path)
+            identity['framed_copy_sha256'] = framed_at_open.copy_sha256
+            identity['framing_mode'] = framed_at_open.mode
 
         allow_pause = bool(pause_state.get('active'))
         self._set_busy(True, 'Enviando vídeo confirmado…')
@@ -895,6 +972,7 @@ class MainWindow(QMainWindow):
         self._set_busy(False)
         if res.get('ok'):
             self.active_framed_copy = None
+            self.framed_thumb = None
             QMessageBox.information(self, 'Publicado', res.get('message') or 'Story publicado.')
         else:
             QMessageBox.warning(self, 'Atenção', res.get('message') or 'Não foi possível concluir a publicação.')
@@ -1035,14 +1113,18 @@ def run_gui(*, minimized: bool = False, demo: bool = False) -> int:
     tray: QSystemTrayIcon | None = None
     if tray_available:
         tray = QSystemTrayIcon(create_tray_icon('ready'), parent=win)
-        menu = QMenu()
+        menu = QMenu(win)
         act_open = QAction('Abrir painel', menu)
         act_sync = QAction('Atualizar fila', menu)
-        act_pause = QAction('Pausar / Retomar…', menu)
+        act_pause_status = QAction('Pausado até …', menu)
+        act_pause_status.setEnabled(False)
+        act_pause_status.setVisible(False)
+        act_pause = QAction('Pausar até…', menu)
         act_quit = QAction('Sair', menu)
         menu.addAction(act_open)
         menu.addAction(act_sync)
         menu.addSeparator()
+        menu.addAction(act_pause_status)
         menu.addAction(act_pause)
         menu.addSeparator()
         menu.addAction(act_quit)
@@ -1060,7 +1142,7 @@ def run_gui(*, minimized: bool = False, demo: bool = False) -> int:
         tray.activated.connect(lambda reason: win.show_and_focus() if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick) else None)
         tray.setContextMenu(menu)
         tray.show()
-        win.attach_tray(tray)
+        win.attach_tray(tray, pause_status_action=act_pause_status, pause_action=act_pause)
         app.setQuitOnLastWindowClosed(False)
     else:
         app.setQuitOnLastWindowClosed(True)

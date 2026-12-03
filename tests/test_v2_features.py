@@ -5,7 +5,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -22,7 +22,7 @@ from stories_app.engine import (
     publish_confirmed,
     set_pause_until,
 )
-from stories_app.framing import cleanup_abandoned_copies, render_framed_copy
+from stories_app.framing import cleanup_abandoned_copies, compute_crop_rect, render_framed_copy
 
 TZ = ZoneInfo('America/Sao_Paulo')
 FIXTURES_PATH = Path(__file__).resolve().parent / 'fixtures' / 'cenarios.json'
@@ -215,16 +215,46 @@ class V2FeaturesTests(unittest.TestCase):
         self.assertTrue(r_meta['ok'])
 
         orig_sha = stories.sha256_file(horiz)
+        orig_mtime_ns = horiz.stat().st_mtime_ns
         fit_res = render_framed_copy(horiz, 'fit', out_dir=self.fdir, original_sha256=orig_sha)
+        self.assertNotEqual(fit_res.copy_path.resolve(), horiz.resolve())
         self.assertEqual((fit_res.width, fit_res.height), (1080, 1920))
         self.assertTrue(fit_res.has_audio)
+        self.assertGreaterEqual(fit_res.duration, 1.5)
         self.assertEqual(stories.media_validate(fit_res.copy_path), [])
         self.assertEqual(stories.sha256_file(horiz), orig_sha)
+        self.assertEqual(horiz.stat().st_mtime_ns, orig_mtime_ns)
 
-        fill_res = render_framed_copy(square, 'fill', offset=-0.4, out_dir=self.fdir)
+        horiz_fill_res = render_framed_copy(horiz, 'fill', offset=0.5, out_dir=self.fdir, original_sha256=orig_sha)
+        self.assertNotEqual(horiz_fill_res.copy_path.resolve(), horiz.resolve())
+        self.assertEqual((horiz_fill_res.width, horiz_fill_res.height), (1080, 1920))
+        self.assertTrue(horiz_fill_res.has_audio)
+        self.assertEqual(stories.media_validate(horiz_fill_res.copy_path), [])
+        self.assertEqual(stories.sha256_file(horiz), orig_sha)
+        self.assertEqual(horiz.stat().st_mtime_ns, orig_mtime_ns)
+
+        sq_sha = stories.sha256_file(square)
+        sq_mtime_ns = square.stat().st_mtime_ns
+        fill_res = render_framed_copy(square, 'fill', offset=-0.4, out_dir=self.fdir, original_sha256=sq_sha)
+        self.assertNotEqual(fill_res.copy_path.resolve(), square.resolve())
         self.assertEqual((fill_res.width, fill_res.height), (1080, 1920))
         self.assertTrue(fill_res.has_audio)
         self.assertEqual(stories.media_validate(fill_res.copy_path), [])
+        self.assertEqual(stories.sha256_file(square), sq_sha)
+        self.assertEqual(square.stat().st_mtime_ns, sq_mtime_ns)
+
+        rot_sha = stories.sha256_file(rot90)
+        rot_mtime_ns = rot90.stat().st_mtime_ns
+        rot_fit = render_framed_copy(rot90, 'fit', out_dir=self.fdir, original_sha256=rot_sha)
+        self.assertEqual((rot_fit.width, rot_fit.height), (1080, 1920))
+        self.assertTrue(rot_fit.has_audio)
+        self.assertEqual(stories.sha256_file(rot90), rot_sha)
+        self.assertEqual(rot90.stat().st_mtime_ns, rot_mtime_ns)
+
+        crop_info = compute_crop_rect(640, 360, 'fill', 0.0)
+        self.assertEqual(crop_info['mode'], 'fill')
+        self.assertLess(crop_info['crop_w'], 1.0)
+        self.assertGreater(crop_info['crop_x'], 0.0)
 
     def test_framing_cancel_disk_full_tampered_copy_and_cleanup(self) -> None:
         horiz = _gen_synthetic_clip(self.vdir / 'horiz_err.mp4', 640, 360, duration=2.0, with_audio=True)
@@ -289,6 +319,385 @@ class V2FeaturesTests(unittest.TestCase):
         removed = cleanup_abandoned_copies(self.fdir, protected_paths={protected_copy}, now_ts=200000.0)
         self.assertIn(old_copy, removed)
         self.assertTrue(protected_copy.exists())
+
+    def test_pause_day_rollover_resumes_with_single_item_at_stopped_position(self) -> None:
+        (self.vdir / 'a1.mp4').write_bytes(b'item-1')
+        (self.vdir / 'a2.mp4').write_bytes(b'item-2')
+        (self.vdir / 'a3.mp4').write_bytes(b'item-3')
+        stories.sync_files(self.conn, self.vdir)
+        with self.conn:
+            cid = stories.ensure_cycle(self.conn)
+        order = [
+            r['filename']
+            for r in self.conn.execute(
+                'SELECT v.filename FROM cycle_items ci JOIN videos v ON v.id=ci.video_id WHERE ci.cycle_id=? ORDER BY ci.position',
+                (cid,),
+            ).fetchall()
+        ]
+        self.assertEqual(len(order), 3)
+
+        probe_ok = {
+            'format': {'duration': '10.0', 'size': '1000'},
+            'streams': [{'codec_type': 'video', 'codec_name': 'h264', 'width': 1080, 'height': 1920}],
+        }
+        uploads: list[tuple[str, str]] = []
+        current_now = [datetime(2026, 12, 1, 9, 0, tzinfo=TZ)]
+
+        class FakeCl:
+            def video_upload_to_story(self, staged, thumbnail=None, resize_mode=None):
+                uploads.append((current_now[0].isoformat(), staged.name))
+                return type('S', (), {'pk': f'pk-{len(uploads)}'})()
+
+        with (
+            patch.object(stories, 'VIDEO_DIR', self.vdir),
+            patch.object(stories, 'WORK_DIR', self.wdir),
+            patch.object(stories, 'DRIVE_ENABLED', False),
+            patch.object(stories, 'POST_TIME', '09:00'),
+            patch.object(stories, 'local_now', side_effect=lambda: current_now[0]),
+            patch.object(stories, 'media_probe', return_value=probe_ok),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+        ):
+            # Dia 01/12 às 09:00 publica o item da posição 1
+            stories.publish(self.conn, scheduled=True, cl_factory=lambda: FakeCl())
+            self.assertEqual(len(uploads), 1)
+            next_row = stories.next_video(self.conn, cid)
+            self.assertEqual(next_row['position'], 2)
+            self.assertEqual(next_row['filename'], order[1])
+
+            # Pausa até início de 04/12
+            set_pause_until(self.conn, '2026-12-04', clock=Clock(lambda: datetime(2026, 12, 1, 12, 0, tzinfo=TZ)))
+
+            # Viradas de dia durante a pausa e disparo de 00:01 no dia de retorno não publicam
+            for dt in (
+                datetime(2026, 12, 2, 9, 0, tzinfo=TZ),
+                datetime(2026, 12, 2, 23, 59, tzinfo=TZ),
+                datetime(2026, 12, 3, 0, 1, tzinfo=TZ),
+                datetime(2026, 12, 3, 9, 0, tzinfo=TZ),
+                datetime(2026, 12, 3, 23, 59, tzinfo=TZ),
+                datetime(2026, 12, 4, 0, 1, tzinfo=TZ),
+            ):
+                current_now[0] = dt
+                stories.publish(self.conn, scheduled=True, cl_factory=lambda: FakeCl())
+
+            self.assertEqual(len(uploads), 1)
+            self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM attempts').fetchone()[0], 1)
+
+            # Reinício do banco antes do disparo de 04/12 às 09:00 mantém posição e ordem
+            self.conn.close()
+            self.conn = stories.database(self.db_path)
+            self.assertFalse(get_pause_state(self.conn, clock=Clock(lambda: datetime(2026, 12, 4, 0, 1, tzinfo=TZ)))['active'])
+
+            # No dia seguinte ao fim da pausa (04/12 às 09:00), publica UM item só na posição 2
+            current_now[0] = datetime(2026, 12, 4, 9, 0, tzinfo=TZ)
+            stories.publish(self.conn, scheduled=True, cl_factory=lambda: FakeCl())
+            self.assertEqual(len(uploads), 2)
+
+            # Novo disparo no mesmo dia (04/12 às 10:00) não recupera dias pulados em lote
+            current_now[0] = datetime(2026, 12, 4, 10, 0, tzinfo=TZ)
+            stories.publish(self.conn, scheduled=True, cl_factory=lambda: FakeCl())
+            self.assertEqual(len(uploads), 2)
+
+        posted_rows = self.conn.execute(
+            '''SELECT ci.position, v.filename, a.observed_local_day
+               FROM attempts a
+               JOIN videos v ON v.id=a.video_id
+               JOIN cycle_items ci ON ci.cycle_id=a.cycle_id AND ci.video_id=a.video_id
+               WHERE a.status='posted' ORDER BY a.id'''
+        ).fetchall()
+        self.assertEqual(len(posted_rows), 2)
+        self.assertEqual((posted_rows[1]['position'], posted_rows[1]['filename'], posted_rows[1]['observed_local_day']), (2, order[1], '2026-12-04'))
+        next_after = stories.next_video(self.conn, cid)
+        self.assertEqual((next_after['position'], next_after['filename']), (3, order[2]))
+
+    def test_midnight_rollover_with_and_without_pause(self) -> None:
+        (self.vdir / 'm1.mp4').write_bytes(b'mid-1')
+        (self.vdir / 'm2.mp4').write_bytes(b'mid-2')
+        (self.vdir / 'm3.mp4').write_bytes(b'mid-3')
+        stories.sync_files(self.conn, self.vdir)
+        with self.conn:
+            stories.ensure_cycle(self.conn)
+
+        probe_ok = {
+            'format': {'duration': '10.0', 'size': '1000'},
+            'streams': [{'codec_type': 'video', 'codec_name': 'h264', 'width': 1080, 'height': 1920}],
+        }
+
+        # 1) Virada de meia-noite COM pausa ativa: não publica em 23:59, 00:01 nem 09:00
+        set_pause_until(self.conn, '2026-12-05', clock=Clock(lambda: datetime(2026, 12, 2, 12, 0, tzinfo=TZ)))
+        uploads_paused: list[str] = []
+        now_box = [datetime(2026, 12, 2, 23, 59, tzinfo=TZ)]
+
+        class PausedCl:
+            def video_upload_to_story(self, staged, thumbnail=None, resize_mode=None):
+                uploads_paused.append(staged.name)
+                return type('S', (), {'pk': 'pk-p'})()
+
+        with (
+            patch.object(stories, 'VIDEO_DIR', self.vdir),
+            patch.object(stories, 'WORK_DIR', self.wdir),
+            patch.object(stories, 'DRIVE_ENABLED', False),
+            patch.object(stories, 'POST_TIME', '09:00'),
+            patch.object(stories, 'local_now', side_effect=lambda: now_box[0]),
+            patch.object(stories, 'media_probe', return_value=probe_ok),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+        ):
+            for dt in (
+                datetime(2026, 12, 2, 23, 59, tzinfo=TZ),
+                datetime(2026, 12, 3, 0, 1, tzinfo=TZ),
+                datetime(2026, 12, 3, 9, 0, tzinfo=TZ),
+            ):
+                now_box[0] = dt
+                stories.publish(self.conn, scheduled=True, cl_factory=lambda: PausedCl())
+        self.assertEqual(uploads_paused, [])
+
+        # 2) Virada de meia-noite SEM pausa: inicia 23:59, conclui 00:01, pausa ativada durante envio não interrompe,
+        #    e às 09:00 do dia novo não duplica.
+        clear_pause(self.conn, clock=Clock(lambda: datetime(2026, 12, 3, 10, 0, tzinfo=TZ)))
+        now_box[0] = datetime(2026, 12, 5, 23, 59, tzinfo=TZ)
+        uploads_unpaused: list[str] = []
+
+        db_conn = self.conn
+
+        class CrossingMidnightCl:
+            def video_upload_to_story(self, staged, thumbnail=None, resize_mode=None):
+                # Pausa registrada após início do envio não interrompe o disparo atual
+                set_pause_until(db_conn, '2026-12-08', clock=Clock(lambda: datetime(2026, 12, 5, 23, 59, 30, tzinfo=TZ)))
+                now_box[0] = datetime(2026, 12, 6, 0, 1, tzinfo=TZ)
+                uploads_unpaused.append(staged.name)
+                return type('S', (), {'pk': 'pk-cross'})()
+
+        with (
+            patch.object(stories, 'VIDEO_DIR', self.vdir),
+            patch.object(stories, 'WORK_DIR', self.wdir),
+            patch.object(stories, 'DRIVE_ENABLED', False),
+            patch.object(stories, 'POST_TIME', '09:00'),
+            patch.object(stories, 'local_now', side_effect=lambda: now_box[0]),
+            patch.object(stories, 'media_probe', return_value=probe_ok),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+        ):
+            stories.publish(self.conn, scheduled=True, cl_factory=lambda: CrossingMidnightCl())
+            self.assertEqual(len(uploads_unpaused), 1)
+            row = self.conn.execute('SELECT status, observed_local_day FROM attempts ORDER BY id DESC LIMIT 1').fetchone()
+            self.assertEqual(row['status'], 'posted')
+            self.assertEqual(row['observed_local_day'], '2026-12-06')
+
+            # Mesmo após remover pausa, 09:00 de 06/12 não pode publicar segunda vez no dia
+            clear_pause(self.conn, clock=Clock(lambda: datetime(2026, 12, 6, 8, 0, tzinfo=TZ)))
+            now_box[0] = datetime(2026, 12, 6, 9, 0, tzinfo=TZ)
+            stories.publish(self.conn, scheduled=True, cl_factory=lambda: CrossingMidnightCl())
+            self.assertEqual(len(uploads_unpaused), 1)
+
+    def test_framed_preview_requires_confirmation_and_framing_change_revalidates(self) -> None:
+        horiz = _gen_synthetic_clip(self.vdir / 'horiz_confirm.mp4', 640, 360, duration=2.0, with_audio=True)
+        stories.sync_files(self.conn, self.vdir)
+        with self.conn:
+            cid = stories.ensure_cycle(self.conn)
+
+        snap = get_dashboard_snapshot(
+            self.conn,
+            video_dir=self.vdir,
+            schedule_inspector=lambda: {'supported': True, 'exists': False, 'enabled': False, 'task_name': 'T'},
+            session_path=self.session_path,
+        )
+        base_identity = dict(snap['next_candidate']['identity'])
+        fit_copy = render_framed_copy(horiz, 'fit', out_dir=self.fdir, original_sha256=base_identity['original_sha256'])
+        fill_copy = render_framed_copy(horiz, 'fill', offset=-0.3, out_dir=self.fdir, original_sha256=base_identity['original_sha256'])
+
+        # Renderizar cópias não cria tentativa nem publica
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM attempts').fetchone()[0], 0)
+
+        # Trocar enquadramento sem atualizar o hash aprovado bloqueia sem upload
+        stale_identity = dict(base_identity)
+        stale_identity['framed_copy_path'] = str(fill_copy.copy_path)
+        stale_identity['framed_copy_sha256'] = fit_copy.copy_sha256
+        stale_identity['framing_mode'] = 'fill'
+        uploads: list[str] = []
+        res_stale = publish_confirmed(
+            self.conn,
+            stale_identity,
+            uploader=lambda s, t, m: uploads.append(str(s)) or type('S', (), {'pk': '1'})(),
+            video_dir=self.vdir,
+            work_dir=self.wdir,
+            thumb_dir=self.tdir,
+            lock_path=self.lock_path,
+        )
+        self.assertFalse(res_stale['ok'])
+        self.assertEqual(res_stale['code'], 'framed_copy_modified')
+        self.assertEqual(uploads, [])
+
+        # Referência incompleta de enquadramento também é recusada
+        incomplete_identity = dict(base_identity)
+        incomplete_identity['framing_mode'] = 'fit'
+        res_incomplete = publish_confirmed(
+            self.conn,
+            incomplete_identity,
+            uploader=lambda s, t, m: uploads.append(str(s)) or type('S', (), {'pk': '1'})(),
+            video_dir=self.vdir,
+            work_dir=self.wdir,
+            thumb_dir=self.tdir,
+            lock_path=self.lock_path,
+        )
+        self.assertFalse(res_incomplete['ok'])
+        self.assertEqual(res_incomplete['code'], 'framed_copy_invalid')
+        self.assertEqual(uploads, [])
+
+        # Tarefa agendada nunca escolhe recorte nem reutiliza cópia da pasta framed
+        with (
+            patch.object(stories, 'VIDEO_DIR', self.vdir),
+            patch.object(stories, 'WORK_DIR', self.wdir),
+            patch.object(stories, 'DRIVE_ENABLED', False),
+            patch.object(stories, 'POST_TIME', '09:00'),
+            patch.object(stories, 'local_now', return_value=datetime(2026, 12, 2, 9, 0, tzinfo=TZ)),
+        ):
+            stories.publish(self.conn, scheduled=True, cl_factory=lambda: type('C', (), {'video_upload_to_story': lambda *a, **kw: uploads.append('sched')})())
+        self.assertEqual(uploads, [])
+
+        # Confirmação válida da cópia renderizada publica 1 vez e consome o item original da fila
+        approved_identity = dict(base_identity)
+        approved_identity['framed_copy_path'] = str(fill_copy.copy_path)
+        approved_identity['framed_copy_sha256'] = fill_copy.copy_sha256
+        approved_identity['framing_mode'] = fill_copy.mode
+        res_ok = publish_confirmed(
+            self.conn,
+            approved_identity,
+            uploader=lambda s, t, m: uploads.append(str(s)) or type('S', (), {'pk': 'pk-framed-1'})(),
+            clock=Clock(lambda: datetime(2026, 12, 3, 10, 0, tzinfo=TZ)),
+            video_dir=self.vdir,
+            work_dir=self.wdir,
+            thumb_dir=self.tdir,
+            lock_path=self.lock_path,
+        )
+        self.assertTrue(res_ok['ok'])
+        self.assertEqual(len(uploads), 1)
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM cycle_items WHERE cycle_id=?', (cid,)).fetchone()[0], 1)
+        self.assertEqual(self.conn.execute('SELECT status FROM cycle_items WHERE cycle_id=?', (cid,)).fetchone()['status'], 'posted')
+
+    def test_concurrent_pause_resume_and_uncertain_block(self) -> None:
+        (self.vdir / 'cp1.mp4').write_bytes(b'cp-1')
+        (self.vdir / 'cp2.mp4').write_bytes(b'cp-2')
+        stories.sync_files(self.conn, self.vdir)
+        with self.conn:
+            cid = stories.ensure_cycle(self.conn)
+            vid = self.conn.execute('SELECT video_id FROM cycle_items WHERE cycle_id=? ORDER BY position LIMIT 1', (cid,)).fetchone()['video_id']
+            self.conn.execute(
+                '''INSERT INTO attempts(local_day, cycle_id, video_id, status, started_at, origin)
+                   VALUES('2026-12-01', ?, ?, 'unknown', '2026-12-01T12:00:00+00:00', 'scheduled')''',
+                (cid, vid),
+            )
+
+        # Pausa e retomada nunca contornam bloqueio por resultado incerto
+        set_pause_until(self.conn, '2026-12-10', clock=Clock(lambda: datetime(2026, 12, 2, 10, 0, tzinfo=TZ)))
+        clear_pause(self.conn, clock=Clock(lambda: datetime(2026, 12, 2, 10, 5, tzinfo=TZ)))
+        snap = get_dashboard_snapshot(
+            self.conn,
+            video_dir=self.vdir,
+            clock=Clock(lambda: datetime(2026, 12, 2, 10, 10, tzinfo=TZ)),
+            probe_media=False,
+            schedule_inspector=lambda: {'supported': True, 'exists': False, 'enabled': False, 'task_name': 'T'},
+            session_path=self.session_path,
+        )
+        blocked = publish_confirmed(
+            self.conn,
+            snap['next_candidate']['identity'],
+            allow_during_pause=True,
+            uploader=lambda s, t, m: type('S', (), {'pk': 'never'})(),
+            clock=Clock(lambda: datetime(2026, 12, 2, 10, 10, tzinfo=TZ)),
+            video_dir=self.vdir,
+            work_dir=self.wdir,
+            thumb_dir=self.tdir,
+            lock_path=self.lock_path,
+        )
+        self.assertFalse(blocked['ok'])
+        self.assertEqual(blocked['code'], 'uncertain_attempt')
+
+        # Remove bloqueio para testar concorrência entre pausa/retomada e envios
+        with self.conn:
+            self.conn.execute("DELETE FROM attempts WHERE status='unknown'")
+        probe_ok = {
+            'format': {'duration': '10.0', 'size': '1000'},
+            'streams': [{'codec_type': 'video', 'codec_name': 'h264', 'width': 1080, 'height': 1920}],
+        }
+        snap2 = get_dashboard_snapshot(
+            self.conn,
+            video_dir=self.vdir,
+            clock=Clock(lambda: datetime(2026, 12, 2, 10, 15, tzinfo=TZ)),
+            probe_media=False,
+            schedule_inspector=lambda: {'supported': True, 'exists': False, 'enabled': False, 'task_name': 'T'},
+            session_path=self.session_path,
+        )
+        identity = snap2['next_candidate']['identity']
+        uploads: list[str] = []
+        up_lock = threading.Lock()
+        barrier = threading.Barrier(3)
+        fixed = datetime(2026, 12, 2, 10, 15, tzinfo=TZ)
+
+        def fake_upload(staged, thumb, mode):
+            with up_lock:
+                uploads.append(staged.name)
+            return type('S', (), {'pk': f'pk-c-{len(uploads)}'})()
+
+        class FakeCl:
+            def video_upload_to_story(self, staged, thumbnail=None, resize_mode=None):
+                return fake_upload(staged, thumbnail, resize_mode)
+
+        def t_pause_resume():
+            c = stories.database(self.db_path)
+            try:
+                barrier.wait(timeout=5)
+                set_pause_until(c, '2026-12-06', clock=Clock(lambda: fixed))
+                clear_pause(c, clock=Clock(lambda: fixed + timedelta(seconds=1)))
+            finally:
+                c.close()
+
+        def t_manual():
+            c = stories.database(self.db_path)
+            try:
+                barrier.wait(timeout=5)
+                publish_confirmed(
+                    c,
+                    identity,
+                    allow_during_pause=True,
+                    uploader=fake_upload,
+                    clock=Clock(lambda: fixed),
+                    video_dir=self.vdir,
+                    work_dir=self.wdir,
+                    thumb_dir=self.tdir,
+                    lock_path=self.lock_path,
+                )
+            except Exception:
+                pass
+            finally:
+                c.close()
+
+        def t_scheduled():
+            c = stories.database(self.db_path)
+            try:
+                barrier.wait(timeout=5)
+                from filelock import FileLock
+                with FileLock(str(self.lock_path), timeout=5):
+                    stories.publish(c, scheduled=True, cl_factory=lambda: FakeCl())
+            except Exception:
+                pass
+            finally:
+                c.close()
+
+        with (
+            patch.object(stories, 'VIDEO_DIR', self.vdir),
+            patch.object(stories, 'WORK_DIR', self.wdir),
+            patch.object(stories, 'DRIVE_ENABLED', False),
+            patch.object(stories, 'POST_TIME', '09:00'),
+            patch.object(stories, 'local_now', return_value=fixed),
+            patch.object(stories, 'media_probe', return_value=probe_ok),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+        ):
+            threads = [threading.Thread(target=fn) for fn in (t_pause_resume, t_manual, t_scheduled)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=10)
+
+        self.assertLessEqual(len(uploads), 1)
+        self.assertEqual(len(uploads), 1)
 
 
 if __name__ == '__main__':

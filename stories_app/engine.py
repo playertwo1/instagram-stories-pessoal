@@ -757,12 +757,12 @@ def publish_confirmed(
         framing_mode = candidate_identity.get('framing_mode')
         upload_source = source
         expected_upload_sha = actual_orig_sha
-        if framed_copy_path_raw or framed_copy_sha:
-            if not framed_copy_path_raw or not framed_copy_sha:
+        if framed_copy_path_raw or framed_copy_sha or framing_mode:
+            if not framed_copy_path_raw or not framed_copy_sha or framing_mode not in ('fit', 'fill'):
                 return {
                     'ok': False,
                     'code': 'framed_copy_invalid',
-                    'message': 'Referência de cópia enquadrada incompleta. Gere a cópia novamente.',
+                    'message': 'Referência de cópia enquadrada incompleta ou inválida. Gere a cópia novamente.',
                 }
             framed_path = Path(framed_copy_path_raw)
             if not framed_path.is_file():
