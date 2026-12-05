@@ -717,8 +717,9 @@ def main() -> None:
     g = sub.add_parser('gui', help='Abre o painel e ícone na bandeja do Windows (requer PySide6).')
     g.add_argument('--minimized', action='store_true', help='Inicia minimizado na bandeja.')
     g.add_argument('--demo', action='store_true', help='Abre o painel com dados fictícios isolados (sem conta ou mídia real).')
-    if getattr(sys, 'frozen', False) and len(sys.argv) == 1:
-        sys.argv.append('gui')
+    if getattr(sys, 'frozen', False) and (len(sys.argv) == 1 or sys.argv[1] in ('--demo', '--minimized')):
+        # O .exe de bandeja abre o painel por padrão; aceita --demo/--minimized sem o subcomando.
+        sys.argv.insert(1, 'gui')
     args = parser.parse_args()
     if args.command == 'gui':
         try:
