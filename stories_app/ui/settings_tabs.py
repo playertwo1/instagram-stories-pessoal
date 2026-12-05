@@ -51,14 +51,23 @@ class ConfigTab(QWidget):
     def __init__(self, service: health.HealthService, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.service = service
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(14, 14, 14, 14)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        body = QWidget()
+        outer = QVBoxLayout(body)
+        outer.setContentsMargins(4, 8, 4, 8)
+        outer.setSpacing(8)
+        scroll.setWidget(body)
+        root.addWidget(scroll)
 
         card = QFrame()
         card.setObjectName('Card')
         form = QFormLayout(card)
-        form.setContentsMargins(16, 14, 16, 14)
-        form.setSpacing(10)
+        form.setContentsMargins(18, 16, 18, 16)
+        form.setSpacing(12)
+        form.setVerticalSpacing(14)
 
         self.ed_user = QLineEdit()
         self.ed_user.setAccessibleName('Usuário do Instagram, sem arroba')
@@ -96,7 +105,8 @@ class ConfigTab(QWidget):
         pwd_card = QFrame()
         pwd_card.setObjectName('Card')
         pwd = QFormLayout(pwd_card)
-        pwd.setContentsMargins(16, 14, 16, 14)
+        pwd.setContentsMargins(18, 16, 18, 16)
+        pwd.setVerticalSpacing(12)
         self.lbl_pwd = QLabel('')
         self.lbl_pwd.setWordWrap(True)
         self.ed_pwd = QLineEdit()
@@ -113,7 +123,9 @@ class ConfigTab(QWidget):
         note.setWordWrap(True)
         pwd.addRow('', note)
 
+        outer.addWidget(self._group_title('Instagram e envio'))
         outer.addWidget(card)
+        outer.addWidget(self._group_title('Senha'))
         outer.addWidget(pwd_card)
         outer.addStretch(1)
 
@@ -127,6 +139,12 @@ class ConfigTab(QWidget):
         self.btn_pwd.clicked.connect(self._save_password)
         self.chk_drive.toggled.connect(self.ed_remote.setEnabled)
         self.load()
+
+    @staticmethod
+    def _group_title(text: str) -> QLabel:
+        lbl = QLabel(text.upper())
+        lbl.setObjectName('GroupTitle')
+        return lbl
 
     def load(self) -> None:
         s = self.service.settings()
@@ -213,7 +231,7 @@ class DiagnosticsTab(QWidget):
 
         self.summary = QLabel('Clique em Testar tudo para conferir se está tudo certo.')
         self.summary.setWordWrap(True)
-        self.summary.setStyleSheet('font-weight: 700; padding: 6px 2px;')
+        self.summary.setStyleSheet('font-size: 12pt; font-weight: 600; padding: 4px 2px;')
         outer.addWidget(self.summary)
 
         self.scroll = QScrollArea()
@@ -295,22 +313,37 @@ class DiagnosticsTab(QWidget):
             item = self.body_lay.takeAt(0)
             if item.widget() is not None:
                 item.widget().deleteLater()
-        for r in self.results:
-            self.body_lay.insertWidget(self.body_lay.count() - 1, self._row(r))
+        group = QFrame()
+        group.setObjectName('Card')
+        glay = QVBoxLayout(group)
+        glay.setContentsMargins(0, 0, 0, 0)
+        glay.setSpacing(0)
+        for i, r in enumerate(self.results):
+            if i:
+                line = QFrame()
+                line.setObjectName('Hairline')
+                glay.addWidget(line)
+            glay.addWidget(self._row(r))
+        self.body_lay.insertWidget(self.body_lay.count() - 1, group)
         level, text = health.summarize(self.results)
         color = {health.OK: PALETTE['success'], health.WARN: PALETTE['attention'], health.FAIL: PALETTE['attention']}[level]
-        self.summary.setStyleSheet(f'font-weight: 700; padding: 6px 2px; color: {color};')
+        self.summary.setStyleSheet(f'font-size: 12pt; font-weight: 600; padding: 4px 2px; color: {color};')
         self.summary.setText(text)
         self.finished.emit(level)
 
     def _row(self, r: health.CheckResult) -> QWidget:
-        card = QFrame()
-        card.setObjectName('Card')
-        lay = QHBoxLayout(card)
-        lay.setContentsMargins(12, 8, 12, 8)
-        text, fg, bg = _BADGES[r.status]
-        lay.addWidget(make_badge(text, fg, bg))
+        row = QWidget()
+        row.setObjectName('Row')
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(16, 10, 16, 10)
+        lay.setSpacing(12)
+        word, fg, _bg = _BADGES[r.status]
+        dot = QLabel('●')
+        dot.setStyleSheet(f'color: {fg}; font-size: 11pt;')
+        dot.setAccessibleName(word)
+        lay.addWidget(dot)
         col = QVBoxLayout()
+        col.setSpacing(2)
         title = QLabel(r.label)
         title.setStyleSheet('font-weight: 600;')
         col.addWidget(title)
@@ -324,7 +357,10 @@ class DiagnosticsTab(QWidget):
             col.addWidget(d)
         lay.addLayout(col, 1)
         if r.tab == 'config' and r.status in (health.FAIL, health.WARN):
-            btn = QPushButton('Ir para Configuração')
+            btn = QPushButton('Configurar')
             btn.clicked.connect(self.goto_config)
             lay.addWidget(btn)
-        return card
+        state = QLabel(word)
+        state.setStyleSheet(f'color: {fg}; font-weight: 600;')
+        lay.addWidget(state)
+        return row

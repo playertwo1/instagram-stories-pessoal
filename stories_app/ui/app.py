@@ -318,7 +318,7 @@ class MainWindow(QMainWindow):
         header.addLayout(title_box, 1)
 
         self.lbl_status_pill = make_badge('Pronto', PALETTE['success'], PALETTE['success_bg'])
-        header.addWidget(self.lbl_status_pill)
+        header.addWidget(self.lbl_status_pill, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.btn_pause = QPushButton('Pausar até…')
         self.btn_pause.setAccessibleName('Pausar ou retomar agendamento')
@@ -357,7 +357,8 @@ class MainWindow(QMainWindow):
         footer = QFrame()
         footer.setObjectName('Card')
         foot_lay = QHBoxLayout(footer)
-        foot_lay.setContentsMargins(12, 8, 12, 8)
+        foot_lay.setContentsMargins(16, 12, 16, 12)
+        footer.setMinimumHeight(64)
         self.lbl_schedule = QLabel('Agendamento do Windows: consultando…')
         self.lbl_schedule.setObjectName('Muted')
         self.lbl_schedule.setWordWrap(True)
