@@ -195,3 +195,20 @@ class SettingsUiTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class FrozenDefaultCommandTests(unittest.TestCase):
+    def _run(self, argv):
+        import stories
+        from unittest.mock import patch
+        calls = []
+        with patch.object(sys, 'argv', argv), patch.object(sys, 'frozen', True, create=True), \
+                patch('stories_app.ui.app.run_gui', lambda **kw: calls.append(kw) or 0):
+            with self.assertRaises(SystemExit) as ctx:
+                stories.main()
+        return ctx.exception.code, calls
+
+    def test_demo_and_minimized_open_gui_without_subcommand(self):
+        self.assertEqual(self._run(['StoriesPessoal.exe', '--demo']), (0, [{'minimized': False, 'demo': True}]))
+        self.assertEqual(self._run(['StoriesPessoal.exe', '--minimized']), (0, [{'minimized': True, 'demo': False}]))
+        self.assertEqual(self._run(['StoriesPessoal.exe']), (0, [{'minimized': False, 'demo': False}]))
