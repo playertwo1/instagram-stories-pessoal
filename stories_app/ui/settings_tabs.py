@@ -30,6 +30,9 @@ _BADGES = {
 }
 
 
+_RUNNING: set = set()
+
+
 class _Worker(QThread):
     done = Signal(object)
     failed = Signal(str)
@@ -215,6 +218,7 @@ class DiagnosticsTab(QWidget):
         self.service = service
         self.results: list[health.CheckResult] = []
         self._worker: _Worker | None = None
+        self._on_done: Callable[[object], None] = lambda _r: None
         outer = QVBoxLayout(self)
         outer.setContentsMargins(14, 14, 14, 14)
 
@@ -262,17 +266,22 @@ class DiagnosticsTab(QWidget):
         self.btn_run.setEnabled(False)
         self.btn_login.setEnabled(False)
         w = _Worker(fn)
-        w.done.connect(lambda r: self._finish(on_done, r))
-        w.failed.connect(lambda m: self._fail(m))
+        self._on_done = on_done
+        w.done.connect(self._worker_done)
+        w.failed.connect(self._worker_failed)
+        # Mantém a thread referenciada até terminar, mesmo que a aba seja destruída antes.
+        # Só é solto aqui, na thread principal e já parada; soltar de dentro da própria thread aborta o Qt.
+        _RUNNING.difference_update({t for t in _RUNNING if not t.isRunning()})
+        _RUNNING.add(w)
         self._worker = w
         w.start()
 
-    def _finish(self, on_done: Callable[[object], None], result: object) -> None:
+    def _worker_done(self, result: object) -> None:
         self.btn_run.setEnabled(True)
         self.btn_login.setEnabled(True)
-        on_done(result)
+        self._on_done(result)
 
-    def _fail(self, message: str) -> None:
+    def _worker_failed(self, message: str) -> None:
         self.btn_run.setEnabled(True)
         self.btn_login.setEnabled(True)
         self.summary.setText(f'O teste não pôde terminar: {message}')
@@ -282,8 +291,14 @@ class DiagnosticsTab(QWidget):
         self._start(lambda: self.service.offline() + self.service.active(), self._show_results)
 
     def run_offline(self) -> None:
-        """Verificação rápida e local (usada ao abrir o app)."""
-        self._start(self.service.offline, self._show_results)
+        """Checagem rápida e local na thread principal (sem Agendador, rede ou subprocessos).
+
+        Usada ao abrir o app e ao salvar a configuração; o teste completo roda em thread
+        só quando o usuário clica em Testar tudo.
+        """
+        if self._worker is not None and self._worker.isRunning():
+            return
+        self._show_results(self.service.offline(include_schedule=False))
 
     def wait(self) -> None:
         if self._worker is not None:

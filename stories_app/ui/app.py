@@ -382,7 +382,11 @@ class MainWindow(QMainWindow):
         self.poll_timer.start()
 
         self.refresh_snapshot()
-        self.diag_tab.run_offline()
+        # Checagem local adiada: não disputa CPU/cofre com a primeira leitura e some com a janela.
+        self._startup_diag_timer = QTimer(self)
+        self._startup_diag_timer.setSingleShot(True)
+        self._startup_diag_timer.timeout.connect(self.diag_tab.run_offline)
+        self._startup_diag_timer.start(1500)
 
     def _build_settings_tabs(self) -> None:
         service = self.backend.health_service
@@ -397,8 +401,6 @@ class MainWindow(QMainWindow):
     def _on_diagnostics_finished(self, level: str) -> None:
         idx = self.tabs.indexOf(self.diag_tab)
         self.tabs.setTabText(idx, 'Diagnóstico' + {'fail': ' ⚠', 'warn': ' •'}.get(level, ''))
-        if self._tray is not None:
-            self._tray.setToolTip('Stories Pessoal' + (' — precisa de ajuste: abra Diagnóstico' if level == 'fail' else ''))
 
     def show_tab(self, name: str) -> None:
         self.show_and_focus()
@@ -600,6 +602,7 @@ class MainWindow(QMainWindow):
 
     def shutdown_workers(self, *, wait_for_completion: bool = False) -> None:
         self.poll_timer.stop()
+        self._startup_diag_timer.stop()
         self.diag_tab.wait()
         for w in list(self._workers):
             if wait_for_completion:

@@ -131,21 +131,29 @@ def _writable(id_: str, label: str, path: Path) -> CheckResult:
         return CheckResult(id_, label, FAIL, sanitize_text(str(exc)), 'Confira permissões e espaço em disco da pasta do app.')
 
 
-def _db_check(db_path: Path) -> CheckResult:
+def _db_check(db_path: Path, *, deep: bool = False) -> CheckResult:
+    """Leve por padrão (abre e lê o esquema); a verificação de integridade só sob demanda,
+    porque segura uma trava de leitura que atrasaria gravações do app."""
+    id_, label = ('db_integrity', 'Integridade do banco') if deep else ('db', 'Banco da fila')
     if not db_path.is_file():
-        return CheckResult('db', 'Banco da fila', WARN, '', 'Ainda não existe; será criado na primeira atualização da fila.')
+        return CheckResult(id_, label, WARN if not deep else SKIP, '' if not deep else 'Ainda não existe.',
+                           'Ainda não existe; será criado na primeira atualização da fila.' if not deep else '')
     try:
         conn = sqlite3.connect(f'file:{db_path.as_posix()}?mode=ro', uri=True, timeout=5)
         try:
-            ok = conn.execute('PRAGMA quick_check').fetchone()[0]
+            if deep:
+                result = conn.execute('PRAGMA quick_check').fetchone()[0]
+            else:
+                conn.execute('SELECT count(*) FROM sqlite_master').fetchone()
+                result = 'ok'
         finally:
             conn.close()
-        if ok == 'ok':
-            return CheckResult('db', 'Banco da fila', OK, 'Íntegro.')
-        return CheckResult('db', 'Banco da fila', FAIL, 'Verificação de integridade falhou.',
+        if result == 'ok':
+            return CheckResult(id_, label, OK, 'Íntegro.' if deep else 'Abre e responde.')
+        return CheckResult(id_, label, FAIL, 'Verificação de integridade falhou.',
                            'Feche o app, restaure o último backup em backups/ (scripts/backup_sqlite.ps1 gera backups).')
     except sqlite3.Error as exc:
-        return CheckResult('db', 'Banco da fila', FAIL, sanitize_text(str(exc)),
+        return CheckResult(id_, label, FAIL, sanitize_text(str(exc)),
                            'Se outro processo está usando, tente de novo; senão restaure o backup em backups/.')
 
 
@@ -321,17 +329,19 @@ class HealthService:
     def save_password(self, password: str) -> None:
         ss.store_password(self.settings()['IG_USERNAME'], password, set_fn=self.password_set)
 
-    def offline(self) -> list[CheckResult]:
+    def offline(self, *, include_schedule: bool = True) -> list[CheckResult]:
         return run_offline_checks(
             env_path=self.env_path, video_dir=self.video_dir, state_dir=self.state_dir,
             session_path=self.session_path, db_path=self.db_path, which=self.which,
-            password_get=self.password_get, schedule_inspector=self.schedule_inspector,
+            password_get=self.password_get,
+            schedule_inspector=self.schedule_inspector if include_schedule else None,
         )
 
     def active(self) -> list[CheckResult]:
         if not self.enable_active:
             return [CheckResult('active', 'Testes de ferramentas e Drive', SKIP, 'Indisponíveis neste modo.')]
-        return run_active_checks(settings=self.settings(), video_dir=self.video_dir, run=self.runner, which=self.which)
+        return run_active_checks(settings=self.settings(), video_dir=self.video_dir, run=self.runner, which=self.which) + [
+            _db_check(self.db_path, deep=True)]
 
     def login(self) -> CheckResult:
         if self.login_fn is None:
