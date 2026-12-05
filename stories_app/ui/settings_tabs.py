@@ -1,0 +1,366 @@
+"""Abas Configuração e Diagnóstico do painel."""
+from __future__ import annotations
+
+from typing import Callable
+
+from PySide6.QtCore import QThread, Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QFormLayout,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .. import health
+from .theme import PALETTE
+from .widgets import make_badge
+
+_BADGES = {
+    health.OK: ('Ok', PALETTE['success'], PALETTE['success_bg']),
+    health.WARN: ('Aviso', PALETTE['attention'], PALETTE['attention_bg']),
+    health.FAIL: ('Refazer', PALETTE['attention'], PALETTE['paused_bg']),
+    health.SKIP: ('Pulado', PALETTE['text_secondary'], PALETTE['surface_alt']),
+}
+
+
+class _Worker(QThread):
+    done = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, fn: Callable[[], object]) -> None:
+        super().__init__()
+        self._fn = fn
+
+    def run(self) -> None:
+        try:
+            self.done.emit(self._fn())
+        except Exception as exc:  # a UI só mostra mensagem curta
+            self.failed.emit(str(exc))
+
+
+class ConfigTab(QWidget):
+    saved = Signal()
+
+    def __init__(self, service: health.HealthService, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.service = service
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        body = QWidget()
+        outer = QVBoxLayout(body)
+        outer.setContentsMargins(4, 8, 4, 8)
+        outer.setSpacing(8)
+        scroll.setWidget(body)
+        root.addWidget(scroll)
+
+        card = QFrame()
+        card.setObjectName('Card')
+        form = QFormLayout(card)
+        form.setContentsMargins(18, 16, 18, 16)
+        form.setSpacing(12)
+        form.setVerticalSpacing(14)
+
+        self.ed_user = QLineEdit()
+        self.ed_user.setAccessibleName('Usuário do Instagram, sem arroba')
+        self.ed_user.setPlaceholderText('seu_usuario (sem @)')
+        self.chk_drive = QCheckBox('Sincronizar vídeos do Google Drive (somente leitura)')
+        self.ed_remote = QLineEdit()
+        self.ed_remote.setAccessibleName('Pasta do Drive no rclone')
+        self.ed_remote.setPlaceholderText('gdrive:InstagramStories/Entrada')
+        self.ed_time = QLineEdit()
+        self.ed_time.setAccessibleName('Horário de publicação, HH:MM')
+        self.ed_time.setMaximumWidth(110)
+        self.ed_tz = QLineEdit()
+        self.ed_tz.setAccessibleName('Fuso horário')
+
+        form.addRow('Usuário do Instagram', self.ed_user)
+        form.addRow('', self.chk_drive)
+        form.addRow('Pasta no Drive', self.ed_remote)
+        form.addRow('Horário diário', self.ed_time)
+        form.addRow('Fuso horário', self.ed_tz)
+
+        self.lbl_error = QLabel('')
+        self.lbl_error.setWordWrap(True)
+        self.lbl_error.setStyleSheet(f'color: {PALETTE["attention"]}; font-weight: 600;')
+        form.addRow('', self.lbl_error)
+
+        row = QHBoxLayout()
+        self.btn_save = QPushButton('Salvar configuração')
+        self.btn_save.setObjectName('PrimaryButton')
+        self.btn_revert = QPushButton('Descartar alterações')
+        row.addWidget(self.btn_save)
+        row.addWidget(self.btn_revert)
+        row.addStretch(1)
+        form.addRow('', row)
+
+        pwd_card = QFrame()
+        pwd_card.setObjectName('Card')
+        pwd = QFormLayout(pwd_card)
+        pwd.setContentsMargins(18, 16, 18, 16)
+        pwd.setVerticalSpacing(12)
+        self.lbl_pwd = QLabel('')
+        self.lbl_pwd.setWordWrap(True)
+        self.ed_pwd = QLineEdit()
+        self.ed_pwd.setEchoMode(QLineEdit.EchoMode.Password)
+        self.ed_pwd.setAccessibleName('Senha do Instagram')
+        self.ed_pwd.setPlaceholderText('Digite para guardar ou trocar')
+        self.btn_pwd = QPushButton('Guardar senha no Windows')
+        pwd.addRow('Senha', self.lbl_pwd)
+        pwd.addRow('', self.ed_pwd)
+        pwd.addRow('', self.btn_pwd)
+        note = QLabel('A senha vai direto para o Gerenciador de Credenciais do Windows. '
+                      'Ela não é salva no arquivo .env nem aparece depois.')
+        note.setObjectName('Muted')
+        note.setWordWrap(True)
+        pwd.addRow('', note)
+
+        outer.addWidget(self._group_title('Instagram e envio'))
+        outer.addWidget(card)
+        outer.addWidget(self._group_title('Senha'))
+        outer.addWidget(pwd_card)
+        outer.addStretch(1)
+
+        for w in (self.ed_user, self.ed_remote, self.ed_time, self.ed_tz, self.ed_pwd):
+            w.setMinimumHeight(36)
+        for b in (self.btn_save, self.btn_revert, self.btn_pwd):
+            b.setMinimumHeight(38)
+
+        self.btn_save.clicked.connect(self._save)
+        self.btn_revert.clicked.connect(self.load)
+        self.btn_pwd.clicked.connect(self._save_password)
+        self.chk_drive.toggled.connect(self.ed_remote.setEnabled)
+        self.load()
+
+    @staticmethod
+    def _group_title(text: str) -> QLabel:
+        lbl = QLabel(text.upper())
+        lbl.setObjectName('GroupTitle')
+        return lbl
+
+    def load(self) -> None:
+        s = self.service.settings()
+        self.ed_user.setText(s['IG_USERNAME'])
+        self.chk_drive.setChecked(s['DRIVE_ENABLED'] == 'true')
+        self.ed_remote.setText(s['DRIVE_REMOTE'])
+        self.ed_remote.setEnabled(self.chk_drive.isChecked())
+        self.ed_time.setText(s['POST_TIME'])
+        self.ed_tz.setText(s['TIMEZONE'])
+        self.lbl_error.setText('')
+        self._refresh_password_label()
+
+    def _values(self) -> dict[str, str]:
+        return {
+            'IG_USERNAME': self.ed_user.text(),
+            'DRIVE_ENABLED': 'true' if self.chk_drive.isChecked() else 'false',
+            'DRIVE_REMOTE': self.ed_remote.text(),
+            'POST_TIME': self.ed_time.text(),
+            'TIMEZONE': self.ed_tz.text(),
+        }
+
+    def _refresh_password_label(self) -> None:
+        if not self.service.settings()['IG_USERNAME']:
+            self.lbl_pwd.setText('Salve o usuário primeiro.')
+            self.btn_pwd.setEnabled(False)
+            return
+        self.btn_pwd.setEnabled(True)
+        self.lbl_pwd.setText('Guardada no cofre do Windows.' if self.service.has_password() else 'Ainda não guardada.')
+
+    def _save(self) -> None:
+        from ..settings_store import validate
+
+        errors = validate(self._values())
+        if errors:
+            self.lbl_error.setText('\n'.join(errors.values()))
+            return
+        try:
+            self.service.save(self._values())
+        except (ValueError, OSError) as exc:
+            self.lbl_error.setText(f'Não foi possível salvar: {exc}')
+            return
+        self.lbl_error.setText('')
+        self.load()
+        self.saved.emit()
+        QMessageBox.information(
+            self, 'Configuração salva',
+            'Salvo. O painel já usa os novos valores. A tarefa agendada lê o arquivo na próxima execução; '
+            'se você mudou o horário, registre a tarefa de novo (scripts/register_task.ps1).',
+        )
+
+    def _save_password(self) -> None:
+        try:
+            self.service.save_password(self.ed_pwd.text())
+        except Exception as exc:
+            QMessageBox.warning(self, 'Senha', f'Não foi possível guardar a senha: {exc}')
+            return
+        self.ed_pwd.clear()
+        self._refresh_password_label()
+        self.saved.emit()
+
+
+class DiagnosticsTab(QWidget):
+    goto_config = Signal()
+    finished = Signal(str)  # nível: ok | warn | fail
+
+    def __init__(self, service: health.HealthService, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.service = service
+        self.results: list[health.CheckResult] = []
+        self._worker: _Worker | None = None
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 14, 14, 14)
+
+        top = QHBoxLayout()
+        self.btn_run = QPushButton('Testar tudo')
+        self.btn_run.setObjectName('PrimaryButton')
+        self.btn_run.setAccessibleName('Testar configuração, ferramentas e Drive')
+        self.btn_login = QPushButton('Testar login no Instagram…')
+        self.btn_login.setAccessibleName('Testar login no Instagram')
+        top.addWidget(self.btn_run)
+        top.addWidget(self.btn_login)
+        top.addStretch(1)
+        outer.addLayout(top)
+
+        self.summary = QLabel('Clique em Testar tudo para conferir se está tudo certo.')
+        self.summary.setWordWrap(True)
+        self.summary.setStyleSheet('font-size: 12pt; font-weight: 600; padding: 4px 2px;')
+        outer.addWidget(self.summary)
+
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.body = QWidget()
+        self.body_lay = QVBoxLayout(self.body)
+        self.body_lay.setContentsMargins(0, 0, 0, 0)
+        self.body_lay.setSpacing(8)
+        self.body_lay.addStretch(1)
+        self.scroll.setWidget(self.body)
+        outer.addWidget(self.scroll, 1)
+
+        hint = QLabel('Testar tudo só lê: confere arquivos, ferramentas e a pasta do Drive. '
+                      'Não publica, não baixa vídeos e não mexe na conta.')
+        hint.setObjectName('Muted')
+        hint.setWordWrap(True)
+        outer.addWidget(hint)
+
+        self.btn_run.setMinimumHeight(38)
+        self.btn_login.setMinimumHeight(38)
+        self.btn_run.clicked.connect(self.run_all)
+        self.btn_login.clicked.connect(self._ask_login)
+
+    # -- execução -------------------------------------------------------------------------
+    def _start(self, fn: Callable[[], object], on_done: Callable[[object], None]) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
+        self.btn_run.setEnabled(False)
+        self.btn_login.setEnabled(False)
+        w = _Worker(fn)
+        w.done.connect(lambda r: self._finish(on_done, r))
+        w.failed.connect(lambda m: self._fail(m))
+        self._worker = w
+        w.start()
+
+    def _finish(self, on_done: Callable[[object], None], result: object) -> None:
+        self.btn_run.setEnabled(True)
+        self.btn_login.setEnabled(True)
+        on_done(result)
+
+    def _fail(self, message: str) -> None:
+        self.btn_run.setEnabled(True)
+        self.btn_login.setEnabled(True)
+        self.summary.setText(f'O teste não pôde terminar: {message}')
+
+    def run_all(self) -> None:
+        self.summary.setText('Testando…')
+        self._start(lambda: self.service.offline() + self.service.active(), self._show_results)
+
+    def run_offline(self) -> None:
+        """Verificação rápida e local (usada ao abrir o app)."""
+        self._start(self.service.offline, self._show_results)
+
+    def wait(self) -> None:
+        if self._worker is not None:
+            self._worker.wait()
+
+    def _ask_login(self) -> None:
+        ans = QMessageBox.question(
+            self, 'Testar login no Instagram',
+            'Isso faz um login real no Instagram com o usuário e a senha guardados e salva a sessão. '
+            'Não publica nada. Logins repetidos podem gerar verificação de segurança; faça só quando precisar.\n\nContinuar?',
+        )
+        if ans == QMessageBox.StandardButton.Yes:
+            self.run_login()
+
+    def run_login(self) -> None:
+        self.summary.setText('Entrando no Instagram…')
+        self._start(self.service.login, self._merge_login)
+
+    def _merge_login(self, result: object) -> None:
+        assert isinstance(result, health.CheckResult)
+        self._show_results([r for r in self.results if r.id != 'ig_login'] + [result])
+
+    # -- apresentação ---------------------------------------------------------------------
+    def _show_results(self, results: object) -> None:
+        self.results = list(results)  # type: ignore[arg-type]
+        while self.body_lay.count() > 1:
+            item = self.body_lay.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+        group = QFrame()
+        group.setObjectName('Card')
+        glay = QVBoxLayout(group)
+        glay.setContentsMargins(0, 0, 0, 0)
+        glay.setSpacing(0)
+        for i, r in enumerate(self.results):
+            if i:
+                line = QFrame()
+                line.setObjectName('Hairline')
+                glay.addWidget(line)
+            glay.addWidget(self._row(r))
+        self.body_lay.insertWidget(self.body_lay.count() - 1, group)
+        level, text = health.summarize(self.results)
+        color = {health.OK: PALETTE['success'], health.WARN: PALETTE['attention'], health.FAIL: PALETTE['attention']}[level]
+        self.summary.setStyleSheet(f'font-size: 12pt; font-weight: 600; padding: 4px 2px; color: {color};')
+        self.summary.setText(text)
+        self.finished.emit(level)
+
+    def _row(self, r: health.CheckResult) -> QWidget:
+        row = QWidget()
+        row.setObjectName('Row')
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(16, 10, 16, 10)
+        lay.setSpacing(12)
+        word, fg, _bg = _BADGES[r.status]
+        dot = QLabel('●')
+        dot.setStyleSheet(f'color: {fg}; font-size: 11pt;')
+        dot.setAccessibleName(word)
+        lay.addWidget(dot)
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        title = QLabel(r.label)
+        title.setStyleSheet('font-weight: 600;')
+        col.addWidget(title)
+        extra = r.detail if r.status in (health.OK, health.SKIP) else (r.fix or r.detail)
+        if r.status in (health.WARN, health.FAIL) and r.detail and r.fix:
+            extra = f'{r.detail} — {r.fix}'
+        if extra:
+            d = QLabel(extra)
+            d.setWordWrap(True)
+            d.setObjectName('Muted')
+            col.addWidget(d)
+        lay.addLayout(col, 1)
+        if r.tab == 'config' and r.status in (health.FAIL, health.WARN):
+            btn = QPushButton('Configurar')
+            btn.clicked.connect(self.goto_config)
+            lay.addWidget(btn)
+        state = QLabel(word)
+        state.setStyleSheet(f'color: {fg}; font-weight: 600;')
+        lay.addWidget(state)
+        return row

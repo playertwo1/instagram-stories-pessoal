@@ -1,7 +1,7 @@
 # Design · Stories Pessoal para Windows
 
 ## Direção visual
-Painel compacto e escuro; cabeçalho discreto, agrupamentos claros e contraste alto. **Próximo**, **Fila**, **Histórico** no topo. Rosa suave para a única ação primária, âmbar para atenção, verde para mídia verificada. Referências: fundo #11121B, superfícies #171823/#202031, texto #F4F3F9, texto secundário #A7A6B8, primária #FFD0E3, atenção #FBD69A. Usar tipografia do sistema, foco visível, teclado, Narrador e texto junto à cor. Sem copiar interface ou marca do Instagram. Janela adaptável a DPI 100/150/200%. Use rolagem ou empilhamento quando estreita.
+Linguagem inspirada nas diretrizes de interface da Apple, sem copiar interface ou marca. Superfícies neutras e agrupadas (cartões de cantos arredondados, linhas finas entre itens), campos preenchidos sem contorno pesado, abas em pílula e **azul de sistema como único destaque**; cor só onde há significado (verde = ok, laranja = atenção). O tema segue o modo claro/escuro do Windows (`STORIES_THEME=light|dark` força um deles). Tokens em `stories_app/ui/theme.py`: claro `#F2F2F7` / cartão `#FFFFFF` / destaque `#007AFF`; escuro `#0E0E10` / cartão `#1C1C1E` / destaque `#0A84FF`. Tipografia do sistema (SF Pro quando existir, senão Segoe UI Variable), foco visível, teclado, Narrador e texto junto à cor (cada estado tem palavra, não só ponto colorido). Janela adaptável a DPI 100/150/200%. Use rolagem ou empilhamento quando estreita.
 
 ## Fluxos V1
 - **Bandeja:** abrir painel, atualizar fila e sair. Fechar janela pode minimizar; sair do painel não muda a agenda. Não mostrar conta/arquivo na notificação por padrão.

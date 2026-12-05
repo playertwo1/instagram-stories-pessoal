@@ -121,7 +121,8 @@ class UiSmokeTests(unittest.TestCase):
         win.show()
         self._pump_until(lambda: bool(win.snapshot))
 
-        self.assertEqual(win.tabs.count(), 3)
+        self.assertEqual([win.tabs.tabText(i).split(' ')[0] for i in range(win.tabs.count())],
+                         ['Próximo', 'Fila', 'Histórico', 'Configuração', 'Diagnóstico'])
         self.assertEqual(win.tabs.tabText(0), 'Próximo')
         self.assertEqual(win.tabs.tabText(1), 'Fila')
         self.assertEqual(win.tabs.tabText(2), 'Histórico')

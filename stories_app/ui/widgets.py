@@ -62,8 +62,8 @@ def create_tray_icon(state: str = 'ready') -> QIcon:
 def make_badge(text: str, fg: str, bg: str) -> QLabel:
     lbl = QLabel(text)
     lbl.setStyleSheet(
-        f'background-color: {bg}; color: {fg}; border-radius: 7px; '
-        'padding: 4px 10px; font-weight: 700; font-size: 9pt;'
+        f'background-color: {bg}; color: {fg}; border-radius: 11px; '
+        'padding: 4px 12px; font-weight: 600; font-size: 9pt;'
     )
     return lbl
 
