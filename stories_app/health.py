@@ -1,0 +1,339 @@
+"""Testes de saúde do Stories Pessoal: dizem o que está ok e o que precisa ser refeito.
+
+Os testes offline não tocam em rede, em conta ou em mídia. Os ativos (rclone/ffprobe) só leem.
+O login no Instagram é uma função separada, chamada apenas por ação explícita do usuário.
+Nada aqui publica, sincroniza ou altera arquivos de mídia.
+"""
+from __future__ import annotations
+
+import shutil
+import sqlite3
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from . import settings_store as ss
+from .sanitizer import classify_error, sanitize_text
+
+OK, WARN, FAIL, SKIP = 'ok', 'warn', 'fail', 'skip'
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    id: str
+    label: str
+    status: str
+    detail: str = ''
+    fix: str = ''
+    tab: str = ''  # aba onde o ajuste é feito: 'config' | ''
+
+
+def _r(id_: str, label: str, ok: bool, detail_ok: str = '', fix: str = '', *, fail_status: str = FAIL, tab: str = '') -> CheckResult:
+    if ok:
+        return CheckResult(id_, label, OK, detail_ok)
+    return CheckResult(id_, label, fail_status, '', fix, tab)
+
+
+def run_offline_checks(
+    *,
+    env_path: Path,
+    video_dir: Path,
+    state_dir: Path,
+    session_path: Path,
+    db_path: Path,
+    which: Callable[[str], str | None] = shutil.which,
+    password_get: Callable[[str, str], str | None] | None = None,
+    schedule_inspector: Callable[[], dict] | None = None,
+    check_windows: bool = True,
+) -> list[CheckResult]:
+    res: list[CheckResult] = []
+    settings = ss.read_settings(env_path)
+    errors = ss.validate(settings)
+
+    res.append(_r('env', 'Arquivo de configuração (.env)', env_path.is_file(),
+                  'Encontrado.', 'Abra a aba Configuração, preencha e salve.', tab='config'))
+    for key, label, hint in (
+        ('IG_USERNAME', 'Usuário do Instagram', 'Informe o usuário na aba Configuração.'),
+        ('POST_TIME', 'Horário de publicação', 'Use HH:MM na aba Configuração.'),
+        ('TIMEZONE', 'Fuso horário', 'Use um fuso válido, como America/Sao_Paulo.'),
+    ):
+        if key in errors:
+            res.append(CheckResult(key.lower(), label, FAIL, errors[key], hint, 'config'))
+        else:
+            val = settings[key]
+            res.append(CheckResult(key.lower(), label, OK, val if key != 'IG_USERNAME' else '@' + val))
+    if settings['DRIVE_ENABLED'] == 'true':
+        if 'DRIVE_REMOTE' in errors:
+            res.append(CheckResult('drive_remote', 'Pasta do Google Drive', FAIL, errors['DRIVE_REMOTE'],
+                                   'Corrija o caminho na aba Configuração.', 'config'))
+        else:
+            res.append(CheckResult('drive_remote', 'Pasta do Google Drive', OK, settings['DRIVE_REMOTE']))
+    else:
+        res.append(CheckResult('drive_remote', 'Pasta do Google Drive', SKIP, 'Sincronização desligada (usa só o cache local).'))
+
+    if settings['TIMEZONE'] != 'America/Sao_Paulo' and 'TIMEZONE' not in errors:
+        res.append(CheckResult('tz_contract', 'Fuso do contrato', WARN,
+                               f'O app foi desenhado para America/Sao_Paulo; está em {settings["TIMEZONE"]}.',
+                               'Volte para America/Sao_Paulo se a conta e o dia de publicação seguem Brasília.', 'config'))
+
+    for tool, needed in (('ffmpeg', True), ('ffprobe', True), ('rclone', settings['DRIVE_ENABLED'] == 'true')):
+        found = which(tool)
+        if found:
+            res.append(CheckResult(f'bin_{tool}', f'{tool} instalado', OK, 'No PATH.'))
+        else:
+            res.append(CheckResult(f'bin_{tool}', f'{tool} instalado', FAIL if needed else SKIP,
+                                   '' if needed else 'Não necessário com o Drive desligado.',
+                                   f'Instale {tool} e coloque no PATH (veja docs/INSTALACAO_WINDOWS.md).' if needed else ''))
+
+    try:
+        import filelock, instagrapi, keyring  # noqa: F401
+        res.append(CheckResult('deps', 'Bibliotecas Python', OK, 'Presentes.'))
+    except ImportError as exc:
+        res.append(CheckResult('deps', 'Bibliotecas Python', FAIL, sanitize_text(str(exc)),
+                               'Reinstale pelo pacote oficial ou rode pip install -r requirements.txt.'))
+
+    for dir_id, label, path in (('dir_cache', 'Pasta do cache de vídeos', video_dir), ('dir_state', 'Pasta de estado', state_dir)):
+        res.append(_writable(dir_id, label, path))
+
+    user = settings['IG_USERNAME']
+    if user and 'IG_USERNAME' not in errors:
+        has = ss.has_password(user, get=password_get)
+        res.append(CheckResult('password', 'Senha no cofre do Windows', OK if has else FAIL,
+                               'Guardada no Gerenciador de Credenciais.' if has else '',
+                               '' if has else 'Na aba Configuração, digite a senha e clique em Guardar senha.',
+                               '' if has else 'config'))
+    else:
+        res.append(CheckResult('password', 'Senha no cofre do Windows', SKIP, 'Depende do usuário.'))
+
+    if session_path.is_file() and session_path.stat().st_size > 0:
+        res.append(CheckResult('session', 'Sessão do Instagram salva', OK, 'Existe uma sessão local (a validade só se confirma testando o login).'))
+    else:
+        res.append(CheckResult('session', 'Sessão do Instagram salva', WARN, '',
+                               'Ainda não há sessão. Use Testar login para criar uma (ou rode stories.py login).'))
+
+    res.append(_db_check(db_path))
+    res.append(_cache_media_check(video_dir))
+
+    if check_windows and schedule_inspector is not None:
+        res.append(_schedule_check(schedule_inspector))
+    return res
+
+
+def _writable(id_: str, label: str, path: Path) -> CheckResult:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        probe = path / '.write-test'
+        probe.write_text('ok', encoding='utf-8')
+        probe.unlink()
+        return CheckResult(id_, label, OK, 'Existe e permite gravar.')
+    except OSError as exc:
+        return CheckResult(id_, label, FAIL, sanitize_text(str(exc)), 'Confira permissões e espaço em disco da pasta do app.')
+
+
+def _db_check(db_path: Path) -> CheckResult:
+    if not db_path.is_file():
+        return CheckResult('db', 'Banco da fila', WARN, '', 'Ainda não existe; será criado na primeira atualização da fila.')
+    try:
+        conn = sqlite3.connect(f'file:{db_path.as_posix()}?mode=ro', uri=True, timeout=5)
+        try:
+            ok = conn.execute('PRAGMA quick_check').fetchone()[0]
+        finally:
+            conn.close()
+        if ok == 'ok':
+            return CheckResult('db', 'Banco da fila', OK, 'Íntegro.')
+        return CheckResult('db', 'Banco da fila', FAIL, 'Verificação de integridade falhou.',
+                           'Feche o app, restaure o último backup em backups/ (scripts/backup_sqlite.ps1 gera backups).')
+    except sqlite3.Error as exc:
+        return CheckResult('db', 'Banco da fila', FAIL, sanitize_text(str(exc)),
+                           'Se outro processo está usando, tente de novo; senão restaure o backup em backups/.')
+
+
+def _cache_media_check(video_dir: Path) -> CheckResult:
+    try:
+        n = sum(1 for p in video_dir.iterdir() if p.suffix.lower() == '.mp4') if video_dir.is_dir() else 0
+    except OSError:
+        n = 0
+    if n:
+        return CheckResult('media', 'Vídeos no cache', OK, f'{n} arquivo(s) .mp4.')
+    return CheckResult('media', 'Vídeos no cache', WARN, '', 'Cache vazio: use Atualizar fila ou confira a pasta do Drive.')
+
+
+def _schedule_check(inspector: Callable[[], dict]) -> CheckResult:
+    try:
+        info = inspector()
+    except Exception as exc:  # leitura nunca derruba o diagnóstico
+        return CheckResult('schedule', 'Tarefa agendada do Windows', WARN, sanitize_text(str(exc)), 'Não consegui consultar o Agendador.')
+    if not info.get('supported', True):
+        return CheckResult('schedule', 'Tarefa agendada do Windows', SKIP, 'Só existe no Windows.')
+    if not info.get('exists'):
+        return CheckResult('schedule', 'Tarefa agendada do Windows', FAIL, '',
+                           'Registre a tarefa com scripts/register_task.ps1 (sem ela nada publica sozinho).')
+    if not info.get('enabled', True):
+        return CheckResult('schedule', 'Tarefa agendada do Windows', FAIL, 'Existe, mas está desativada.',
+                           'Ative a tarefa InstagramStoriesPessoal no Agendador de Tarefas.')
+    if info.get('timezone_mismatch'):
+        return CheckResult('schedule', 'Tarefa agendada do Windows', WARN, 'Ativa, mas o fuso do Windows difere do configurado.',
+                           'Ajuste o fuso do Windows ou confirme o horário da tarefa.')
+    last = info.get('last_result')
+    if last not in (None, 0, 267011):  # 267011 = ainda não executou
+        return CheckResult('schedule', 'Tarefa agendada do Windows', WARN, f'Ativa; última execução terminou com código {last}.',
+                           'Veja logs/ e a aba Histórico para entender a última falha.')
+    return CheckResult('schedule', 'Tarefa agendada do Windows', OK, 'Registrada e ativa.')
+
+
+# ---- Testes ativos (somente leitura), por ação explícita ----------------------------------
+
+def run_active_checks(
+    *,
+    settings: dict[str, str],
+    video_dir: Path,
+    run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+    which: Callable[[str], str | None] = shutil.which,
+) -> list[CheckResult]:
+    res: list[CheckResult] = []
+    for tool in ('ffmpeg', 'ffprobe'):
+        if not which(tool):
+            res.append(CheckResult(f'run_{tool}', f'{tool} executa', FAIL, '', f'Instale {tool}.'))
+            continue
+        try:
+            p = run([tool, '-version'], capture_output=True, text=True, timeout=20)
+            res.append(CheckResult(f'run_{tool}', f'{tool} executa', OK if p.returncode == 0 else FAIL,
+                                   (p.stdout or '').splitlines()[0][:80] if p.returncode == 0 else '',
+                                   '' if p.returncode == 0 else f'Reinstale {tool}.'))
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            res.append(CheckResult(f'run_{tool}', f'{tool} executa', FAIL, sanitize_text(str(exc)), f'Reinstale {tool}.'))
+
+    sample = None
+    try:
+        sample = next((p for p in sorted(video_dir.iterdir()) if p.suffix.lower() == '.mp4'), None) if video_dir.is_dir() else None
+    except OSError:
+        sample = None
+    if sample is not None and which('ffprobe'):
+        try:
+            p = run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,width,height',
+                     '-of', 'csv=p=0', str(sample)], capture_output=True, text=True, timeout=30)
+            ok = p.returncode == 0 and bool((p.stdout or '').strip())
+            res.append(CheckResult('probe_sample', 'Leitura de um vídeo do cache', OK if ok else FAIL,
+                                   (p.stdout or '').strip()[:60] if ok else '',
+                                   '' if ok else 'O arquivo do cache não abre. Atualize a fila para baixar de novo.'))
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            res.append(CheckResult('probe_sample', 'Leitura de um vídeo do cache', FAIL, sanitize_text(str(exc)), 'Atualize a fila.'))
+    else:
+        res.append(CheckResult('probe_sample', 'Leitura de um vídeo do cache', SKIP, 'Sem vídeo no cache para testar.'))
+
+    if settings.get('DRIVE_ENABLED') != 'true':
+        res.append(CheckResult('drive_list', 'Acesso à pasta do Drive', SKIP, 'Sincronização desligada.'))
+    elif not which('rclone'):
+        res.append(CheckResult('drive_list', 'Acesso à pasta do Drive', FAIL, '', 'Instale o rclone.'))
+    else:
+        try:
+            p = run(['rclone', 'lsf', settings['DRIVE_REMOTE'], '--files-only', '--include', '*.mp4', '--include', '*.MP4',
+                     '--max-depth', '1'], capture_output=True, text=True, timeout=45)
+            if p.returncode == 0:
+                n = len([ln for ln in (p.stdout or '').splitlines() if ln.strip()])
+                res.append(CheckResult('drive_list', 'Acesso à pasta do Drive', OK if n else WARN,
+                                       f'{n} vídeo(s) .mp4 na pasta.' if n else 'Acessou, mas a pasta não tem .mp4.',
+                                       '' if n else 'Coloque vídeos .mp4 na pasta do Drive.'))
+            else:
+                code, msg = classify_error('falha no rclone ' + (p.stderr or '')[-300:])
+                res.append(CheckResult('drive_list', 'Acesso à pasta do Drive', FAIL, msg,
+                                       'Confirme o nome do remoto (rclone listremotes) e refaça a autorização com rclone config.'))
+        except subprocess.TimeoutExpired:
+            res.append(CheckResult('drive_list', 'Acesso à pasta do Drive', FAIL, 'Tempo esgotado (45 s).', 'Verifique a internet e tente de novo.'))
+        except OSError as exc:
+            res.append(CheckResult('drive_list', 'Acesso à pasta do Drive', FAIL, sanitize_text(str(exc)), 'Reinstale o rclone.'))
+    return res
+
+
+def check_instagram_login(auth_fn: Callable[[], object]) -> CheckResult:
+    """Faz login real (ação explícita do usuário). Nunca publica; só valida e salva a sessão."""
+    try:
+        auth_fn()
+        return CheckResult('ig_login', 'Login no Instagram', OK, 'Login validado e sessão salva localmente.')
+    except Exception as exc:
+        code, msg = classify_error(exc)
+        fixes = {
+            'two_factor_required': 'No terminal, rode StoriesPessoal-CLI.exe login e informe o código 2FA.',
+            'challenge_required': 'Abra o app oficial do Instagram, confirme que foi você e só então tente de novo.',
+            'session_expired': 'Confira usuário e senha (aba Configuração) e tente de novo.',
+        }
+        return CheckResult('ig_login', 'Login no Instagram', FAIL, msg, fixes.get(code, 'Confira usuário e senha e tente de novo mais tarde.'))
+
+
+def summarize(results: list[CheckResult]) -> tuple[str, str]:
+    """(nível, frase) — nível: ok | warn | fail."""
+    fails = [r for r in results if r.status == FAIL]
+    warns = [r for r in results if r.status == WARN]
+    if fails:
+        return FAIL, f'Precisa refazer {len(fails)} item(ns): ' + ', '.join(r.label for r in fails[:4]) + ('…' if len(fails) > 4 else '')
+    if warns:
+        return WARN, f'Funciona, com {len(warns)} aviso(s): ' + ', '.join(r.label for r in warns[:4]) + ('…' if len(warns) > 4 else '')
+    return OK, 'Tudo certo: nada precisa ser refeito.'
+
+
+class HealthService:
+    """Reúne caminhos e dependências para a interface (e os testes) sem acoplar ao Qt."""
+
+    def __init__(
+        self,
+        *,
+        env_path: Path,
+        video_dir: Path,
+        state_dir: Path,
+        session_path: Path,
+        db_path: Path,
+        stories_module=None,
+        which: Callable[[str], str | None] = shutil.which,
+        runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+        password_get: Callable[[str, str], str | None] | None = None,
+        password_set: Callable[[str, str, str], None] | None = None,
+        schedule_inspector: Callable[[], dict] | None = None,
+        login_fn: Callable[[], object] | None = None,
+        enable_active: bool = True,
+    ) -> None:
+        self.env_path = env_path
+        self.video_dir = video_dir
+        self.state_dir = state_dir
+        self.session_path = session_path
+        self.db_path = db_path
+        self.stories_module = stories_module
+        self.which = which
+        self.runner = runner
+        self.password_get = password_get
+        self.password_set = password_set
+        self.schedule_inspector = schedule_inspector
+        self.login_fn = login_fn
+        self.enable_active = enable_active
+
+    def settings(self) -> dict[str, str]:
+        return ss.read_settings(self.env_path)
+
+    def save(self, values: dict[str, str]) -> dict[str, str]:
+        saved = ss.save_settings(self.env_path, values)
+        if self.stories_module is not None:
+            ss.apply_to_runtime(saved, self.stories_module)
+        return saved
+
+    def has_password(self) -> bool:
+        return ss.has_password(self.settings()['IG_USERNAME'], get=self.password_get)
+
+    def save_password(self, password: str) -> None:
+        ss.store_password(self.settings()['IG_USERNAME'], password, set_fn=self.password_set)
+
+    def offline(self) -> list[CheckResult]:
+        return run_offline_checks(
+            env_path=self.env_path, video_dir=self.video_dir, state_dir=self.state_dir,
+            session_path=self.session_path, db_path=self.db_path, which=self.which,
+            password_get=self.password_get, schedule_inspector=self.schedule_inspector,
+        )
+
+    def active(self) -> list[CheckResult]:
+        if not self.enable_active:
+            return [CheckResult('active', 'Testes de ferramentas e Drive', SKIP, 'Indisponíveis neste modo.')]
+        return run_active_checks(settings=self.settings(), video_dir=self.video_dir, run=self.runner, which=self.which)
+
+    def login(self) -> CheckResult:
+        if self.login_fn is None:
+            return CheckResult('ig_login', 'Login no Instagram', SKIP, 'Indisponível neste modo.')
+        return check_instagram_login(self.login_fn)

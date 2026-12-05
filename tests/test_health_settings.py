@@ -1,0 +1,197 @@
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from stories_app import health, settings_store as ss
+
+
+def _svc(tmp: Path, *, which=None, runner=None, vault=None, schedule=None, login=None, stories_module=None):
+    vault = {} if vault is None else vault
+    return health.HealthService(
+        env_path=tmp / '.env', video_dir=tmp / 'cache', state_dir=tmp / 'state',
+        session_path=tmp / 'state' / 'session.json', db_path=tmp / 'state' / 'db.sqlite3',
+        stories_module=stories_module, which=which or (lambda t: f'/bin/{t}'),
+        runner=runner or (lambda *a, **k: subprocess.CompletedProcess(a, 0, 'ffmpeg version 9\n', '')),
+        password_get=lambda s, u: vault.get((s, u)),
+        password_set=lambda s, u, p: vault.__setitem__((s, u), p),
+        schedule_inspector=schedule or (lambda: {'supported': True, 'exists': True, 'enabled': True, 'last_result': 0}),
+        login_fn=login,
+    )
+
+
+class SettingsStoreTests(unittest.TestCase):
+    def test_validate_rejects_bad_values(self):
+        err = ss.validate({'IG_USERNAME': 'SEU_USUARIO', 'POST_TIME': '25:00', 'TIMEZONE': 'Marte/Olimpo',
+                           'DRIVE_ENABLED': 'true', 'DRIVE_REMOTE': 'gdrive:'})
+        self.assertEqual(set(err), {'IG_USERNAME', 'POST_TIME', 'TIMEZONE', 'DRIVE_REMOTE'})
+
+    def test_drive_remote_ignored_when_drive_off(self):
+        ok = {'IG_USERNAME': '@conta.demo', 'POST_TIME': '09:00', 'TIMEZONE': 'America/Sao_Paulo',
+              'DRIVE_ENABLED': 'false', 'DRIVE_REMOTE': ''}
+        self.assertEqual(ss.validate(ok), {})
+        self.assertEqual(ss.normalize(ok)['IG_USERNAME'], 'conta.demo')
+
+    def test_save_preserves_comments_and_unknown_keys(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = Path(d) / '.env'
+            env.write_text('# meu comentário\nOUTRA=1\nPOST_TIME=08:00\n', encoding='utf-8')
+            ss.save_settings(env, {'IG_USERNAME': 'conta_demo', 'POST_TIME': '10:30', 'TIMEZONE': 'America/Sao_Paulo',
+                                   'DRIVE_ENABLED': 'true', 'DRIVE_REMOTE': 'gdrive:Pasta/X'})
+            text = env.read_text(encoding='utf-8')
+            self.assertIn('# meu comentário', text)
+            self.assertIn('OUTRA=1', text)
+            self.assertIn('POST_TIME=10:30', text)
+            self.assertNotIn('08:00', text)
+            self.assertEqual(ss.read_settings(env)['IG_USERNAME'], 'conta_demo')
+            self.assertEqual([p.name for p in Path(d).iterdir() if p.name != '.env'], [])
+
+    def test_save_invalid_does_not_touch_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = Path(d) / '.env'
+            env.write_text('POST_TIME=08:00\n', encoding='utf-8')
+            with self.assertRaises(ValueError):
+                ss.save_settings(env, {'IG_USERNAME': '', 'POST_TIME': '08:00'})
+            self.assertEqual(env.read_text(encoding='utf-8'), 'POST_TIME=08:00\n')
+
+    def test_password_goes_to_vault_never_env(self):
+        with tempfile.TemporaryDirectory() as d:
+            vault = {}
+            svc = _svc(Path(d), vault=vault)
+            svc.save({'IG_USERNAME': 'conta_demo', 'POST_TIME': '09:00', 'TIMEZONE': 'America/Sao_Paulo',
+                      'DRIVE_ENABLED': 'false', 'DRIVE_REMOTE': ''})
+            self.assertFalse(svc.has_password())
+            svc.save_password('senha-ficticia-123')
+            self.assertTrue(svc.has_password())
+            self.assertNotIn('senha-ficticia-123', (Path(d) / '.env').read_text(encoding='utf-8'))
+            with self.assertRaises(ValueError):
+                svc.save_password('')
+
+
+class HealthTests(unittest.TestCase):
+    def _configured(self, tmp: Path, **kw):
+        svc = _svc(tmp, **kw)
+        svc.save({'IG_USERNAME': 'conta_demo', 'POST_TIME': '09:00', 'TIMEZONE': 'America/Sao_Paulo',
+                  'DRIVE_ENABLED': 'true', 'DRIVE_REMOTE': 'gdrive:Pasta/Entrada'})
+        return svc
+
+    def test_empty_install_says_what_to_redo(self):
+        with tempfile.TemporaryDirectory() as d:
+            res = {r.id: r for r in _svc(Path(d)).offline()}
+            self.assertEqual(res['env'].status, health.FAIL)
+            self.assertEqual(res['ig_username'].status, health.FAIL)
+            self.assertEqual(res['ig_username'].tab, 'config')
+            level, text = health.summarize(list(res.values()))
+            self.assertEqual(level, health.FAIL)
+            self.assertIn('Precisa refazer', text)
+
+    def test_fully_configured_is_ok_or_warn_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            svc = self._configured(tmp, vault={('InstagramStoriesPessoal', 'conta_demo'): 'x'})
+            (tmp / 'cache').mkdir()
+            (tmp / 'cache' / 'a.mp4').write_bytes(b'x')
+            (tmp / 'state').mkdir(exist_ok=True)
+            (tmp / 'state' / 'session.json').write_text('{}', encoding='utf-8')
+            res = svc.offline()
+            fails = [r for r in res if r.status == health.FAIL]
+            self.assertEqual(fails, [], fails)
+
+    def test_missing_binary_and_task_are_failures_with_fix(self):
+        with tempfile.TemporaryDirectory() as d:
+            svc = self._configured(Path(d), which=lambda t: None if t == 'rclone' else f'/bin/{t}',
+                                   schedule=lambda: {'supported': True, 'exists': False})
+            res = {r.id: r for r in svc.offline()}
+            self.assertEqual(res['bin_rclone'].status, health.FAIL)
+            self.assertIn('Instale rclone', res['bin_rclone'].fix)
+            self.assertEqual(res['schedule'].status, health.FAIL)
+            self.assertIn('register_task', res['schedule'].fix)
+
+    def test_drive_off_makes_rclone_optional(self):
+        with tempfile.TemporaryDirectory() as d:
+            svc = _svc(Path(d), which=lambda t: None if t == 'rclone' else f'/bin/{t}')
+            svc.save({'IG_USERNAME': 'conta_demo', 'DRIVE_ENABLED': 'false'})
+            self.assertEqual({r.id: r for r in svc.offline()}['bin_rclone'].status, health.SKIP)
+
+    def test_active_drive_listing_success_empty_and_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            def runner_factory(stdout, code=0, stderr=''):
+                return lambda cmd, **k: subprocess.CompletedProcess(cmd, code, stdout if cmd[0] == 'rclone' else 'ok\n', stderr)
+            for out, code, err, expected in (('a.mp4\nb.mp4\n', 0, '', health.OK), ('', 0, '', health.WARN),
+                                             ('', 3, 'directory not found', health.FAIL)):
+                svc = self._configured(Path(d), runner=runner_factory(out, code, err))
+                r = {x.id: x for x in svc.active()}['drive_list']
+                self.assertEqual(r.status, expected, (out, code))
+            self.assertIn('rclone', r.fix)
+
+    def test_active_never_runs_anything_but_read_commands(self):
+        with tempfile.TemporaryDirectory() as d:
+            seen = []
+            def runner(cmd, **k):
+                seen.append(cmd[:2])
+                return subprocess.CompletedProcess(cmd, 0, 'x\n', '')
+            self._configured(Path(d), runner=runner).active()
+            self.assertTrue(seen)
+            for cmd in seen:
+                self.assertIn(cmd[0] if cmd[1] in ('-version', '-v') else tuple(cmd), [*('ffmpeg', 'ffprobe'), ('rclone', 'lsf')])
+
+    def test_login_check_classifies_without_leaking_secrets(self):
+        r = health.check_instagram_login(lambda: (_ for _ in ()).throw(RuntimeError('challenge_required password=abc123')))
+        self.assertEqual(r.status, health.FAIL)
+        self.assertNotIn('abc123', r.detail + r.fix)
+        self.assertIn('app oficial', r.fix)
+        self.assertEqual(health.check_instagram_login(lambda: object()).status, health.OK)
+
+    def test_corrupt_db_is_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            (tmp / 'state').mkdir()
+            (tmp / 'state' / 'db.sqlite3').write_bytes(b'not a database' * 50)
+            r = {x.id: x for x in _svc(tmp).offline()}['db']
+            self.assertEqual(r.status, health.FAIL)
+
+
+class SettingsUiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_tabs_save_validate_and_diagnose(self):
+        from PySide6.QtWidgets import QMessageBox
+        from unittest.mock import patch
+        from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
+        with tempfile.TemporaryDirectory() as d:
+            svc = _svc(Path(d))
+            cfg, diag = ConfigTab(svc), DiagnosticsTab(svc)
+            cfg.ed_user.setText('conta_demo')
+            cfg.ed_time.setText('99:99')
+            cfg._save()
+            self.assertIn('HH:MM', cfg.lbl_error.text())
+            self.assertFalse((Path(d) / '.env').exists())
+            cfg.ed_time.setText('07:45')
+            cfg.chk_drive.setChecked(False)
+            with patch.object(QMessageBox, 'information'):
+                cfg._save()
+            self.assertEqual(svc.settings()['POST_TIME'], '07:45')
+            cfg.ed_pwd.setText('senha-ficticia')
+            cfg._save_password()
+            self.assertTrue(svc.has_password())
+            self.assertEqual(cfg.ed_pwd.text(), '')
+            levels = []
+            diag.finished.connect(levels.append)
+            diag.run_all()
+            diag.wait()
+            self.app.processEvents()
+            self.assertEqual(len(levels), 1)
+            self.assertTrue(diag.results)
+            self.assertIn(levels[0], ('ok', 'warn', 'fail'))
+
+
+if __name__ == '__main__':
+    unittest.main()

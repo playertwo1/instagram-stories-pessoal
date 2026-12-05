@@ -42,7 +42,9 @@ from stories_app.engine import (
     sync_queue,
 )
 from stories_app.framing import FramedCopyResult, cleanup_abandoned_copies
-from stories_app.scheduler_info import set_start_with_windows
+from stories_app.health import HealthService
+from stories_app.scheduler_info import inspect_windows_task, set_start_with_windows
+from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
 from stories_app.ui.single_instance import SingleInstanceGuard
 from stories_app.ui.theme import APP_QSS, PALETTE
 from stories_app.ui.widgets import (
@@ -73,6 +75,7 @@ class AppBackend:
         schedule_inspector: Callable[[], dict] | None = None,
         open_video_fn: Callable[[Path], None] | None = None,
         startup_toggle_fn: Callable[[bool], bool] | None = None,
+        health_service: HealthService | None = None,
         is_demo: bool = False,
     ) -> None:
         self.db_path = db_path or stories.DB_PATH
@@ -88,6 +91,23 @@ class AppBackend:
         self.open_video_fn = open_video_fn or self._default_open_video
         self.startup_toggle_fn = startup_toggle_fn or (lambda enabled: set_start_with_windows(enabled, stories.ROOT))
         self.is_demo = is_demo
+        self._health_service = health_service
+
+    @property
+    def health_service(self) -> HealthService:
+        """Serviço de configuração/diagnóstico; por padrão usa o .env e o ambiente reais."""
+        if self._health_service is None:
+            self._health_service = HealthService(
+                env_path=stories.ROOT / '.env',
+                video_dir=self.video_dir,
+                state_dir=self.db_path.parent,
+                session_path=self.session_path,
+                db_path=self.db_path,
+                stories_module=stories,
+                schedule_inspector=self.schedule_inspector or inspect_windows_task,
+                login_fn=lambda: stories.auth_client(interactive=False),
+            )
+        return self._health_service
 
     def _connect(self) -> sqlite3.Connection:
         return stories.database(self.db_path)
@@ -331,6 +351,7 @@ class MainWindow(QMainWindow):
         self._build_next_tab()
         self._build_queue_tab()
         self._build_history_tab()
+        self._build_settings_tabs()
 
         # Rodapé (Agendamento Windows somente leitura + iniciar com Windows opt-in)
         footer = QFrame()
@@ -360,6 +381,27 @@ class MainWindow(QMainWindow):
         self.poll_timer.start()
 
         self.refresh_snapshot()
+        self.diag_tab.run_offline()
+
+    def _build_settings_tabs(self) -> None:
+        service = self.backend.health_service
+        self.config_tab = ConfigTab(service)
+        self.diag_tab = DiagnosticsTab(service)
+        self.tabs.addTab(self.config_tab, 'Configuração')
+        self.tabs.addTab(self.diag_tab, 'Diagnóstico')
+        self.diag_tab.goto_config.connect(lambda: self.show_tab('config'))
+        self.diag_tab.finished.connect(self._on_diagnostics_finished)
+        self.config_tab.saved.connect(self.diag_tab.run_offline)
+
+    def _on_diagnostics_finished(self, level: str) -> None:
+        idx = self.tabs.indexOf(self.diag_tab)
+        self.tabs.setTabText(idx, 'Diagnóstico' + {'fail': ' ⚠', 'warn': ' •'}.get(level, ''))
+        if self._tray is not None:
+            self._tray.setToolTip('Stories Pessoal' + (' — precisa de ajuste: abra Diagnóstico' if level == 'fail' else ''))
+
+    def show_tab(self, name: str) -> None:
+        self.show_and_focus()
+        self.tabs.setCurrentWidget(self.config_tab if name == 'config' else self.diag_tab)
 
     def _build_next_tab(self) -> None:
         scroll = QScrollArea()
@@ -557,6 +599,7 @@ class MainWindow(QMainWindow):
 
     def shutdown_workers(self, *, wait_for_completion: bool = False) -> None:
         self.poll_timer.stop()
+        self.diag_tab.wait()
         for w in list(self._workers):
             if wait_for_completion:
                 w.wait()
@@ -1102,7 +1145,26 @@ def _create_demo_backend(tmp_dir: Path) -> AppBackend:
     with conn:
         stories.ensure_cycle(conn)
     conn.close()
+    demo_env = tmp_dir / 'demo.env'
+    demo_env.write_text(
+        'IG_USERNAME=conta_demo\nDRIVE_ENABLED=false\nPOST_TIME=09:00\nTIMEZONE=America/Sao_Paulo\n',
+        encoding='utf-8',
+    )
+    demo_vault: dict[tuple[str, str], str] = {}  # cofre simulado: nada vai ao Windows
+    schedule_demo = lambda: {  # noqa: E731
+        'supported': True, 'task_name': 'InstagramStoriesPessoal (Demo)', 'exists': True, 'enabled': True,
+        'state': 'Ready', 'last_run_at': None, 'next_run_at': '09:00 (simulado)', 'last_result': 0,
+        'timezone_mismatch': False, 'stale': False, 'error': None,
+    }
+    demo_health = HealthService(
+        env_path=demo_env, video_dir=vdir, state_dir=tmp_dir / 'state', session_path=tmp_dir / 'no_session.json',
+        db_path=db_path, stories_module=None, schedule_inspector=schedule_demo,
+        password_get=lambda svc, user: demo_vault.get((svc, user)),
+        password_set=lambda svc, user, pwd: demo_vault.__setitem__((svc, user), pwd),
+        login_fn=None, enable_active=False,
+    )
     return AppBackend(
+        health_service=demo_health,
         db_path=db_path,
         video_dir=vdir,
         work_dir=tmp_dir / 'work',
@@ -1156,9 +1218,14 @@ def run_gui(*, minimized: bool = False, demo: bool = False) -> int:
         act_pause_status.setEnabled(False)
         act_pause_status.setVisible(False)
         act_pause = QAction('Pausar até…', menu)
+        act_config = QAction('Configuração…', menu)
+        act_test = QAction('Testar se está tudo ok', menu)
         act_quit = QAction('Sair', menu)
         menu.addAction(act_open)
         menu.addAction(act_sync)
+        menu.addSeparator()
+        menu.addAction(act_config)
+        menu.addAction(act_test)
         menu.addSeparator()
         menu.addAction(act_pause_status)
         menu.addAction(act_pause)
@@ -1168,6 +1235,8 @@ def run_gui(*, minimized: bool = False, demo: bool = False) -> int:
         act_open.triggered.connect(win.show_and_focus)
         act_sync.triggered.connect(win.trigger_sync)
         act_pause.triggered.connect(win.trigger_pause_or_resume)
+        act_config.triggered.connect(lambda: win.show_tab('config'))
+        act_test.triggered.connect(lambda: (win.show_tab('diag'), win.diag_tab.run_all()))
 
         def _quit_app() -> None:
             win.allow_quit = True

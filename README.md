@@ -51,6 +51,10 @@ Baixe diretamente na página de [**Releases (v2.0.0)**](https://github.com/playe
 - **`StoriesPessoal-v2.0.0-Windows-x64.zip`** — Pacote portátil completo com ambos os executáveis, `.env.example` e documentação.
 - **`SHA256SUMS.txt`** — Checksums SHA-256 para verificação de integridade.
 
+### Configuração e diagnóstico no painel
+
+O painel tem as abas **Configuração** (edita o `.env`, guarda a senha no cofre do Windows) e **Diagnóstico** (testa tudo e diz o que refazer). Detalhes em [docs/CONFIGURACAO_E_DIAGNOSTICO.md](docs/CONFIGURACAO_E_DIAGNOSTICO.md).
+
 ### Testar agora sem conta real (modo demonstração)
 
 ```powershell
