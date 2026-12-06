@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from typing import Callable
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QThread, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
     QFormLayout,
@@ -18,7 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import health
+from .. import health, tools
 from .theme import PALETTE
 from .widgets import make_badge
 
@@ -51,9 +52,11 @@ class _Worker(QThread):
 class ConfigTab(QWidget):
     saved = Signal()
 
-    def __init__(self, service: health.HealthService, parent: QWidget | None = None) -> None:
+    def __init__(self, service: health.HealthService, parent: QWidget | None = None, *,
+                 task_time_fn: Callable[[str], tuple[bool, str]] | None = None) -> None:
         super().__init__(parent)
         self.service = service
+        self.task_time_fn = task_time_fn
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         scroll = QScrollArea()
@@ -184,19 +187,26 @@ class ConfigTab(QWidget):
         if errors:
             self.lbl_error.setText('\n'.join(errors.values()))
             return
+        old_time = self.service.settings()['POST_TIME']
         try:
-            self.service.save(self._values())
+            saved = self.service.save(self._values())
         except (ValueError, OSError) as exc:
             self.lbl_error.setText(f'Não foi possível salvar: {exc}')
             return
         self.lbl_error.setText('')
         self.load()
         self.saved.emit()
-        QMessageBox.information(
-            self, 'Configuração salva',
-            'Salvo. O painel já usa os novos valores. A tarefa agendada lê o arquivo na próxima execução; '
-            'se você mudou o horário, registre a tarefa de novo (scripts/register_task.ps1).',
-        )
+        msg = 'Salvo. O painel e a próxima publicação automática já usam os novos valores.'
+        new_time = saved.get('POST_TIME', old_time)
+        if new_time != old_time:
+            if self.task_time_fn is None:
+                msg += f' Lembre de mudar o horário da tarefa agendada para {new_time}.'
+            else:
+                ok, detail = self.task_time_fn(new_time)
+                msg += (f' {detail}' if ok else
+                        f' Não consegui mudar o horário da tarefa agendada ({detail}). '
+                        f'Abra o Agendador de Tarefas e ajuste InstagramStoriesPessoal para {new_time}.')
+        QMessageBox.information(self, 'Configuração salva', msg)
 
     def _save_password(self) -> None:
         try:
@@ -211,6 +221,7 @@ class ConfigTab(QWidget):
 
 class DiagnosticsTab(QWidget):
     goto_config = Signal()
+    request_sync = Signal()
     finished = Signal(str)  # nível: ok | warn | fail
 
     def __init__(self, service: health.HealthService, parent: QWidget | None = None) -> None:
@@ -265,6 +276,7 @@ class DiagnosticsTab(QWidget):
             return
         self.btn_run.setEnabled(False)
         self.btn_login.setEnabled(False)
+        self.body.setEnabled(False)
         w = _Worker(fn)
         self._on_done = on_done
         w.done.connect(self._worker_done)
@@ -279,12 +291,68 @@ class DiagnosticsTab(QWidget):
     def _worker_done(self, result: object) -> None:
         self.btn_run.setEnabled(True)
         self.btn_login.setEnabled(True)
+        self.body.setEnabled(True)
+        if self._worker is not None:
+            self._worker.wait()  # já saiu do run(); libera para encadear outro teste
         self._on_done(result)
 
     def _worker_failed(self, message: str) -> None:
         self.btn_run.setEnabled(True)
         self.btn_login.setEnabled(True)
+        self.body.setEnabled(True)
         self.summary.setText(f'O teste não pôde terminar: {message}')
+
+    # -- consertos ------------------------------------------------------------------------
+    def install(self, tool: str) -> None:
+        pkg = tools.PACKAGES[tool]
+        names = 'ffmpeg e ffprobe' if pkg is tools.PACKAGES['ffmpeg'] else tool
+        ans = QMessageBox.question(
+            self, f'Instalar {names}',
+            f'Vou baixar e instalar {names} pelo Gerenciador de Pacotes do Windows (winget, pacote {pkg.winget_id}). '
+            'Leva de 1 a 5 minutos e o Windows pode pedir permissão.\n\nContinuar?',
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        self.summary.setText(f'Baixando e instalando {names}… (pode levar alguns minutos)')
+        self._start(lambda: self.service.install_tool(tool), lambda r: self._after_fix(r, tool))
+
+    def connect_drive(self) -> None:
+        ans = QMessageBox.question(
+            self, 'Conectar Google Drive',
+            'O navegador vai abrir para você entrar na sua conta Google e autorizar o rclone '
+            'com acesso somente leitura. Depois volte para cá.\n\nContinuar?',
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        self.summary.setText('Aguardando a autorização no navegador…')
+        self._start(self.service.connect_drive, lambda r: self._after_fix(r, 'drive'))
+
+    def _after_fix(self, result: object, what: str) -> None:
+        ok, message = result  # type: ignore[misc]
+        if ok:
+            QMessageBox.information(self, 'Pronto', message)
+            self.run_all()
+        else:
+            self.show_help(what, failure=message)
+            self.run_offline()
+
+    def show_help(self, what: str, *, failure: str = '') -> None:
+        if what == 'drive':
+            steps, url, title = tools.DRIVE_STEPS, 'https://rclone.org/drive/', 'Como conectar o Google Drive'
+        else:
+            pkg = tools.PACKAGES[what]
+            steps, url, title = pkg.manual_steps, pkg.download_url, f'Como instalar {what}'
+        box = QMessageBox(self)
+        box.setWindowTitle(title)
+        box.setIcon(QMessageBox.Icon.Warning if failure else QMessageBox.Icon.Information)
+        box.setText((f'Não deu para fazer sozinho: {failure}\n\nFaça assim:' if failure else 'Faça assim:'))
+        box.setInformativeText(steps)
+        btn_open = box.addButton('Abrir página de download' if what != 'drive' else 'Abrir instruções',
+                                 QMessageBox.ButtonRole.ActionRole)
+        box.addButton('Fechar', QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is btn_open:
+            QDesktopServices.openUrl(QUrl(url))
 
     def run_all(self) -> None:
         self.summary.setText('Testando…')
@@ -371,11 +439,35 @@ class DiagnosticsTab(QWidget):
             d.setObjectName('Muted')
             col.addWidget(d)
         lay.addLayout(col, 1)
-        if r.tab == 'config' and r.status in (health.FAIL, health.WARN):
-            btn = QPushButton('Configurar')
-            btn.clicked.connect(self.goto_config)
-            lay.addWidget(btn)
+        if r.status in (health.FAIL, health.WARN):
+            for btn in self._fix_buttons(r):
+                lay.addWidget(btn)
         state = QLabel(word)
         state.setStyleSheet(f'color: {fg}; font-weight: 600;')
         lay.addWidget(state)
         return row
+
+    def _fix_buttons(self, r: health.CheckResult) -> list[QPushButton]:
+        out: list[QPushButton] = []
+
+        def add(text: str, slot: Callable[[], None], primary: bool = False) -> None:
+            b = QPushButton(text)
+            if primary:
+                b.setObjectName('PrimaryButton')
+            b.clicked.connect(lambda _=False: slot())
+            out.append(b)
+
+        if r.action.startswith('install:'):
+            tool = r.action.split(':', 1)[1]
+            add('Instalar', lambda: self.install(tool), primary=True)
+            add('Como fazer', lambda: self.show_help(tool))
+        elif r.action == 'drive_auth':
+            add('Conectar Drive', self.connect_drive, primary=True)
+            add('Como fazer', lambda: self.show_help('drive'))
+        elif r.action == 'login':
+            add('Entrar', self._ask_login, primary=True)
+        elif r.action == 'sync':
+            add('Atualizar fila', self.request_sync.emit)
+        if r.tab == 'config':
+            add('Configurar', self.goto_config.emit)
+        return out

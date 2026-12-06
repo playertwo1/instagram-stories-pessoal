@@ -26,6 +26,12 @@ from dotenv import load_dotenv
 
 ROOT = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
 load_dotenv(ROOT / '.env')
+# A bandeja abre no login com o PATH da sessão; ferramentas instaladas depois (winget) ficariam invisíveis.
+from stories_app.tools import hide_child_consoles as _hide_child_consoles  # noqa: E402
+from stories_app.tools import refresh_path as _refresh_tools_path  # noqa: E402
+
+_refresh_tools_path(ROOT)
+_hide_child_consoles()
 # Diretório fixo: rclone sync apaga arquivos do DESTINO ausentes no Drive.
 # Nunca apontar o cache para uma pasta pessoal!
 VIDEO_DIR = ROOT / 'data' / 'cache'
