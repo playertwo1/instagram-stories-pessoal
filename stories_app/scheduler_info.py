@@ -121,6 +121,27 @@ def inspect_windows_task(
         }
 
 
+def update_task_time(hhmm: str, task_name: str = TASK_NAME) -> tuple[bool, str]:
+    """Troca só o horário diário da tarefa já registrada (ação explícita do usuário ao salvar)."""
+    if os.name != 'nt':
+        return False, 'Só existe no Windows.'
+    import re
+    if not re.fullmatch(r'([01]\d|2[0-3]):[0-5]\d', hhmm or ''):
+        return False, 'Horário inválido.'
+    ps = (f"$t = Get-ScheduledTask -TaskName '{task_name}' -ErrorAction Stop; "
+          f"Set-ScheduledTask -TaskName '{task_name}' -Trigger (New-ScheduledTaskTrigger -Daily -At '{hhmm}') "
+          "-ErrorAction Stop | Out-Null")
+    try:
+        res = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', ps],
+                             capture_output=True, text=True, timeout=30,
+                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except Exception as exc:
+        return False, sanitize_text(str(exc))
+    if res.returncode != 0:
+        return False, sanitize_text(res.stderr or 'O Agendador recusou a alteração.')
+    return True, f'Tarefa agendada passou a rodar às {hhmm}.'
+
+
 def _inspect_timezone(expected_timezone: str = 'America/Sao_Paulo') -> dict:
     try:
         now_local = datetime.now().astimezone()

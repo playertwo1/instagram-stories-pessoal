@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import settings_store as ss
+from . import tools
 from .sanitizer import classify_error, sanitize_text
 
 OK, WARN, FAIL, SKIP = 'ok', 'warn', 'fail', 'skip'
@@ -27,6 +28,7 @@ class CheckResult:
     detail: str = ''
     fix: str = ''
     tab: str = ''  # aba onde o ajuste é feito: 'config' | ''
+    action: str = ''  # conserto que o app faz sozinho: install:<tool> | drive_auth | login | sync
 
 
 def _r(id_: str, label: str, ok: bool, detail_ok: str = '', fix: str = '', *, fail_status: str = FAIL, tab: str = '') -> CheckResult:
@@ -84,7 +86,8 @@ def run_offline_checks(
         else:
             res.append(CheckResult(f'bin_{tool}', f'{tool} instalado', FAIL if needed else SKIP,
                                    '' if needed else 'Não necessário com o Drive desligado.',
-                                   f'Instale {tool} e coloque no PATH (veja docs/INSTALACAO_WINDOWS.md).' if needed else ''))
+                                   'Não encontrado. Clique em Instalar para baixar e configurar sozinho.' if needed else '',
+                                   action=f'install:{tool}' if needed else ''))
 
     try:
         import filelock, instagrapi, keyring  # noqa: F401
@@ -110,7 +113,7 @@ def run_offline_checks(
         res.append(CheckResult('session', 'Sessão do Instagram salva', OK, 'Existe uma sessão local (a validade só se confirma testando o login).'))
     else:
         res.append(CheckResult('session', 'Sessão do Instagram salva', WARN, '',
-                               'Ainda não há sessão. Use Testar login para criar uma (ou rode stories.py login).'))
+                               'Ainda não há sessão. Clique em Entrar para criar uma.', action='login'))
 
     res.append(_db_check(db_path))
     res.append(_cache_media_check(video_dir))
@@ -164,7 +167,8 @@ def _cache_media_check(video_dir: Path) -> CheckResult:
         n = 0
     if n:
         return CheckResult('media', 'Vídeos no cache', OK, f'{n} arquivo(s) .mp4.')
-    return CheckResult('media', 'Vídeos no cache', WARN, '', 'Cache vazio: use Atualizar fila ou confira a pasta do Drive.')
+    return CheckResult('media', 'Vídeos no cache', WARN, '', 'Cache vazio: clique em Atualizar fila ou confira a pasta do Drive.',
+                       action='sync')
 
 
 def _schedule_check(inspector: Callable[[], dict]) -> CheckResult:
@@ -202,7 +206,7 @@ def run_active_checks(
     res: list[CheckResult] = []
     for tool in ('ffmpeg', 'ffprobe'):
         if not which(tool):
-            res.append(CheckResult(f'run_{tool}', f'{tool} executa', FAIL, '', f'Instale {tool}.'))
+            res.append(CheckResult(f'run_{tool}', f'{tool} executa', FAIL, '', f'Instale {tool}.', action=f'install:{tool}'))
             continue
         try:
             p = run([tool, '-version'], capture_output=True, text=True, timeout=20)
@@ -233,7 +237,7 @@ def run_active_checks(
     if settings.get('DRIVE_ENABLED') != 'true':
         res.append(CheckResult('drive_list', 'Acesso à pasta do Drive', SKIP, 'Sincronização desligada.'))
     elif not which('rclone'):
-        res.append(CheckResult('drive_list', 'Acesso à pasta do Drive', FAIL, '', 'Instale o rclone.'))
+        res.append(CheckResult('drive_list', 'Acesso à pasta do Drive', FAIL, '', 'Instale o rclone.', action='install:rclone'))
     else:
         try:
             p = run(['rclone', 'lsf', settings['DRIVE_REMOTE'], '--files-only', '--include', '*.mp4', '--include', '*.MP4',
@@ -246,7 +250,8 @@ def run_active_checks(
             else:
                 code, msg = classify_error('falha no rclone ' + (p.stderr or '')[-300:])
                 res.append(CheckResult('drive_list', 'Acesso à pasta do Drive', FAIL, msg,
-                                       'Confirme o nome do remoto (rclone listremotes) e refaça a autorização com rclone config.'))
+                                       'Clique em Conectar Drive para autorizar de novo no navegador (somente leitura).',
+                                       action='drive_auth'))
         except subprocess.TimeoutExpired:
             res.append(CheckResult('drive_list', 'Acesso à pasta do Drive', FAIL, 'Tempo esgotado (45 s).', 'Verifique a internet e tente de novo.'))
         except OSError as exc:
@@ -299,7 +304,9 @@ class HealthService:
         schedule_inspector: Callable[[], dict] | None = None,
         login_fn: Callable[[], object] | None = None,
         enable_active: bool = True,
+        app_root: Path | None = None,
     ) -> None:
+        self.app_root = app_root
         self.env_path = env_path
         self.video_dir = video_dir
         self.state_dir = state_dir
@@ -330,6 +337,8 @@ class HealthService:
         ss.store_password(self.settings()['IG_USERNAME'], password, set_fn=self.password_set)
 
     def offline(self, *, include_schedule: bool = True) -> list[CheckResult]:
+        if self.enable_active:
+            tools.refresh_path(self.app_root)
         return run_offline_checks(
             env_path=self.env_path, video_dir=self.video_dir, state_dir=self.state_dir,
             session_path=self.session_path, db_path=self.db_path, which=self.which,
@@ -342,6 +351,18 @@ class HealthService:
             return [CheckResult('active', 'Testes de ferramentas e Drive', SKIP, 'Indisponíveis neste modo.')]
         return run_active_checks(settings=self.settings(), video_dir=self.video_dir, run=self.runner, which=self.which) + [
             _db_check(self.db_path, deep=True)]
+
+    def install_tool(self, tool: str) -> tuple[bool, str]:
+        if not self.enable_active:
+            return False, 'Indisponível no modo de demonstração.'
+        return tools.install(tool, run=self.runner, which=self.which, app_root=self.app_root)
+
+    def connect_drive(self) -> tuple[bool, str]:
+        if not self.enable_active:
+            return False, 'Indisponível no modo de demonstração.'
+        if not self.which('rclone'):
+            return False, 'Instale o rclone primeiro.'
+        return tools.connect_drive(self.settings()['DRIVE_REMOTE'], run=self.runner)
 
     def login(self) -> CheckResult:
         if self.login_fn is None:

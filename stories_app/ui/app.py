@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal, qInstallMessageHandler
 from PySide6.QtGui import QAction, QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -43,7 +43,7 @@ from stories_app.engine import (
 )
 from stories_app.framing import FramedCopyResult, cleanup_abandoned_copies
 from stories_app.health import HealthService
-from stories_app.scheduler_info import inspect_windows_task, set_start_with_windows
+from stories_app.scheduler_info import inspect_windows_task, set_start_with_windows, update_task_time
 from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
 from stories_app.ui.single_instance import SingleInstanceGuard
 from stories_app.ui.theme import APP_QSS, PALETTE
@@ -106,6 +106,7 @@ class AppBackend:
                 stories_module=stories,
                 schedule_inspector=self.schedule_inspector or inspect_windows_task,
                 login_fn=lambda: stories.auth_client(interactive=False),
+                app_root=stories.ROOT,
             )
         return self._health_service
 
@@ -390,8 +391,9 @@ class MainWindow(QMainWindow):
 
     def _build_settings_tabs(self) -> None:
         service = self.backend.health_service
-        self.config_tab = ConfigTab(service)
+        self.config_tab = ConfigTab(service, task_time_fn=None if self.backend.is_demo else update_task_time)
         self.diag_tab = DiagnosticsTab(service)
+        self.diag_tab.request_sync.connect(self.trigger_sync)
         self.tabs.addTab(self.config_tab, 'Configuração')
         self.tabs.addTab(self.diag_tab, 'Diagnóstico')
         self.diag_tab.goto_config.connect(lambda: self.show_tab('config'))
@@ -619,9 +621,17 @@ class MainWindow(QMainWindow):
         event.accept()
 
     def _track_worker(self, worker: QThread) -> None:
+        # Método do QObject => roda na thread principal. Soltar a última referência de dentro da
+        # própria thread (como fazia um lambda aqui) destrói o QThread ainda rodando e o Qt aborta o app.
         self._workers.append(worker)
-        worker.finished.connect(lambda: self._workers.remove(worker) if worker in self._workers else None)
+        worker.finished.connect(self._reap_workers)
         worker.start()
+
+    def _reap_workers(self) -> None:
+        for w in list(self._workers):
+            if w.isFinished():
+                w.wait()
+                self._workers.remove(w)
 
     def refresh_snapshot(self) -> None:
         worker = _SnapshotWorker(
@@ -631,8 +641,11 @@ class MainWindow(QMainWindow):
             self.txt_date.text().strip(),
         )
         worker.loaded.connect(self._apply_snapshot)
-        worker.failed.connect(lambda msg: self.lbl_subtitle.setText(f'Erro ao ler painel: {msg}'))
+        worker.failed.connect(self._on_snapshot_failed)
         self._track_worker(worker)
+
+    def _on_snapshot_failed(self, msg: str) -> None:
+        self.lbl_subtitle.setText(f'Erro ao ler painel: {msg}')
 
     def _apply_snapshot(self, snap: dict, thumb_file: object, notif: object) -> None:
         self.snapshot = snap
@@ -664,7 +677,7 @@ class MainWindow(QMainWindow):
                 self._last_notif_tab = notif.get('target_tab', 'history')
                 icon_type = (
                     QSystemTrayIcon.MessageIcon.Warning
-                    if notif.get('kind') in ('uncertain_attempt', 'session_expired')
+                    if notif.get('kind') in ('uncertain_attempt', 'session_expired', 'scheduled_failed')
                     else QSystemTrayIcon.MessageIcon.Information
                 )
                 self._tray.showMessage(notif['title'], notif['body'], icon_type, 8000)
@@ -1195,7 +1208,38 @@ def _create_demo_backend(tmp_dir: Path) -> AppBackend:
     )
 
 
+def _install_crash_log(log_dir: Path) -> None:
+    """Sem console (pythonw/exe), quedas sumiam sem rastro: grava erros e avisos fatais em logs/."""
+    import faulthandler
+    import traceback
+
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log = open(log_dir / 'painel_erros.log', 'a', encoding='utf-8', buffering=1)  # noqa: SIM115
+    except OSError:
+        return
+    faulthandler.enable(log)
+
+    def _write(text: str) -> None:
+        try:
+            log.write(f'[{datetime.now().isoformat(timespec="seconds")}] {text}\n')
+        except Exception:
+            pass
+
+    def _excepthook(exc_type, exc, tb) -> None:
+        _write('Exceção não tratada:\n' +''.join(traceback.format_exception(exc_type, exc, tb)))
+
+    def _qt_messages(mode, _context, message) -> None:
+        if 'QThread' in message or 'fatal' in str(mode).lower() or 'critical' in str(mode).lower():
+            _write(f'Qt {mode}: {message}')
+
+    sys.excepthook = _excepthook
+    qInstallMessageHandler(_qt_messages)
+
+
 def run_gui(*, minimized: bool = False, demo: bool = False) -> int:
+    if not demo:
+        _install_crash_log(stories.ROOT / 'logs')
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName('Stories Pessoal')
     app.setStyleSheet(APP_QSS)

@@ -17,8 +17,10 @@ if ($tz.GetUtcOffset($now) -ne $expected.GetUtcOffset($now)) {
 }
 $name = 'InstagramStoriesPessoal'
 if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) { throw "A tarefa $name ja existe. Revise-a primeiro, ou remova conscientemente para recriar." }
-$script = Join-Path $PSScriptRoot 'run_daily.ps1'
-$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$script`"" -WorkingDirectory $project
+# pythonw nao tem console: a execucao diaria roda sem abrir janela (run_daily_hidden.pyw chama run_daily.ps1 escondido).
+$pythonw = Join-Path $project '.venv/Scripts/pythonw.exe'
+$script = Join-Path $PSScriptRoot 'run_daily_hidden.pyw'
+$action = New-ScheduledTaskAction -Execute $pythonw -Argument "`"$script`"" -WorkingDirectory $project
 $trigger = New-ScheduledTaskTrigger -Daily -At $At
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 $principal = New-ScheduledTaskPrincipal -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited
