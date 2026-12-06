@@ -3,7 +3,7 @@
 ## Dia a dia
 
 - Adicione MP4 no Google Drive `InstagramStories/Entrada` pelo computador ou celular. Não é necessário copiar manualmente para Windows.
-- O Agendador executa `scripts/run_daily_hidden.pyw` com `pythonw.exe` (sem janela), que roda `scripts/run_daily.ps1` escondido e devolve o código de saída dele; este chama `stories.py post --scheduled` e registra logs mensais em `logs/`.
+- O Agendador executa `scripts/run_daily_hidden.pyw` com `pythonw.exe` (sem janela), que roda `scripts/run_daily.ps1` escondido e devolve o código de saída dele (com a bandeja aberta, em até 1 minuto aparece o aviso "Story publicado" ou "Envio automático falhou"); este chama `stories.py post --scheduled` e registra logs mensais em `logs/`.
 - Antes de escolher o próximo vídeo, o motor sincroniza o Drive, calcula SHA-256, atualiza inventário e escolhe a posição congelada na rodada. Um vídeo novo só entra **na próxima** rodada.
 - Um vídeo publicado com sucesso só volta a ser elegível depois que **todos** os demais itens da rodada forem concluídos. Cada ciclo recebe novo embaralhamento, inclusive podendo repetir por acaso a ordem anterior.
 - Se a máquina estava desligada, não publica dias atrasados em lote. O Windows pode disparar uma tarefa atrasada quando voltar a funcionar, com no máximo uma tentativa automática por data local.

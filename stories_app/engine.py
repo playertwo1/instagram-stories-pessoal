@@ -936,13 +936,14 @@ class IncidentTracker:
 
     def pending_notification(self, snapshot: dict) -> dict | None:
         """Retorna um único aviso seguro (sem nome de vídeo/conta) se houver incidente novo."""
-        incident = self._detect_incident(snapshot)
-        if incident is None:
-            return None
-        key, kind, title, body, target_tab = incident
-        row = self.conn.execute('SELECT notified_at FROM ui_incidents WHERE incident_key=?', (key,)).fetchone()
-        if row and row['notified_at']:
-            return None
+        for incident in self._detect_incidents(snapshot):
+            key = incident[0]
+            row = self.conn.execute('SELECT notified_at FROM ui_incidents WHERE incident_key=?', (key,)).fetchone()
+            if not (row and row['notified_at']):
+                return self._mark_notified(*incident)
+        return None
+
+    def _mark_notified(self, key: str, kind: str, title: str, body: str, target_tab: str) -> dict:
         now_iso = self.clock.utc_now_iso()
         with self.conn:
             self.conn.execute(
@@ -952,6 +953,29 @@ class IncidentTracker:
                 (key, kind, now_iso, now_iso),
             )
         return {'incident_key': key, 'kind': kind, 'title': title, 'body': body, 'target_tab': target_tab}
+
+    def _detect_incidents(self, snapshot: dict) -> list[tuple[str, str, str, str, str]]:
+        found = [i for i in (self._detect_incident(snapshot), self._detect_scheduled_result(snapshot)) if i]
+        return found
+
+    def _detect_scheduled_result(self, snapshot: dict) -> tuple[str, str, str, str, str] | None:
+        """Envio automático de hoje terminou: avisa uma vez (a tarefa roda sem janela)."""
+        items = (snapshot.get('history') or {}).get('items') or []
+        if not items:
+            return None
+        latest = items[0]
+        today = self.clock.local_now().date().isoformat()
+        if latest.get('origin') != 'scheduled' or (latest.get('effective_day') or latest.get('local_day')) != today:
+            return None
+        hhmm = latest.get('observed_hhmm') or latest.get('started_hhmm') or ''
+        when = f' às {hhmm}' if hhmm else ''
+        if latest.get('status') == 'posted':
+            return (f'posted:{latest["id"]}', 'scheduled_posted', 'Story publicado',
+                    f'O Story de hoje foi publicado{when}.', 'history')
+        if latest.get('status') == 'failed':
+            return (f'failed:{latest["id"]}', 'scheduled_failed', 'Envio automático falhou',
+                    f'O envio de hoje{when} não foi feito. Abra o Histórico para ver o motivo.', 'history')
+        return None
 
     def _detect_incident(self, snapshot: dict) -> tuple[str, str, str, str, str] | None:
         block = snapshot.get('blocking_reason') or {}

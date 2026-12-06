@@ -278,3 +278,53 @@ class ToolsTests(unittest.TestCase):
             added = tools.refresh_path(Path(d))
             self.assertIn(str(Path(d) / 'tools'), added)
             self.assertNotIn(str(Path(d) / 'tools'), tools.refresh_path(Path(d)))
+
+
+class ScheduledResultNotificationTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)  # roda depois de fechar o banco (cleanups em ordem inversa)
+        self.d = tmp.name
+
+    def _tracker(self, d):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        import stories
+        from stories_app.engine import Clock, IncidentTracker
+        conn = stories.database(Path(d) / 'db.sqlite3')
+        self.addCleanup(conn.close)
+        clock = Clock(now_fn=lambda: datetime(2026, 12, 6, 10, 31, tzinfo=ZoneInfo('America/Sao_Paulo')))
+        return IncidentTracker(conn, clock=clock)
+
+    @staticmethod
+    def _snap(status, origin='scheduled', day='2026-12-06', block=None):
+        item = {'id': 7, 'status': status, 'origin': origin, 'effective_day': day, 'local_day': day,
+                'observed_hhmm': '10:30', 'filename': 'segredo.mp4', 'error_code': None}
+        return {'history': {'items': [item]}, 'blocking_reason': block, 'cycle': {'id': 1}}
+
+    def test_scheduled_success_notifies_once_without_filename(self):
+        d = self.d
+        t = self._tracker(d)
+        n = t.pending_notification(self._snap('posted'))
+        self.assertEqual(n['kind'], 'scheduled_posted')
+        self.assertIn('10:30', n['body'])
+        self.assertNotIn('segredo', n['body'])
+        self.assertIsNone(t.pending_notification(self._snap('posted')))
+
+    def test_scheduled_failure_notifies(self):
+        d = self.d
+        self.assertEqual(self._tracker(d).pending_notification(self._snap('failed'))['kind'], 'scheduled_failed')
+
+    def test_manual_or_old_posts_do_not_notify(self):
+        d = self.d
+        t = self._tracker(d)
+        self.assertIsNone(t.pending_notification(self._snap('posted', origin='manual')))
+        self.assertIsNone(t.pending_notification(self._snap('posted', day='2026-12-05')))
+
+    def test_success_still_shown_after_empty_queue_notice(self):
+        d = self.d
+        t = self._tracker(d)
+        snap = self._snap('posted', block={'code': 'empty_queue'})
+        self.assertEqual(t.pending_notification(snap)['kind'], 'empty_queue')
+        self.assertEqual(t.pending_notification(snap)['kind'], 'scheduled_posted')
+        self.assertIsNone(t.pending_notification(snap))

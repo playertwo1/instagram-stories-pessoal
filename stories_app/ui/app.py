@@ -677,7 +677,7 @@ class MainWindow(QMainWindow):
                 self._last_notif_tab = notif.get('target_tab', 'history')
                 icon_type = (
                     QSystemTrayIcon.MessageIcon.Warning
-                    if notif.get('kind') in ('uncertain_attempt', 'session_expired')
+                    if notif.get('kind') in ('uncertain_attempt', 'session_expired', 'scheduled_failed')
                     else QSystemTrayIcon.MessageIcon.Information
                 )
                 self._tray.showMessage(notif['title'], notif['body'], icon_type, 8000)
