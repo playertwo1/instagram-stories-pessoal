@@ -23,7 +23,7 @@ from stories_app.framing import FramedCopyResult
 from stories_app.ui.app import AppBackend, MainWindow
 from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
 from stories_app.ui.theme import APP_QSS
-from stories_app.ui.widgets import FramingDialog, PauseDialog, ResolveAttemptDialog
+from stories_app.ui.widgets import PauseDialog, ResolveAttemptDialog
 
 TZ = ZoneInfo('America/Sao_Paulo')
 

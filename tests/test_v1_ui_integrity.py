@@ -36,16 +36,16 @@ class _FakeTray(QObject):
         self.tooltip = ''
         self.messages: list[tuple[str, str]] = []
 
-    def isVisible(self) -> bool:  # noqa: N802
+    def isVisible(self) -> bool:
         return self.visible
 
-    def setIcon(self, icon) -> None:  # noqa: N802
+    def setIcon(self, icon) -> None:
         self.icon = icon
 
-    def setToolTip(self, text: str) -> None:  # noqa: N802
+    def setToolTip(self, text: str) -> None:
         self.tooltip = text
 
-    def showMessage(self, title: str, body: str, icon=None, msecs: int = 0) -> None:  # noqa: N802
+    def showMessage(self, title: str, body: str, icon=None, msecs: int = 0) -> None:
         self.messages.append((title, body))
 
 
@@ -289,13 +289,15 @@ class V1UiIntegrityTests(unittest.TestCase):
             self.assertEqual(len(self.upload_calls), 1)
 
             # Resolução explícita como não publicado libera o vídeo
-            with patch.object(ResolveAttemptDialog, 'exec', return_value=QDialog.DialogCode.Accepted):
-                with patch.object(ResolveAttemptDialog, '__init__', lambda dlg, att, parent=None: (
+            with (
+                patch.object(ResolveAttemptDialog, 'exec', return_value=QDialog.DialogCode.Accepted),
+                patch.object(ResolveAttemptDialog, '__init__', lambda dlg, att, parent=None: (
                     QDialog.__init__(dlg, parent),
                     setattr(dlg, 'chosen_resolution', 'not-posted'),
-                )[0]):
-                    win2.btn_banner_action.click()
-                    self._pump_until(lambda: win2.snapshot.get('tray_state') != 'needs_attention')
+                )[0]),
+            ):
+                win2.btn_banner_action.click()
+                self._pump_until(lambda: win2.snapshot.get('tray_state') != 'needs_attention')
 
             self.assertTrue(win2.btn_publish.isEnabled())
             self.assertEqual(len(self.upload_calls), 1)
