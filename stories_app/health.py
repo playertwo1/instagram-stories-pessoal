@@ -10,9 +10,9 @@ import shutil
 import sqlite3
 import subprocess
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 from . import settings_store as ss
 from . import tools
@@ -91,7 +91,9 @@ def run_offline_checks(
                                    action=f'install:{tool}' if needed else ''))
 
     try:
-        import filelock, instagrapi, keyring  # noqa: F401
+        import filelock  # noqa: F401
+        import instagrapi  # noqa: F401
+        import keyring  # noqa: F401
         res.append(CheckResult('deps', 'Bibliotecas Python', OK, 'Presentes.'))
     except ImportError as exc:
         res.append(CheckResult('deps', 'Bibliotecas Python', FAIL, sanitize_text(str(exc)),
@@ -175,7 +177,7 @@ def _cache_media_check(video_dir: Path) -> CheckResult:
 def _schedule_check(inspector: Callable[[], dict]) -> CheckResult:
     try:
         info = inspector()
-    except Exception as exc:  # leitura nunca derruba o diagnóstico
+    except Exception as exc:  # noqa: BLE001  # leitura nunca derruba o diagnóstico
         return CheckResult('schedule', 'Tarefa agendada do Windows', WARN, sanitize_text(str(exc)), 'Não consegui consultar o Agendador.')
     if not info.get('supported', True):
         return CheckResult('schedule', 'Tarefa agendada do Windows', SKIP, 'Só existe no Windows.')
@@ -249,7 +251,7 @@ def run_active_checks(
                                        f'{n} vídeo(s) .mp4 na pasta.' if n else 'Acessou, mas a pasta não tem .mp4.',
                                        '' if n else 'Coloque vídeos .mp4 na pasta do Drive.'))
             else:
-                code, msg = classify_error('falha no rclone ' + (p.stderr or '')[-300:])
+                _code, msg = classify_error('falha no rclone ' + (p.stderr or '')[-300:])
                 res.append(CheckResult('drive_list', 'Acesso à pasta do Drive', FAIL, msg,
                                        'Clique em Conectar Drive para autorizar de novo no navegador (somente leitura).',
                                        action='drive_auth'))
@@ -265,7 +267,7 @@ def check_instagram_login(auth_fn: Callable[[], object]) -> CheckResult:
     try:
         auth_fn()
         return CheckResult('ig_login', 'Login no Instagram', OK, 'Login validado e sessão salva localmente.')
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001  # boundary: classify any login/network/instagrapi error
         code, msg = classify_error(exc)
         fixes = {
             'two_factor_required': 'No terminal, rode StoriesPessoal-CLI.exe login e informe o código 2FA.',

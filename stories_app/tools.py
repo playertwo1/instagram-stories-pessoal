@@ -10,9 +10,9 @@ import os
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 from .sanitizer import sanitize_text
 
@@ -66,7 +66,7 @@ def hide_child_consoles() -> bool:
         return True
     keep = getattr(subprocess, 'CREATE_NEW_CONSOLE', 0x10) | getattr(subprocess, 'DETACHED_PROCESS', 0x8)
 
-    def __init__(self, *args, creationflags=0, **kwargs):  # noqa: N807
+    def __init__(self, *args, creationflags=0, **kwargs):
         if not creationflags & keep:
             creationflags |= _NO_WINDOW
         original(self, *args, creationflags=creationflags, **kwargs)
@@ -151,7 +151,7 @@ def _terminate_child(proc: subprocess.Popen) -> None:
             pass
     try:
         proc.communicate(timeout=1)
-    except Exception:
+    except (subprocess.TimeoutExpired, OSError, ValueError):
         pass
 
 
