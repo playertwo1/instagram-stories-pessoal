@@ -614,22 +614,23 @@ class UiSmokeTests(unittest.TestCase):
             raise PermissionError('acesso negado ao registro')
 
         self.backend.startup_toggle_fn = failing_toggle
-        win = MainWindow(self.backend, tray_available=True)
-        self.addCleanup(win.shutdown_workers)
-        win.show()
-        self._pump_until(lambda: bool(win.snapshot))
+        with patch('stories_app.engine.get_start_with_windows', return_value=False):
+            win = MainWindow(self.backend, tray_available=True)
+            self.addCleanup(win.shutdown_workers)
+            win.show()
+            self._pump_until(lambda: bool(win.snapshot))
 
-        self.assertFalse(win.chk_startup.isChecked())
-        warnings: list[str] = []
-        with patch.object(QMessageBox, 'warning', side_effect=lambda *args: warnings.append(str(args[2]))):
-            win.chk_startup.setChecked(True)
-            self.app.processEvents()
+            self.assertFalse(win.chk_startup.isChecked())
+            warnings: list[str] = []
+            with patch.object(QMessageBox, 'warning', side_effect=lambda *args: warnings.append(str(args[2]))):
+                win.chk_startup.setChecked(True)
+                self.app.processEvents()
 
-        self.assertEqual(calls, [True])
-        self.assertFalse(win.chk_startup.isChecked())
-        self.assertEqual(len(warnings), 1)
-        self.assertIn('acesso negado', warnings[0])
-        win.close()
+            self.assertEqual(calls, [True])
+            self.assertFalse(win.chk_startup.isChecked())
+            self.assertEqual(len(warnings), 1)
+            self.assertIn('acesso negado', warnings[0])
+            win.close()
 
     def test_async_pause_resume_and_resolve_sqlite_errors(self) -> None:
         win = MainWindow(self.backend, tray_available=True)

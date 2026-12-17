@@ -69,6 +69,7 @@ from stories_app.ui.widgets import (
     TwoFactorBridge,
     create_tray_icon,
     make_badge,
+    update_badge,
 )
 
 
@@ -1005,12 +1006,12 @@ class MainWindow(QMainWindow):
         if state == 'needs_attention':
             fg, bg = PALETTE['attention'], PALETTE['attention_bg']
         elif state == 'paused':
-            fg, bg = PALETTE['primary'], PALETTE['paused_bg']
+            fg, bg = PALETTE['paused'], PALETTE['paused_bg']
         elif state in ('no_videos', 'offline'):
             fg, bg = PALETTE['text_secondary'], PALETTE['surface_alt']
         else:
             fg, bg = PALETTE['success'], PALETTE['success_bg']
-        self._set_status_pill(label, fg, bg)
+        update_badge(self.lbl_status_pill, label, fg, bg)
 
     def _update_banner(self, snap: dict) -> None:
         block = snap.get('blocking_reason')
@@ -1233,7 +1234,7 @@ class MainWindow(QMainWindow):
                 media_ready = False
             else:
                 self.lbl_media_status.setText('Bloqueado na validação local')
-                self.lbl_media_status.setStyleSheet(f'font-weight: 700; color: {PALETTE["attention"]};')
+                self.lbl_media_status.setStyleSheet(f'font-weight: 700; color: {PALETTE["danger"]};')
                 media_ready = False
             self.lbl_media_detail.setText(mc.get('summary') or '')
 
@@ -1380,6 +1381,8 @@ class MainWindow(QMainWindow):
                 fg, bg = PALETTE['success'], PALETTE['success_bg']
             elif st in ('unknown', 'claimed'):
                 fg, bg = PALETTE['attention'], PALETTE['attention_bg']
+            elif st == 'failed':
+                fg, bg = PALETTE['danger'], PALETTE['danger_bg']
             else:
                 fg, bg = PALETTE['text_secondary'], PALETTE['surface']
             top.addWidget(make_badge(item['status_label'], fg, bg))
