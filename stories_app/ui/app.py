@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-import re
 import sqlite3
 import subprocess
 import sys
@@ -13,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal, qInstallMessageHandler
-from PySide6.QtGui import QAction, QDesktopServices, QPixmap
+from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -25,8 +24,10 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSystemTrayIcon,
     QTabWidget,
     QVBoxLayout,
@@ -55,10 +56,7 @@ from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
 from stories_app.ui.single_instance import SingleInstanceGuard
 from stories_app.ui.theme import APP_QSS, PALETTE
 from stories_app.ui.widgets import (
-    ActionBanner,
-    AsyncProgressBar,
     ConfirmPublishDialog,
-    EmptyStateCard,
     FramingDialog,
     PauseDialog,
     ResolveAttemptDialog,
@@ -249,15 +247,23 @@ class AppBackend:
 
 
 class _SnapshotWorker(QThread):
-    loaded = Signal(dict, object, object)
-    failed = Signal(str)
+    loaded = Signal(int, dict, object, object)
+    failed = Signal(int, str)
 
-    def __init__(self, backend: AppBackend, page: int, status_filter: str, date_filter: str) -> None:
+    def __init__(
+        self,
+        backend: AppBackend,
+        page: int,
+        status_filter: str,
+        date_filter: str,
+        request_id: int = 0,
+    ) -> None:
         super().__init__()
         self.backend = backend
         self.page = page
         self.status_filter = status_filter
         self.date_filter = date_filter
+        self.request_id = request_id
 
     def run(self) -> None:
         try:
@@ -267,9 +273,9 @@ class _SnapshotWorker(QThread):
                 status_filter=self.status_filter,
                 date_filter=self.date_filter or None,
             )
-            self.loaded.emit(snap, thumb_file, notif)
+            self.loaded.emit(self.request_id, snap, thumb_file, notif)
         except Exception as exc:  # noqa: BLE001  # UI boundary: surface snapshot load error without crashing thread
-            self.failed.emit(str(exc))
+            self.failed.emit(self.request_id, str(exc))
 
 
 class _ActionWorker(QThread):
@@ -301,6 +307,12 @@ class MainWindow(QMainWindow):
         self.active_framed_copy: FramedCopyResult | None = None
         self.history_page = 1
         self._busy = False
+        self._framing_busy = False
+        self._shutting_down = False
+        self._snapshot_seq = 0
+        self._applied_snapshot_seq = 0
+        self._snapshot_worker: _SnapshotWorker | None = None
+        self._snapshot_pending = False
         self._tray: QSystemTrayIcon | None = None
         self._tray_pause_status_action: QAction | None = None
         self._tray_pause_action: QAction | None = None
@@ -322,8 +334,11 @@ class MainWindow(QMainWindow):
         title_box = QVBoxLayout()
         self.lbl_title = QLabel('Stories Pessoal')
         self.lbl_title.setObjectName('Title')
+        self.lbl_title.setWordWrap(True)
         self.lbl_subtitle = QLabel('Carregando estado…')
         self.lbl_subtitle.setObjectName('Muted')
+        self.lbl_subtitle.setWordWrap(True)
+        self.lbl_subtitle.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         title_box.addWidget(self.lbl_title)
         title_box.addWidget(self.lbl_subtitle)
         header.addLayout(title_box, 1)
@@ -339,22 +354,37 @@ class MainWindow(QMainWindow):
         header.addWidget(self.btn_sync)
         root.addLayout(header)
 
-        # Banner de aviso (incidente incerto / erro de atualização / sessão / sem bandeja)
-        self.banner = ActionBanner()
-        self.lbl_banner = self.banner.lbl_message
-        self.btn_banner_action = self.banner.btn_action
+        # Barra de progresso em linha para operações em segundo plano
+        self.busy_bar_card = QFrame()
+        self.busy_bar_card.setObjectName('CardAlt')
+        busy_lay = QVBoxLayout(self.busy_bar_card)
+        busy_lay.setContentsMargins(14, 10, 14, 10)
+        busy_lay.setSpacing(6)
+        self.lbl_busy_detail = QLabel('')
+        self.lbl_busy_detail.setObjectName('Muted')
+        self.lbl_busy_detail.setWordWrap(True)
+        self.busy_progress = QProgressBar()
+        self.busy_progress.setRange(0, 0)
+        self.busy_progress.setTextVisible(False)
+        busy_lay.addWidget(self.lbl_busy_detail)
+        busy_lay.addWidget(self.busy_progress)
+        self.busy_bar_card.setVisible(False)
+        root.addWidget(self.busy_bar_card)
+
+        # Banner de aviso (incidente incerto / sem bandeja / demo)
+        self.banner = QFrame()
+        self.banner.setObjectName('CardAlt')
+        ban_lay = QHBoxLayout(self.banner)
+        self.lbl_banner = QLabel('')
+        self.lbl_banner.setWordWrap(True)
+        self.lbl_banner.setStyleSheet(f'color: {PALETTE["attention"]}; font-weight: 600;')
+        self.btn_banner_action = QPushButton('Registrar verificação →')
+        self.btn_banner_action.setObjectName('PrimaryButton')
+        self.btn_banner_action.setVisible(False)
+        ban_lay.addWidget(self.lbl_banner, 1)
+        ban_lay.addWidget(self.btn_banner_action)
+        self.banner.setVisible(False)
         root.addWidget(self.banner)
-
-        # Confirmação breve não bloqueante (ex.: sincronização concluída)
-        self.feedback_banner = ActionBanner()
-        root.addWidget(self.feedback_banner)
-        self._feedback_timer = QTimer(self)
-        self._feedback_timer.setSingleShot(True)
-        self._feedback_timer.timeout.connect(self.feedback_banner.hide_banner)
-
-        # Barra de progresso indeterminada compartilhada (envio, sincronização, gravações)
-        self.progress_bar = AsyncProgressBar()
-        root.addWidget(self.progress_bar)
 
         # Abas principais
         self.tabs = QTabWidget()
@@ -365,27 +395,37 @@ class MainWindow(QMainWindow):
         self._build_queue_tab()
         self._build_history_tab()
         self._build_settings_tabs()
+        self._tab_map: dict[str, QWidget] = {
+            'next': self.next_tab,
+            'queue': self.queue_tab,
+            'history': self.history_tab,
+            'config': self.config_tab,
+            'diagnostics': self.diag_tab,
+            'diag': self.diag_tab,
+        }
 
         # Rodapé (Agendamento Windows somente leitura + iniciar com Windows opt-in)
-        footer = QFrame()
-        footer.setObjectName('Card')
-        foot_lay = QHBoxLayout(footer)
+        self.footer = QFrame()
+        self.footer.setObjectName('Card')
+        foot_lay = QHBoxLayout(self.footer)
         foot_lay.setContentsMargins(16, 12, 16, 12)
-        footer.setMinimumHeight(64)
         self.lbl_schedule = QLabel('Agendamento do Windows: consultando…')
         self.lbl_schedule.setObjectName('Muted')
         self.lbl_schedule.setWordWrap(True)
+        self.lbl_schedule.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         foot_lay.addWidget(self.lbl_schedule, 1)
 
         self.chk_startup = QCheckBox('Iniciar painel na bandeja com o Windows')
         self.chk_startup.setAccessibleName('Iniciar painel na bandeja com o Windows')
         foot_lay.addWidget(self.chk_startup)
-        root.addWidget(footer)
+        root.addWidget(self.footer)
 
         # Conexões
         self.btn_sync.clicked.connect(self.trigger_sync)
         self.btn_pause.clicked.connect(self.trigger_pause_or_resume)
+        self.btn_banner_action.clicked.connect(self._open_blocking_resolution)
         self.chk_startup.toggled.connect(self._on_startup_toggled)
+        self._setup_shortcuts()
 
         # Atualização periódica somente leitura (nunca cria rodada nem publica)
         self.poll_timer = QTimer(self)
@@ -415,9 +455,43 @@ class MainWindow(QMainWindow):
         idx = self.tabs.indexOf(self.diag_tab)
         self.tabs.setTabText(idx, 'Diagnóstico' + {'fail': ' ⚠', 'warn': ' •'}.get(level, ''))
 
+    def _setup_shortcuts(self) -> None:
+        self._shortcuts: dict[str, QShortcut] = {}
+
+        def _add(key: str, slot: Callable[[], None], parent: QWidget | None = None) -> None:
+            sc = QShortcut(QKeySequence(key), parent or self)
+            sc.setContext(Qt.ShortcutContext.WindowShortcut)
+            sc.activated.connect(slot)
+            self._shortcuts[key] = sc
+
+        def _trigger_sync_if_enabled() -> None:
+            if self.btn_sync.isEnabled():
+                self.trigger_sync()
+
+        def _save_config_if_active() -> None:
+            if self.tabs.currentWidget() is self.config_tab and self.config_tab.btn_save.isEnabled():
+                self.config_tab._save()
+
+        _add('F5', _trigger_sync_if_enabled)
+        _add('Ctrl+R', _trigger_sync_if_enabled)
+        for key, tab_name in (
+            ('Ctrl+1', 'next'),
+            ('Ctrl+2', 'queue'),
+            ('Ctrl+3', 'history'),
+            ('Ctrl+4', 'config'),
+            ('Ctrl+5', 'diagnostics'),
+        ):
+            def _open_tab(name: str = tab_name) -> None:
+                if self.tabs.isEnabled():
+                    self.show_tab(name)
+
+            _add(key, _open_tab)
+        _add('Ctrl+S', _save_config_if_active, parent=self.config_tab)
+
     def show_tab(self, name: str) -> None:
+        target = self._tab_map.get(name, self.next_tab)
         self.show_and_focus()
-        self.tabs.setCurrentWidget(self.config_tab if name == 'config' else self.diag_tab)
+        self.tabs.setCurrentWidget(target)
 
     def _build_next_tab(self) -> None:
         scroll = QScrollArea()
@@ -452,25 +526,29 @@ class MainWindow(QMainWindow):
         self.lbl_next_title = QLabel('Nenhum vídeo selecionado')
         self.lbl_next_title.setObjectName('Title')
         self.lbl_next_title.setWordWrap(True)
+        self.lbl_next_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         right.addWidget(self.lbl_next_title)
 
         self.lbl_next_account = QLabel('')
         self.lbl_next_account.setObjectName('Muted')
+        self.lbl_next_account.setWordWrap(True)
         right.addWidget(self.lbl_next_account)
 
         self.lbl_next_pos = QLabel('')
         self.lbl_next_pos.setObjectName('Muted')
+        self.lbl_next_pos.setWordWrap(True)
         right.addWidget(self.lbl_next_pos)
 
         self.lbl_next_sync = QLabel('')
         self.lbl_next_sync.setObjectName('Subtle')
+        self.lbl_next_sync.setWordWrap(True)
         right.addWidget(self.lbl_next_sync)
 
         self.media_box = QFrame()
         self.media_box.setObjectName('CardAlt')
         mbox_lay = QVBoxLayout(self.media_box)
         self.lbl_media_status = QLabel('Verificando mídia local…')
-        self.lbl_media_status.setStyleSheet(f'font-weight: 700; color: {PALETTE["text_secondary"]};')
+        self.lbl_media_status.setStyleSheet(f'font-weight: 700; color: {PALETTE["success"]};')
         self.lbl_media_detail = QLabel('')
         self.lbl_media_detail.setObjectName('Muted')
         self.lbl_media_detail.setWordWrap(True)
@@ -478,22 +556,27 @@ class MainWindow(QMainWindow):
         mbox_lay.addWidget(self.lbl_media_detail)
         right.addWidget(self.media_box)
 
-        self.next_empty_card = EmptyStateCard(
-            'Nenhum vídeo elegível na fila',
-            'Adicione vídeos .mp4 na pasta local ou clique em Atualizar fila para carregar a rodada.',
-            actions=[
-                ('Atualizar fila', self.trigger_sync, True),
-                ('Abrir pasta de vídeos', self._open_video_folder, False),
-            ],
-        )
-        self.next_empty_card.setVisible(False)
-        right.addWidget(self.next_empty_card)
-
         self.lbl_framed_active = QLabel('')
         self.lbl_framed_active.setStyleSheet(f'color: {PALETTE["primary"]}; font-weight: 600;')
         self.lbl_framed_active.setWordWrap(True)
         self.lbl_framed_active.setVisible(False)
         right.addWidget(self.lbl_framed_active)
+
+        self.framing_progress_box = QWidget()
+        self.framing_progress_box.setStyleSheet('background: transparent;')
+        fp_lay = QVBoxLayout(self.framing_progress_box)
+        fp_lay.setContentsMargins(0, 2, 0, 2)
+        fp_lay.setSpacing(6)
+        self.lbl_framing_progress = QLabel('Atualizando prévia do vídeo enquadrado…')
+        self.lbl_framing_progress.setObjectName('Muted')
+        self.lbl_framing_progress.setWordWrap(True)
+        self.framing_progress = QProgressBar()
+        self.framing_progress.setRange(0, 0)
+        self.framing_progress.setTextVisible(False)
+        fp_lay.addWidget(self.lbl_framing_progress)
+        fp_lay.addWidget(self.framing_progress)
+        self.framing_progress_box.setVisible(False)
+        right.addWidget(self.framing_progress_box)
 
         actions = QHBoxLayout()
         actions.setSpacing(8)
@@ -518,7 +601,8 @@ class MainWindow(QMainWindow):
 
         layout.addLayout(right, 1)
         scroll.setWidget(container)
-        self.tabs.addTab(scroll, 'Próximo')
+        self.next_tab = scroll
+        self.tabs.addTab(self.next_tab, 'Próximo')
 
         self.btn_watch.clicked.connect(self._open_local_video)
         self.btn_frame.clicked.connect(self._open_framing_dialog)
@@ -533,12 +617,14 @@ class MainWindow(QMainWindow):
         self.queue_layout.setSpacing(10)
         self.lbl_queue_header = QLabel('Ordem da rodada, sem reordenar.')
         self.lbl_queue_header.setObjectName('Muted')
+        self.lbl_queue_header.setWordWrap(True)
         self.queue_layout.addWidget(self.lbl_queue_header)
         self.queue_list_container = QVBoxLayout()
         self.queue_layout.addLayout(self.queue_list_container)
         self.queue_layout.addStretch(1)
         scroll.setWidget(container)
-        self.tabs.addTab(scroll, 'Fila')
+        self.queue_tab = scroll
+        self.tabs.addTab(self.queue_tab, 'Fila')
 
     def _build_history_tab(self) -> None:
         tab = QWidget()
@@ -547,30 +633,30 @@ class MainWindow(QMainWindow):
         layout.setSpacing(10)
 
         filters = QHBoxLayout()
+        self.lbl_status_filter = QLabel('Situação:')
         self.cmb_status = QComboBox()
+        self.cmb_status.setAccessibleName('Filtrar histórico por situação')
+        self.lbl_status_filter.setBuddy(self.cmb_status)
         self.cmb_status.addItem('Todas as situações', 'all')
         self.cmb_status.addItem('Publicado', 'posted')
         self.cmb_status.addItem('Falhou antes do envio', 'failed')
         self.cmb_status.addItem('Resultado incerto', 'unknown')
         self.cmb_status.addItem('Em andamento', 'claimed')
+        self.lbl_date_filter = QLabel('Data:')
         self.txt_date = QLineEdit()
         self.txt_date.setPlaceholderText('Filtrar data (AAAA-MM-DD)')
+        self.txt_date.setAccessibleName('Filtrar histórico por data, formato AAAA-MM-DD')
+        self.lbl_date_filter.setBuddy(self.txt_date)
         self.txt_date.setMaximumWidth(180)
         self.btn_filter = QPushButton('Filtrar')
-        self.btn_clear_filters = QPushButton('Limpar filtros')
-        filters.addWidget(QLabel('Situação:'))
+        self.btn_filter.setAccessibleName('Aplicar filtros do histórico')
+        filters.addWidget(self.lbl_status_filter)
         filters.addWidget(self.cmb_status)
+        filters.addWidget(self.lbl_date_filter)
         filters.addWidget(self.txt_date)
         filters.addWidget(self.btn_filter)
-        filters.addWidget(self.btn_clear_filters)
         filters.addStretch(1)
         layout.addLayout(filters)
-
-        self.lbl_history_filter_error = QLabel('')
-        self.lbl_history_filter_error.setWordWrap(True)
-        self.lbl_history_filter_error.setStyleSheet(f'color: {PALETTE["attention"]}; font-weight: 600;')
-        self.lbl_history_filter_error.setVisible(False)
-        layout.addWidget(self.lbl_history_filter_error)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -583,19 +669,22 @@ class MainWindow(QMainWindow):
 
         pager = QHBoxLayout()
         self.btn_prev_page = QPushButton('← Anterior')
+        self.btn_prev_page.setAccessibleName('Página anterior do histórico')
         self.lbl_page = QLabel('Página 1')
         self.lbl_page.setObjectName('Muted')
+        self.lbl_page.setAccessibleName('Indicador de página do histórico')
         self.btn_next_page = QPushButton('Próxima →')
+        self.btn_next_page.setAccessibleName('Próxima página do histórico')
         pager.addStretch(1)
         pager.addWidget(self.btn_prev_page)
         pager.addWidget(self.lbl_page)
         pager.addWidget(self.btn_next_page)
         layout.addLayout(pager)
 
-        self.tabs.addTab(tab, 'Histórico')
+        self.history_tab = tab
+        self.tabs.addTab(self.history_tab, 'Histórico')
 
         self.btn_filter.clicked.connect(self._reset_history_page_and_refresh)
-        self.btn_clear_filters.clicked.connect(self._clear_history_filters)
         self.txt_date.returnPressed.connect(self._reset_history_page_and_refresh)
         self.cmb_status.currentIndexChanged.connect(self._reset_history_page_and_refresh)
         self.btn_prev_page.clicked.connect(self._prev_history_page)
@@ -625,9 +714,7 @@ class MainWindow(QMainWindow):
             self._tray_pause_action.setText('Retomar agendamento' if is_paused else 'Pausar até…')
 
     def _on_tray_message_clicked(self) -> None:
-        self.show_and_focus()
-        idx = 2 if self._last_notif_tab == 'history' else (1 if self._last_notif_tab == 'queue' else 0)
-        self.tabs.setCurrentIndex(idx)
+        self.show_tab(self._last_notif_tab)
 
     def show_and_focus(self) -> None:
         self.showNormal()
@@ -635,9 +722,10 @@ class MainWindow(QMainWindow):
         self.activateWindow()
 
     def shutdown_workers(self, *, wait_for_completion: bool = False) -> None:
+        self._shutting_down = True
+        self._snapshot_pending = False
         self.poll_timer.stop()
         self._startup_diag_timer.stop()
-        self._feedback_timer.stop()
         self.config_tab.wait()
         self.diag_tab.wait()
         for w in list(self._workers):
@@ -667,31 +755,57 @@ class MainWindow(QMainWindow):
                 w.wait()
                 self._workers.remove(w)
 
-    def refresh_snapshot(self) -> None:
+    def refresh_snapshot(self) -> int:
+        self._snapshot_seq += 1
+        req_id = self._snapshot_seq
+        if self._snapshot_worker is not None and self._snapshot_worker.isRunning():
+            self._snapshot_pending = True
+            return req_id
+        self._start_snapshot_worker(req_id)
+        return req_id
+
+    def _start_snapshot_worker(self, req_id: int) -> None:
+        self._snapshot_pending = False
         worker = _SnapshotWorker(
             self.backend,
             self.history_page,
             str(self.cmb_status.currentData() or 'all'),
             self.txt_date.text().strip(),
+            request_id=req_id,
         )
-        worker.loaded.connect(self._apply_snapshot)
+        worker.loaded.connect(self._on_snapshot_loaded)
         worker.failed.connect(self._on_snapshot_failed)
+        worker.finished.connect(self._on_snapshot_worker_finished)
+        self._snapshot_worker = worker
         self._track_worker(worker)
 
-    def _on_snapshot_failed(self, msg: str) -> None:
-        self.lbl_subtitle.setText(f'Erro ao ler painel: {msg}')
-        self._set_status_pill('Erro ao atualizar', PALETTE['attention'], PALETTE['attention_bg'])
-        if self._tray is not None:
-            self._tray.setIcon(create_tray_icon('needs_attention'))
-            self._tray.setToolTip('Stories Pessoal — Erro ao atualizar')
-        self.banner.show_message(
-            f'Não foi possível atualizar o painel: {msg}',
-            tone='attention',
-            action_text='Tentar novamente',
-            on_action=self.refresh_snapshot,
-        )
+    def _on_snapshot_loaded(self, request_id: int, snap: dict, thumb_file: object, notif: object) -> None:
+        self._apply_snapshot(snap, thumb_file, notif, request_id=request_id)
 
-    def _apply_snapshot(self, snap: dict, thumb_file: object, notif: object) -> None:
+    def _on_snapshot_worker_finished(self) -> None:
+        if self._snapshot_worker is not None and not self._snapshot_worker.isRunning():
+            self._snapshot_worker = None
+        if self._snapshot_pending and not self._shutting_down and self._snapshot_worker is None:
+            self._start_snapshot_worker(self._snapshot_seq)
+
+    def _on_snapshot_failed(self, request_id: int, msg: str) -> None:
+        if request_id < self._snapshot_seq:
+            return
+        if not self._busy:
+            self.lbl_subtitle.setText(f'Erro ao ler painel: {msg}')
+
+    def _apply_snapshot(
+        self,
+        snap: dict,
+        thumb_file: object,
+        notif: object,
+        *,
+        request_id: int | None = None,
+    ) -> None:
+        if request_id is not None and (request_id < self._snapshot_seq or request_id < self._applied_snapshot_seq):
+            return
+        if request_id is not None:
+            self._applied_snapshot_seq = request_id
         self.snapshot = snap
         self.current_thumb = QPixmap(str(thumb_file)) if thumb_file and Path(str(thumb_file)).is_file() else None
 
@@ -701,8 +815,9 @@ class MainWindow(QMainWindow):
             self.active_framed_copy = None
             self.framed_thumb = None
 
-        self.lbl_subtitle.setText(snap.get('headline') or '')
-        self._update_status_badge(snap)
+        if not self._busy:
+            self.lbl_subtitle.setText(snap.get('headline') or '')
+            self._update_status_badge(snap)
         self._update_banner(snap)
         self._update_next_tab(snap)
         self._update_queue_tab(snap)
@@ -725,12 +840,6 @@ class MainWindow(QMainWindow):
                 )
                 self._tray.showMessage(notif['title'], notif['body'], icon_type, 8000)
 
-    def _set_status_pill(self, label: str, fg: str, bg: str) -> None:
-        self.lbl_status_pill.setText(label)
-        self.lbl_status_pill.setStyleSheet(
-            f'background-color: {bg}; color: {fg}; border-radius: 7px; padding: 4px 10px; font-weight: 700;'
-        )
-
     def _update_status_badge(self, snap: dict) -> None:
         state = snap.get('tray_state', 'ready')
         label = snap.get('tray_label', 'Pronto')
@@ -742,31 +851,27 @@ class MainWindow(QMainWindow):
             fg, bg = PALETTE['text_secondary'], PALETTE['surface_alt']
         else:
             fg, bg = PALETTE['success'], PALETTE['success_bg']
-        self._set_status_pill(label, fg, bg)
+        self.lbl_status_pill.setText(label)
+        self.lbl_status_pill.setStyleSheet(
+            f'background-color: {bg}; color: {fg}; border-radius: 7px; padding: 4px 10px; font-weight: 700;'
+        )
 
     def _update_banner(self, snap: dict) -> None:
         block = snap.get('blocking_reason')
         if block and block.get('code') == 'uncertain_attempt':
-            self.banner.show_message(
-                f'Atenção: {block["filename"]} ({block.get("started_hhmm") or ""}) — {block["message"]}',
-                tone='attention',
-                action_text='Registrar verificação →',
-                on_action=self._open_blocking_resolution,
-            )
+            self.lbl_banner.setText(f'Atenção: {block["filename"]} ({block.get("started_hhmm") or ""}) — {block["message"]}')
+            self.btn_banner_action.setVisible(True)
+            self.banner.setVisible(True)
         elif snap.get('session_warning'):
-            self.banner.show_message(
-                snap['session_warning'],
-                tone='attention',
-                action_text='Abrir Diagnóstico',
-                on_action=lambda: self.show_tab('diag'),
-            )
+            self.lbl_banner.setText(snap['session_warning'])
+            self.btn_banner_action.setVisible(False)
+            self.banner.setVisible(True)
         elif not self.tray_available:
-            self.banner.show_message(
-                'Bandeja do sistema indisponível neste ambiente; mantendo a janela principal acessível.',
-                tone='attention',
-            )
+            self.lbl_banner.setText('Bandeja do sistema indisponível neste ambiente; mantendo a janela principal acessível.')
+            self.btn_banner_action.setVisible(False)
+            self.banner.setVisible(True)
         else:
-            self.banner.hide_banner()
+            self.banner.setVisible(False)
 
     def _update_next_tab(self, snap: dict) -> None:
         cand = snap.get('next_candidate')
@@ -788,21 +893,12 @@ class MainWindow(QMainWindow):
             self.lbl_next_account.setText(f'Conta de destino: @{snap.get("account", "")}')
             self.lbl_next_pos.setText('')
             self.lbl_media_status.setText('Sem arquivo para validar')
-            self.lbl_media_status.setStyleSheet(f'font-weight: 700; color: {PALETTE["text_secondary"]};')
             self.lbl_media_detail.setText('Adicione vídeos MP4 no cache ou clique em Atualizar fila.')
-            self.next_empty_card.set_content(
-                empty_msg,
-                'Adicione arquivos .mp4 na pasta de vídeos ou clique em Atualizar fila para carregar a rodada.',
-            )
-            self.next_empty_card.setVisible(True)
             self.btn_watch.setEnabled(False)
             self.btn_frame.setEnabled(False)
             self.btn_publish.setEnabled(False)
-            self.lbl_confirm_hint.setText('Publicação indisponível: não há vídeo elegível na fila.')
             self.lbl_framed_active.setVisible(False)
             return
-
-        self.next_empty_card.setVisible(False)
 
         active_thumb = (
             self.framed_thumb
@@ -854,30 +950,22 @@ class MainWindow(QMainWindow):
 
         file_ok = Path(cand['path']).is_file()
         self.btn_watch.setEnabled(file_ok)
-        self.btn_frame.setEnabled(file_ok and mc.get('duration', 0) >= 1 and mc.get('duration', 0) <= 60)
+        self.btn_frame.setEnabled(
+            not self._busy
+            and not self._framing_busy
+            and file_ok
+            and mc.get('duration', 0) >= 1
+            and mc.get('duration', 0) <= 60
+        )
         can_publish = (
             not self._busy
+            and not self._framing_busy
             and file_ok
             and media_ready
             and not today_posted
             and (block is None or block.get('code') != 'uncertain_attempt')
         )
         self.btn_publish.setEnabled(can_publish)
-        if can_publish:
-            self.lbl_confirm_hint.setText('Você confirma o vídeo e a conta antes de enviar.')
-        elif self._busy:
-            self.lbl_confirm_hint.setText('Aguarde a operação atual terminar para publicar.')
-        elif block is not None and block.get('code') == 'uncertain_attempt':
-            self.lbl_confirm_hint.setText('Publicação bloqueada: confirme primeiro a tentativa incerta no aviso acima.')
-        elif today_posted:
-            self.lbl_confirm_hint.setText('Já existe um Story publicado hoje; o próximo envio será liberado amanhã.')
-        elif not file_ok:
-            self.lbl_confirm_hint.setText('Publicação indisponível: o arquivo de vídeo não foi encontrado no cache.')
-        elif not media_ready and mc.get('status') == 'warning':
-            self.lbl_confirm_hint.setText('Publicação bloqueada: use "Enquadrar 9:16" para ajustar o vídeo antes de enviar.')
-        else:
-            detail = mc.get('summary') or 'verifique o arquivo de mídia.'
-            self.lbl_confirm_hint.setText(f'Publicação bloqueada na validação local: {detail}')
 
     def _clear_layout(self, lay: QVBoxLayout) -> None:
         while lay.count():
@@ -910,6 +998,8 @@ class MainWindow(QMainWindow):
                 f'font-weight: 700; color: {PALETTE["primary"] if idx == 0 else PALETTE["text_secondary"]};'
             )
             name_lbl = QLabel(item['filename'])
+            name_lbl.setWordWrap(True)
+            name_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             status_lbl = QLabel('Próximo' if idx == 0 else ('No cache' if item['file_exists'] else 'Arquivo ausente'))
             status_lbl.setObjectName('Muted')
             lay.addWidget(pos_lbl)
@@ -925,6 +1015,8 @@ class MainWindow(QMainWindow):
             for item in unavail:
                 lbl = QLabel(f'  {item["position"]:02d} · {item["filename"]} (indisponível)')
                 lbl.setObjectName('Muted')
+                lbl.setWordWrap(True)
+                lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
                 self.queue_list_container.addWidget(lbl)
 
         pending = q.get('pending_next_cycle') or []
@@ -935,18 +1027,9 @@ class MainWindow(QMainWindow):
             for item in pending:
                 lbl = QLabel(f'  • {item["filename"]}')
                 lbl.setObjectName('Muted')
+                lbl.setWordWrap(True)
+                lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
                 self.queue_list_container.addWidget(lbl)
-
-        if not (q.get('remaining') or []) and not unavail and not pending:
-            empty_card = EmptyStateCard(
-                q.get('empty_message') or 'Fila vazia',
-                'Adicione vídeos .mp4 na pasta local ou clique em Atualizar fila para montar a fila.',
-                actions=[
-                    ('Atualizar fila', self.trigger_sync, True),
-                    ('Abrir pasta de vídeos', self._open_video_folder, False),
-                ],
-            )
-            self.queue_list_container.addWidget(empty_card)
 
     def _update_history_tab(self, snap: dict) -> None:
         # Remove todos widgets exceto o stretch final
@@ -959,19 +1042,9 @@ class MainWindow(QMainWindow):
         hist = snap.get('history') or {}
         items = hist.get('items') or []
         if not items:
-            has_filter = (self.cmb_status.currentData() or 'all') != 'all' or bool(self.txt_date.text().strip())
-            if has_filter:
-                empty_card = EmptyStateCard(
-                    'Nenhuma tentativa encontrada para este filtro.',
-                    'Ajuste a situação ou a data informada, ou limpe os filtros para ver todo o histórico.',
-                    actions=[('Limpar filtros', self._clear_history_filters, False)],
-                )
-            else:
-                empty_card = EmptyStateCard(
-                    'Nenhuma tentativa registrada ainda.',
-                    'Quando um Story for publicado ou tentado, o histórico aparecerá aqui.',
-                )
-            self.history_list_layout.insertWidget(0, empty_card)
+            empty = QLabel('Nenhuma tentativa registrada para este filtro.')
+            empty.setObjectName('Muted')
+            self.history_list_layout.insertWidget(0, empty)
         for row_idx, item in enumerate(items):
             card = QFrame()
             card.setObjectName('CardAlt')
@@ -985,10 +1058,17 @@ class MainWindow(QMainWindow):
             else:
                 fg, bg = PALETTE['text_secondary'], PALETTE['surface']
             top.addWidget(make_badge(item['status_label'], fg, bg))
-            top.addWidget(QLabel(f'#{item["id"]} · {item["filename"]}'))
             top.addStretch(1)
-            top.addWidget(QLabel(f'{item["origin_label"]} · {item.get("observed_at_local") or item.get("started_at_local") or item["local_day"]}'))
+            ts_lbl = QLabel(f'{item["origin_label"]} · {item.get("observed_at_local") or item.get("started_at_local") or item["local_day"]}')
+            ts_lbl.setObjectName('Muted')
+            ts_lbl.setWordWrap(True)
+            top.addWidget(ts_lbl)
             lay.addLayout(top)
+
+            fname_lbl = QLabel(f'#{item["id"]} · {item["filename"]}')
+            fname_lbl.setWordWrap(True)
+            fname_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            lay.addWidget(fname_lbl)
 
             if item.get('error_message'):
                 err_lbl = QLabel(item['error_message'])
@@ -1006,8 +1086,8 @@ class MainWindow(QMainWindow):
                 btn_res.clicked.connect(lambda _=False, att=item: self._open_resolve_dialog(att))
                 lay.addWidget(btn_res, 0, Qt.AlignmentFlag.AlignLeft)
             elif item.get('can_retry_manual'):
-                btn_retry = QPushButton('Ir para Prévia (nova confirmação)')
-                btn_retry.clicked.connect(lambda: self.tabs.setCurrentIndex(0))
+                btn_retry = QPushButton('Ir para Próximo (nova confirmação)')
+                btn_retry.clicked.connect(lambda: self.show_tab('next'))
                 lay.addWidget(btn_retry, 0, Qt.AlignmentFlag.AlignLeft)
 
             self.history_list_layout.insertWidget(row_idx, card)
@@ -1043,53 +1123,11 @@ class MainWindow(QMainWindow):
         try:
             self.backend.startup_toggle_fn(checked)
         except Exception as exc:  # noqa: BLE001  # UI boundary: warn user on startup preference error
-            self.chk_startup.blockSignals(True)
-            self.chk_startup.setChecked(not checked)
-            self.chk_startup.blockSignals(False)
             QMessageBox.warning(self, 'Inicialização', f'Não foi possível alterar a preferência: {exc}')
 
-    def _validate_history_date(self) -> bool:
-        raw = self.txt_date.text().strip()
-        if not raw:
-            self.lbl_history_filter_error.setText('')
-            self.lbl_history_filter_error.setVisible(False)
-            return True
-        if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', raw):
-            self.lbl_history_filter_error.setText('Data inválida. Use o formato AAAA-MM-DD (ex.: 2026-12-02).')
-            self.lbl_history_filter_error.setVisible(True)
-            return False
-        try:
-            datetime.strptime(raw, '%Y-%m-%d')
-        except ValueError:
-            self.lbl_history_filter_error.setText('Data inexistente. Informe uma data válida no formato AAAA-MM-DD.')
-            self.lbl_history_filter_error.setVisible(True)
-            return False
-        self.lbl_history_filter_error.setText('')
-        self.lbl_history_filter_error.setVisible(False)
-        return True
-
-    def _clear_history_filters(self) -> None:
-        self.cmb_status.blockSignals(True)
-        self.cmb_status.setCurrentIndex(0)
-        self.cmb_status.blockSignals(False)
-        self.txt_date.clear()
-        self.lbl_history_filter_error.setText('')
-        self.lbl_history_filter_error.setVisible(False)
-        self.history_page = 1
-        self.refresh_snapshot()
-
     def _reset_history_page_and_refresh(self) -> None:
-        if not self._validate_history_date():
-            return
         self.history_page = 1
         self.refresh_snapshot()
-
-    def _open_video_folder(self) -> None:
-        try:
-            self.backend.video_dir.mkdir(parents=True, exist_ok=True)
-            self.backend.open_video_fn(self.backend.video_dir)
-        except Exception as exc:  # noqa: BLE001  # UI boundary: warn user on video folder open failure
-            QMessageBox.warning(self, 'Pasta de vídeos', f'Não foi possível abrir a pasta de vídeos: {exc}')
 
     def _prev_history_page(self) -> None:
         if self.history_page > 1:
@@ -1109,6 +1147,8 @@ class MainWindow(QMainWindow):
             self.backend.open_video_fn(target)
 
     def _open_framing_dialog(self) -> None:
+        if self._busy or self._framing_busy:
+            return
         cand = self.snapshot.get('next_candidate')
         if not cand:
             return
@@ -1124,15 +1164,44 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         if dlg.exec() == FramingDialog.DialogCode.Accepted and dlg.result_copy is not None:
-            self.active_framed_copy = dlg.result_copy
-            thumb_file = self.backend.load_framed_thumb(dlg.result_copy)
-            self.framed_thumb = QPixmap(thumb_file) if thumb_file and Path(thumb_file).is_file() else None
-            cleanup_abandoned_copies(
-                framed_dir,
-                protected_paths={dlg.result_copy.copy_path},
-                protected_hashes=self.backend.protected_framed_hashes(),
-            )
+            framed_copy = dlg.result_copy
+            self.active_framed_copy = framed_copy
+            self.framed_thumb = None
+            self._framing_busy = True
+            self.framing_progress.setRange(0, 0)
+            self.framing_progress_box.setVisible(True)
             self._update_next_tab(self.snapshot)
+
+            def _postprocess() -> dict:
+                thumb_file = self.backend.load_framed_thumb(framed_copy)
+                cleanup_abandoned_copies(
+                    framed_dir,
+                    protected_paths={framed_copy.copy_path},
+                    protected_hashes=self.backend.protected_framed_hashes(),
+                )
+                return {'thumb_file': thumb_file, 'framed_copy': framed_copy}
+
+            worker = _ActionWorker(_postprocess)
+            worker.completed.connect(self._on_framing_postprocess_done)
+            worker.failed.connect(self._on_framing_postprocess_failed)
+            self._track_worker(worker)
+
+    def _on_framing_postprocess_done(self, res: dict) -> None:
+        self._framing_busy = False
+        self.framing_progress_box.setVisible(False)
+        framed_copy = res.get('framed_copy')
+        thumb_file = res.get('thumb_file')
+        if self.active_framed_copy == framed_copy:
+            self.framed_thumb = QPixmap(str(thumb_file)) if thumb_file and Path(str(thumb_file)).is_file() else None
+        if self.snapshot:
+            self._update_next_tab(self.snapshot)
+
+    def _on_framing_postprocess_failed(self, msg: str) -> None:
+        self._framing_busy = False
+        self.framing_progress_box.setVisible(False)
+        if self.snapshot:
+            self._update_next_tab(self.snapshot)
+        QMessageBox.warning(self, 'Prévia enquadrada', f'Não foi possível atualizar a prévia local: {msg}')
 
     def _open_publish_confirmation(self) -> None:
         if self._busy:
@@ -1196,7 +1265,7 @@ class MainWindow(QMainWindow):
     def trigger_sync(self) -> None:
         if self._busy:
             return
-        self._set_busy(True, 'Atualizando fila…')
+        self._set_busy(True, 'Atualizando fila…', syncing=True)
         worker = _ActionWorker(self.backend.sync_now)
         worker.completed.connect(self._on_sync_done)
         worker.failed.connect(self._on_action_failed)
@@ -1206,10 +1275,6 @@ class MainWindow(QMainWindow):
         self._set_busy(False)
         if not res.get('ok'):
             QMessageBox.warning(self, 'Atualização da fila', res.get('message') or 'Falha ao atualizar fila.')
-        else:
-            msg = res.get('message') or 'Fila atualizada com sucesso.'
-            self.feedback_banner.show_message(msg, tone='success')
-            self._feedback_timer.start(6000)
         self.refresh_snapshot()
 
     def trigger_pause_or_resume(self) -> None:
@@ -1225,6 +1290,8 @@ class MainWindow(QMainWindow):
             return
         dlg = PauseDialog(self.backend.clock.local_now(), stories.POST_TIME, parent=self)
         if dlg.exec() == PauseDialog.DialogCode.Accepted:
+            if self._busy:
+                return
             day_iso = dlg.selected_iso_day()
             self._set_busy(True, 'Salvando pausa do agendamento…')
             worker = _ActionWorker(lambda: self.backend.pause_until(day_iso))
@@ -1257,13 +1324,15 @@ class MainWindow(QMainWindow):
                 'origin_label': block.get('origin_label', 'Legado'),
             })
             return
-        self.tabs.setCurrentIndex(2)
+        self.show_tab('history')
 
     def _open_resolve_dialog(self, attempt: dict) -> None:
         if self._busy:
             return
         dlg = ResolveAttemptDialog(attempt, parent=self)
         if dlg.exec() == ResolveAttemptDialog.DialogCode.Accepted and dlg.chosen_resolution:
+            if self._busy:
+                return
             attempt_id = attempt['id']
             resolution = dlg.chosen_resolution
             self._set_busy(True, 'Registrando verificação…')
@@ -1277,36 +1346,47 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self, 'Verificação registrada', res.get('message') or '')
         self.refresh_snapshot()
 
-    def _set_busy(self, busy: bool, status_text: str | None = None, *, publishing: bool = False) -> None:
+    def _set_busy(
+        self,
+        busy: bool,
+        status_text: str | None = None,
+        *,
+        publishing: bool = False,
+        syncing: bool = False,
+    ) -> None:
         self._busy = busy
         self.btn_sync.setEnabled(not busy)
         self.btn_pause.setEnabled(not busy)
+        self.btn_banner_action.setEnabled(not busy)
         if busy:
             self.btn_publish.setEnabled(False)
             self.btn_frame.setEnabled(False)
-            self.progress_bar.start(status_text or 'Processando…', cancellable=False)
-            if status_text:
-                self.lbl_subtitle.setText(status_text)
-            if publishing:
-                self._set_status_pill('Em envio', PALETTE['scheduled'], PALETTE['scheduled_bg'])
-                if self._tray is not None:
-                    self._tray.setIcon(create_tray_icon('publishing'))
-                    self._tray.setToolTip('Stories Pessoal — Em envio')
+            self.lbl_busy_detail.setText(status_text or 'Processando em segundo plano…')
+            self.busy_progress.setRange(0, 0)
+            self.busy_bar_card.setVisible(True)
         else:
-            self.progress_bar.stop()
+            self.busy_bar_card.setVisible(False)
             if self.snapshot:
                 self.lbl_subtitle.setText(self.snapshot.get('headline') or '')
                 self._update_status_badge(self.snapshot)
                 self._update_next_tab(self.snapshot)
-                if self._tray is not None:
-                    self._tray.setIcon(create_tray_icon(self.snapshot.get('tray_state', 'ready')))
-                    self._tray.setToolTip(f'Stories Pessoal — {self.snapshot.get("tray_label", "Pronto")}')
-            else:
-                self.lbl_subtitle.setText('')
-                self._set_status_pill('Pronto', PALETTE['success'], PALETTE['success_bg'])
-                if self._tray is not None:
-                    self._tray.setIcon(create_tray_icon('ready'))
-                    self._tray.setToolTip('Stories Pessoal — Pronto')
+        if status_text:
+            self.lbl_subtitle.setText(status_text)
+        if busy and publishing:
+            self.lbl_status_pill.setText('Em envio')
+            self.lbl_status_pill.setStyleSheet(
+                f'background-color: {PALETTE["scheduled_bg"]}; color: {PALETTE["scheduled"]}; '
+                'border-radius: 7px; padding: 4px 10px; font-weight: 700;'
+            )
+            if self._tray is not None:
+                self._tray.setIcon(create_tray_icon('publishing'))
+                self._tray.setToolTip('Stories Pessoal — Em envio')
+        elif busy and syncing:
+            self.lbl_status_pill.setText('Sincronizando')
+            self.lbl_status_pill.setStyleSheet(
+                f'background-color: {PALETTE["scheduled_bg"]}; color: {PALETTE["scheduled"]}; '
+                'border-radius: 7px; padding: 4px 10px; font-weight: 700;'
+            )
 
     def _on_action_failed(self, msg: str) -> None:
         self._set_busy(False)
@@ -1466,7 +1546,7 @@ def run_gui(*, minimized: bool = False, demo: bool = False) -> int:
         act_sync.triggered.connect(win.trigger_sync)
         act_pause.triggered.connect(win.trigger_pause_or_resume)
         def _open_diagnostics() -> None:
-            win.show_tab('diag')
+            win.show_tab('diagnostics')
             win.diag_tab.run_all()
 
         act_config.triggered.connect(lambda: win.show_tab('config'))

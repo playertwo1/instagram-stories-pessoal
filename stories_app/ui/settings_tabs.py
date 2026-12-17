@@ -1,7 +1,6 @@
 """Abas Configuração e Diagnóstico do painel."""
 from __future__ import annotations
 
-import threading
 from collections.abc import Callable, Iterable
 
 from PySide6.QtCore import QThread, QUrl, Signal
@@ -14,6 +13,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
 
 from .. import health, tools
 from .theme import PALETTE
-from .widgets import AsyncProgressBar
 
 _BADGES = {
     health.OK: ('Ok', PALETTE['success'], PALETTE['success_bg']),
@@ -58,7 +57,8 @@ class ConfigTab(QWidget):
         super().__init__(parent)
         self.service = service
         self.task_time_fn = task_time_fn
-        self._worker: _Worker | None = None
+        self._task_worker: _Worker | None = None
+        self._pending_task_time: str = ''
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         scroll = QScrollArea()
@@ -110,8 +110,21 @@ class ConfigTab(QWidget):
         row.addStretch(1)
         form.addRow('', row)
 
-        self.progress_bar = AsyncProgressBar()
-        form.addRow('', self.progress_bar)
+        self.save_progress_box = QWidget()
+        self.save_progress_box.setStyleSheet('background: transparent;')
+        save_prog_lay = QVBoxLayout(self.save_progress_box)
+        save_prog_lay.setContentsMargins(0, 4, 0, 0)
+        save_prog_lay.setSpacing(6)
+        self.lbl_save_status = QLabel('')
+        self.lbl_save_status.setObjectName('Muted')
+        self.lbl_save_status.setWordWrap(True)
+        self.save_progress = QProgressBar()
+        self.save_progress.setRange(0, 0)
+        self.save_progress.setTextVisible(False)
+        save_prog_lay.addWidget(self.lbl_save_status)
+        save_prog_lay.addWidget(self.save_progress)
+        self.save_progress_box.setVisible(False)
+        form.addRow('', self.save_progress_box)
 
         pwd_card = QFrame()
         pwd_card.setObjectName('Card')
@@ -125,14 +138,9 @@ class ConfigTab(QWidget):
         self.ed_pwd.setAccessibleName('Senha do Instagram')
         self.ed_pwd.setPlaceholderText('Digite para guardar ou trocar')
         self.btn_pwd = QPushButton('Guardar senha no Windows')
-        self.lbl_pwd_feedback = QLabel('')
-        self.lbl_pwd_feedback.setWordWrap(True)
-        self.lbl_pwd_feedback.setStyleSheet(f'color: {PALETTE["success"]}; font-weight: 600;')
-        self.lbl_pwd_feedback.setVisible(False)
         pwd.addRow('Senha', self.lbl_pwd)
         pwd.addRow('', self.ed_pwd)
         pwd.addRow('', self.btn_pwd)
-        pwd.addRow('', self.lbl_pwd_feedback)
         note = QLabel('A senha vai direto para o Gerenciador de Credenciais do Windows. '
                       'Ela não é salva no arquivo .env nem aparece depois.')
         note.setObjectName('Muted')
@@ -171,8 +179,6 @@ class ConfigTab(QWidget):
         self.ed_time.setText(s['POST_TIME'])
         self.ed_tz.setText(s['TIMEZONE'])
         self.lbl_error.setText('')
-        self.lbl_pwd_feedback.setText('')
-        self.lbl_pwd_feedback.setVisible(False)
         self._refresh_password_label()
 
     def _values(self) -> dict[str, str]:
@@ -192,11 +198,22 @@ class ConfigTab(QWidget):
         self.btn_pwd.setEnabled(True)
         self.lbl_pwd.setText('Guardada no cofre do Windows.' if self.service.has_password() else 'Ainda não guardada.')
 
+    def _set_task_time_busy(self, busy: bool, status_text: str = '') -> None:
+        self.btn_save.setEnabled(not busy)
+        self.btn_revert.setEnabled(not busy)
+        self.lbl_save_status.setText(status_text if busy else '')
+        self.save_progress.setRange(0, 0)
+        self.save_progress_box.setVisible(busy)
+
+    def wait(self) -> None:
+        if self._task_worker is not None:
+            self._task_worker.wait()
+
     def _save(self) -> None:
-        if self._worker is not None and self._worker.isRunning():
-            return
         from ..settings_store import validate
 
+        if self._task_worker is not None and self._task_worker.isRunning():
+            return
         errors = validate(self._values())
         if errors:
             self.lbl_error.setText('\n'.join(errors.values()))
@@ -215,73 +232,62 @@ class ConfigTab(QWidget):
         if new_time != old_time:
             if self.task_time_fn is None:
                 msg += f' Lembre de mudar o horário da tarefa agendada para {new_time}.'
-                QMessageBox.information(self, 'Configuração salva', msg)
+            else:
+                self._pending_task_time = new_time
+                self._set_task_time_busy(True, f'Atualizando horário da tarefa agendada para {new_time}…')
+                fn = self.task_time_fn
+                w = _Worker(lambda: fn(new_time))
+                w.done.connect(self._on_task_time_done)
+                w.failed.connect(self._on_task_time_failed)
+                _RUNNING.difference_update({t for t in _RUNNING if not t.isRunning()})
+                _RUNNING.add(w)
+                self._task_worker = w
+                w.start()
                 return
-            self._set_saving_schedule(True, f'Atualizando horário da tarefa agendada para {new_time}…')
-            fn = self.task_time_fn
-            w = _Worker(lambda: fn(new_time))
-            w.done.connect(lambda res, nt=new_time, base=msg: self._on_task_time_done(res, nt, base))
-            w.failed.connect(lambda err, nt=new_time, base=msg: self._on_task_time_failed(err, nt, base))
-            _RUNNING.difference_update({t for t in _RUNNING if not t.isRunning()})
-            _RUNNING.add(w)
-            self._worker = w
-            w.start()
-            return
         QMessageBox.information(self, 'Configuração salva', msg)
 
-    def _set_saving_schedule(self, busy: bool, message: str = '') -> None:
-        self.btn_save.setEnabled(not busy)
-        self.btn_revert.setEnabled(not busy)
-        self.ed_time.setEnabled(not busy)
-        if busy:
-            self.progress_bar.start(message or 'Atualizando agendamento…', cancellable=False)
-        else:
-            self.progress_bar.stop()
-
-    def _on_task_time_done(self, result: object, new_time: str, base_msg: str) -> None:
-        self._set_saving_schedule(False)
-        if self._worker is not None:
-            self._worker.wait()
-        ok, detail = (
-            (bool(result[0]), str(result[1]))
-            if isinstance(result, tuple) and len(result) == 2
-            else (False, str(result))
+    def _on_task_time_done(self, result: object) -> None:
+        if self._task_worker is not None:
+            self._task_worker.wait()
+            self._task_worker = None
+        _RUNNING.difference_update({t for t in _RUNNING if not t.isRunning()})
+        self._set_task_time_busy(False)
+        if not isinstance(result, tuple) or len(result) != 2:
+            raise TypeError(f'Resultado inesperado da tarefa agendada: {result!r}')
+        ok = bool(result[0])
+        detail = str(result[1])
+        new_time = self._pending_task_time
+        msg = 'Salvo. O painel e a próxima publicação automática já usam os novos valores.'
+        msg += (
+            f' {detail}'
+            if ok
+            else f' Não consegui mudar o horário da tarefa agendada ({detail}). '
+            f'Abra o Agendador de Tarefas e ajuste InstagramStoriesPessoal para {new_time}.'
         )
-        msg = base_msg + (
-            f' {detail}' if ok else
+        QMessageBox.information(self, 'Configuração salva', msg)
+
+    def _on_task_time_failed(self, detail: str) -> None:
+        if self._task_worker is not None:
+            self._task_worker.wait()
+            self._task_worker = None
+        _RUNNING.difference_update({t for t in _RUNNING if not t.isRunning()})
+        self._set_task_time_busy(False)
+        new_time = self._pending_task_time
+        msg = (
+            'Salvo. O painel e a próxima publicação automática já usam os novos valores.'
             f' Não consegui mudar o horário da tarefa agendada ({detail}). '
             f'Abra o Agendador de Tarefas e ajuste InstagramStoriesPessoal para {new_time}.'
         )
         QMessageBox.information(self, 'Configuração salva', msg)
 
-    def _on_task_time_failed(self, detail: str, new_time: str, base_msg: str) -> None:
-        self._set_saving_schedule(False)
-        if self._worker is not None:
-            self._worker.wait()
-        msg = (
-            f'{base_msg} Não consegui mudar o horário da tarefa agendada ({detail}). '
-            f'Abra o Agendador de Tarefas e ajuste InstagramStoriesPessoal para {new_time}.'
-        )
-        QMessageBox.warning(self, 'Configuração salva', msg)
-
-    def wait(self) -> None:
-        if self._worker is not None:
-            self._worker.wait()
-
     def _save_password(self) -> None:
-        had_password = self.service.has_password()
         try:
             self.service.save_password(self.ed_pwd.text())
         except Exception as exc:  # noqa: BLE001  # UI boundary: warn user on keyring save failure
-            self.lbl_pwd_feedback.setVisible(False)
             QMessageBox.warning(self, 'Senha', f'Não foi possível guardar a senha: {exc}')
             return
         self.ed_pwd.clear()
         self._refresh_password_label()
-        self.lbl_pwd_feedback.setText(
-            'Senha atualizada no cofre do Windows.' if had_password else 'Senha guardada no cofre do Windows.'
-        )
-        self.lbl_pwd_feedback.setVisible(True)
         self.saved.emit()
 
 
@@ -295,8 +301,9 @@ class DiagnosticsTab(QWidget):
         self.service = service
         self.results: list[health.CheckResult] = []
         self._worker: _Worker | None = None
-        self._cancel_event: threading.Event | None = None
         self._on_done: Callable[[object], None] = lambda _r: None
+        self._action_buttons: list[QPushButton] = []
+        self._running = False
         outer = QVBoxLayout(self)
         outer.setContentsMargins(14, 14, 14, 14)
 
@@ -316,8 +323,11 @@ class DiagnosticsTab(QWidget):
         self.summary.setStyleSheet('font-size: 12pt; font-weight: 600; padding: 4px 2px;')
         outer.addWidget(self.summary)
 
-        self.progress_bar = AsyncProgressBar()
-        outer.addWidget(self.progress_bar)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
+        self.progress.setVisible(False)
+        outer.addWidget(self.progress)
 
         self.scroll_area = QScrollArea()
         self.scroll_area.setWidgetResizable(True)
@@ -341,26 +351,19 @@ class DiagnosticsTab(QWidget):
         self.btn_login.clicked.connect(self._ask_login)
 
     # -- execução -------------------------------------------------------------------------
-    def _start(
-        self,
-        fn: Callable[[], object],
-        on_done: Callable[[object], None],
-        *,
-        status_text: str = '',
-        cancellable: bool = True,
-        cancel_event: threading.Event | None = None,
-    ) -> None:
+    def _set_running(self, running: bool) -> None:
+        self._running = running
+        self.btn_run.setEnabled(not running)
+        self.btn_login.setEnabled(not running)
+        for btn in self._action_buttons:
+            btn.setEnabled(not running)
+        self.progress.setRange(0, 0)
+        self.progress.setVisible(running)
+
+    def _start(self, fn: Callable[[], object], on_done: Callable[[object], None]) -> None:
         if self._worker is not None and self._worker.isRunning():
             return
-        self.btn_run.setEnabled(False)
-        self.btn_login.setEnabled(False)
-        self.body.setEnabled(False)
-        self._cancel_event = cancel_event if cancel_event is not None else threading.Event()
-        self.progress_bar.start(
-            status_text or self.summary.text() or 'Executando diagnóstico…',
-            cancellable=cancellable,
-            on_cancel=self._cancel_active if cancellable else None,
-        )
+        self._set_running(True)
         w = _Worker(fn)
         self._on_done = on_done
         w.done.connect(self._worker_done)
@@ -372,41 +375,16 @@ class DiagnosticsTab(QWidget):
         self._worker = w
         w.start()
 
-    def _cancel_active(self) -> None:
-        if self._cancel_event is not None:
-            self._cancel_event.set()
-        self.progress_bar.set_canceling('Cancelando operação…')
-        self.summary.setText('Cancelando operação…')
-
     def _worker_done(self, result: object) -> None:
-        was_canceled = bool(self._cancel_event is not None and self._cancel_event.is_set())
-        self.progress_bar.stop()
-        self.btn_run.setEnabled(True)
-        self.btn_login.setEnabled(True)
-        self.body.setEnabled(True)
+        self._set_running(False)
         if self._worker is not None:
             self._worker.wait()  # já saiu do run(); libera para encadear outro teste
-        self._cancel_event = None
-        if was_canceled:
-            self.summary.setStyleSheet(f'font-size: 12pt; font-weight: 600; padding: 4px 2px; color: {PALETTE["text_secondary"]};')
-            self.summary.setText('Operação cancelada.')
-            return
         self._on_done(result)
 
     def _worker_failed(self, message: str) -> None:
-        was_canceled = bool(self._cancel_event is not None and self._cancel_event.is_set())
-        self.progress_bar.stop()
-        self.btn_run.setEnabled(True)
-        self.btn_login.setEnabled(True)
-        self.body.setEnabled(True)
+        self._set_running(False)
         if self._worker is not None:
             self._worker.wait()
-        self._cancel_event = None
-        if was_canceled:
-            self.summary.setStyleSheet(f'font-size: 12pt; font-weight: 600; padding: 4px 2px; color: {PALETTE["text_secondary"]};')
-            self.summary.setText('Operação cancelada.')
-            return
-        self.summary.setStyleSheet(f'font-size: 12pt; font-weight: 600; padding: 4px 2px; color: {PALETTE["attention"]};')
         self.summary.setText(f'O teste não pôde terminar: {message}')
 
     # -- consertos ------------------------------------------------------------------------
@@ -420,16 +398,8 @@ class DiagnosticsTab(QWidget):
         )
         if ans != QMessageBox.StandardButton.Yes:
             return
-        status_msg = f'Baixando e instalando {names}… (pode levar alguns minutos)'
-        self.summary.setText(status_msg)
-        cancel_event = threading.Event()
-        self._start(
-            lambda: self.service.install_tool(tool, cancel_event=cancel_event),
-            lambda r: self._after_fix(r, tool),
-            status_text=status_msg,
-            cancellable=True,
-            cancel_event=cancel_event,
-        )
+        self.summary.setText(f'Baixando e instalando {names}… (pode levar alguns minutos)')
+        self._start(lambda: self.service.install_tool(tool), lambda r: self._after_fix(r, tool))
 
     def connect_drive(self) -> None:
         ans = QMessageBox.question(
@@ -439,16 +409,8 @@ class DiagnosticsTab(QWidget):
         )
         if ans != QMessageBox.StandardButton.Yes:
             return
-        status_msg = 'Aguardando a autorização no navegador…'
-        self.summary.setText(status_msg)
-        cancel_event = threading.Event()
-        self._start(
-            lambda: self.service.connect_drive(cancel_event=cancel_event),
-            lambda r: self._after_fix(r, 'drive'),
-            status_text=status_msg,
-            cancellable=True,
-            cancel_event=cancel_event,
-        )
+        self.summary.setText('Aguardando a autorização no navegador…')
+        self._start(self.service.connect_drive, lambda r: self._after_fix(r, 'drive'))
 
     def _after_fix(self, result: object, what: str) -> None:
         if not isinstance(result, tuple) or len(result) != 2:
@@ -485,14 +447,15 @@ class DiagnosticsTab(QWidget):
         self._start(lambda: self.service.offline() + self.service.active(), self._show_results)
 
     def run_offline(self) -> None:
-        """Checagem rápida e local na thread principal (sem Agendador, rede ou subprocessos).
+        """Checagem rápida e local em segundo plano (sem Agendador, rede ou subprocessos).
 
-        Usada ao abrir o app e ao salvar a configuração; o teste completo roda em thread
-        só quando o usuário clica em Testar tudo.
+        Usada ao abrir o app e ao salvar a configuração; o teste completo roda
+        quando o usuário clica em Testar tudo.
         """
         if self._worker is not None and self._worker.isRunning():
             return
-        self._show_results(self.service.offline(include_schedule=False))
+        self.summary.setText('Verificando configuração local…')
+        self._start(lambda: self.service.offline(include_schedule=False), self._show_results)
 
     def wait(self) -> None:
         if self._worker is not None:
@@ -520,6 +483,7 @@ class DiagnosticsTab(QWidget):
         if not isinstance(results, Iterable):
             raise TypeError(f'Resultados inesperados: {results!r}')
         self.results = [r for r in results if isinstance(r, health.CheckResult)]
+        self._action_buttons.clear()
         while self.body_lay.count() > 1:
             item = self.body_lay.takeAt(0)
             w = item.widget() if item is not None else None
@@ -558,6 +522,7 @@ class DiagnosticsTab(QWidget):
         col.setSpacing(2)
         title = QLabel(r.label)
         title.setStyleSheet('font-weight: 600;')
+        title.setWordWrap(True)
         col.addWidget(title)
         extra = r.detail if r.status in (health.OK, health.SKIP) else (r.fix or r.detail)
         if r.status in (health.WARN, health.FAIL) and r.detail and r.fix:
@@ -570,6 +535,8 @@ class DiagnosticsTab(QWidget):
         lay.addLayout(col, 1)
         if r.status in (health.FAIL, health.WARN):
             for btn in self._fix_buttons(r):
+                btn.setEnabled(not self._running)
+                self._action_buttons.append(btn)
                 lay.addWidget(btn)
         state = QLabel(word)
         state.setStyleSheet(f'color: {fg}; font-weight: 600;')
@@ -579,8 +546,9 @@ class DiagnosticsTab(QWidget):
     def _fix_buttons(self, r: health.CheckResult) -> list[QPushButton]:
         out: list[QPushButton] = []
 
-        def add(text: str, slot: Callable[[], None], primary: bool = False) -> None:
+        def add(text: str, slot: Callable[[], None], *, accessible_name: str, primary: bool = False) -> None:
             b = QPushButton(text)
+            b.setAccessibleName(accessible_name)
             if primary:
                 b.setObjectName('PrimaryButton')
             b.clicked.connect(lambda _=False: slot())
@@ -588,15 +556,15 @@ class DiagnosticsTab(QWidget):
 
         if r.action.startswith('install:'):
             tool = r.action.split(':', 1)[1]
-            add('Instalar', lambda: self.install(tool), primary=True)
-            add('Como fazer', lambda: self.show_help(tool))
+            add('Instalar', lambda: self.install(tool), accessible_name=f'Instalar {tool} ({r.label})', primary=True)
+            add('Como fazer', lambda: self.show_help(tool), accessible_name=f'Como instalar {tool} ({r.label})')
         elif r.action == 'drive_auth':
-            add('Conectar Drive', self.connect_drive, primary=True)
-            add('Como fazer', lambda: self.show_help('drive'))
+            add('Conectar Drive', self.connect_drive, accessible_name=f'Conectar Drive ({r.label})', primary=True)
+            add('Como fazer', lambda: self.show_help('drive'), accessible_name=f'Como conectar o Google Drive ({r.label})')
         elif r.action == 'login':
-            add('Entrar', self._ask_login, primary=True)
+            add('Entrar', self._ask_login, accessible_name=f'Entrar no Instagram ({r.label})', primary=True)
         elif r.action == 'sync':
-            add('Atualizar fila', self.request_sync.emit)
+            add('Atualizar fila', self.request_sync.emit, accessible_name=f'Atualizar fila ({r.label})')
         if r.tab == 'config':
-            add('Configurar', self.goto_config.emit)
+            add('Configurar', self.goto_config.emit, accessible_name=f'Configurar {r.label}')
         return out

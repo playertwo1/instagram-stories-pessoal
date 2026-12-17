@@ -403,6 +403,215 @@ class V1ContractTests(unittest.TestCase):
         payload = json.loads(proc.stdout)
         self.assertEqual(payload['version'], 1)
 
+    def _snapshot_with_filters(self, clock: Clock, **kwargs) -> dict:
+        with patch.object(stories, 'media_probe', return_value=self._mock_probe_ok()):
+            return get_dashboard_snapshot(
+                self.conn,
+                video_dir=self.vdir,
+                clock=clock,
+                schedule_inspector=lambda: {'supported': True, 'exists': False, 'enabled': False, 'task_name': 'T'},
+                session_path=self.session_path,
+                **kwargs,
+            )
+
+    def test_unfiltered_scheduled_posted_notifies_under_filters_and_pagination(self) -> None:
+        _make_fake_mp4(self.vdir / 'segredo_hoje.mp4', b'posted-today')
+        stories.sync_files(self.conn, self.vdir)
+        vid = self.conn.execute('SELECT id FROM videos').fetchone()['id']
+        today_clock = Clock(now_fn=lambda: datetime(2026, 12, 6, 10, 35, tzinfo=ZoneInfo('America/Sao_Paulo')))
+        with self.conn:
+            cid = stories.ensure_cycle(self.conn)
+            for i in range(5):
+                self.conn.execute(
+                    '''INSERT INTO attempts(local_day, cycle_id, video_id, status, started_at, origin)
+                       VALUES(?,?,?,?,?,?)''',
+                    (f'2026-11-0{i+1}', cid, vid, 'failed', '2026-11-01T12:00:00+00:00', 'manual'),
+                )
+            self.conn.execute(
+                '''INSERT INTO attempts(
+                       local_day, observed_local_day, cycle_id, video_id, status,
+                       started_at, observed_at, origin
+                   ) VALUES(?,?,?,?,?,?,?,?)''',
+                (
+                    '2026-12-06', '2026-12-06', cid, vid, 'posted',
+                    '2026-12-06T13:30:00+00:00', '2026-12-06T13:31:00+00:00', 'scheduled',
+                ),
+            )
+
+        expected_keys = {
+            'id', 'status', 'origin', 'effective_day', 'local_day',
+            'observed_hhmm', 'started_hhmm', 'error_code',
+        }
+        filter_cases = [
+            {'status_filter': 'failed'},
+            {'date_filter': '2026-11-01'},
+            {'page': 2, 'page_size': 3},
+        ]
+        for kwargs in filter_cases:
+            snap = self._snapshot_with_filters(today_clock, **kwargs)
+            self.assertEqual(snap['version'], 1)
+            self.assertEqual(set(snap['attempt_summary']['latest'].keys()), expected_keys)
+            self.assertEqual(set(snap['attempt_summary']['today_scheduled'].keys()), expected_keys)
+            self.assertNotIn('filename', snap['attempt_summary']['today_scheduled'])
+            self.assertNotIn('segredo_hoje', json.dumps(snap['attempt_summary']))
+            # Confirma que o item de hoje não está na página/filtro atual
+            self.assertFalse(any(it['effective_day'] == '2026-12-06' for it in snap['history']['items']))
+
+            with self.conn:
+                self.conn.execute('DELETE FROM ui_incidents')
+            tracker = IncidentTracker(self.conn, clock=today_clock)
+            notif = tracker.pending_notification(snap)
+            self.assertIsNotNone(notif, f'Falhou para filtros {kwargs}')
+            self.assertEqual(notif['kind'], 'scheduled_posted')
+            self.assertIn('10:31', notif['body'])
+            self.assertNotIn('segredo_hoje', notif['body'])
+            self.assertNotIn('segredo_hoje', notif['title'])
+            # Deduplicação em ui_incidents mesmo recriando tracker
+            self.assertIsNone(IncidentTracker(self.conn, clock=today_clock).pending_notification(snap))
+
+    def test_unfiltered_scheduled_failed_notifies_under_filters_and_pagination(self) -> None:
+        _make_fake_mp4(self.vdir / 'privado_falha.mp4', b'failed-today')
+        stories.sync_files(self.conn, self.vdir)
+        vid = self.conn.execute('SELECT id FROM videos').fetchone()['id']
+        today_clock = Clock(now_fn=lambda: datetime(2026, 12, 6, 10, 35, tzinfo=ZoneInfo('America/Sao_Paulo')))
+        with self.conn:
+            cid = stories.ensure_cycle(self.conn)
+            for i in range(4):
+                self.conn.execute(
+                    '''INSERT INTO attempts(local_day, cycle_id, video_id, status, started_at, origin)
+                       VALUES(?,?,?,?,?,?)''',
+                    (f'2026-11-0{i+1}', cid, vid, 'posted', '2026-11-01T12:00:00+00:00', 'manual'),
+                )
+            self.conn.execute(
+                '''INSERT INTO attempts(local_day, cycle_id, video_id, status, started_at, error, origin)
+                   VALUES(?,?,?,?,?,?,?)''',
+                (
+                    '2026-12-06', cid, vid, 'failed', '2026-12-06T13:30:00+00:00',
+                    'Traceback (most recent call last):\nRuntimeError: connection timed out',
+                    'scheduled',
+                ),
+            )
+
+        for kwargs in (
+            {'status_filter': 'posted'},
+            {'date_filter': '2026-11-01'},
+            {'page': 2, 'page_size': 2},
+        ):
+            snap = self._snapshot_with_filters(today_clock, **kwargs)
+            self.assertFalse(any(it['effective_day'] == '2026-12-06' for it in snap['history']['items']))
+            with self.conn:
+                self.conn.execute('DELETE FROM ui_incidents')
+            notif = IncidentTracker(self.conn, clock=today_clock).pending_notification(snap)
+            self.assertIsNotNone(notif, f'Falhou para filtros {kwargs}')
+            self.assertEqual(notif['kind'], 'scheduled_failed')
+            self.assertIn('10:30', notif['body'])
+            self.assertNotIn('privado_falha', notif['body'])
+            self.assertNotIn('Traceback', notif['body'])
+            self.assertIsNone(IncidentTracker(self.conn, clock=today_clock).pending_notification(snap))
+
+    def test_unfiltered_session_errors_notify_when_filtered_out(self) -> None:
+        _make_fake_mp4(self.vdir / 'sessao_video.mp4', b'sess-err')
+        stories.sync_files(self.conn, self.vdir)
+        vid = self.conn.execute('SELECT id FROM videos').fetchone()['id']
+        today_clock = Clock(now_fn=lambda: datetime(2026, 12, 6, 11, 0, tzinfo=ZoneInfo('America/Sao_Paulo')))
+        with self.conn:
+            cid = stories.ensure_cycle(self.conn)
+            self.conn.execute(
+                '''INSERT INTO attempts(local_day, cycle_id, video_id, status, started_at, origin)
+                   VALUES('2026-11-01', ?, ?, 'posted', '2026-11-01T12:00:00+00:00', 'manual')''',
+                (cid, vid),
+            )
+
+        error_cases = [
+            ('login_required: session expired', 'session_expired'),
+            ('TwoFactorRequired: código 2FA exigido', 'two_factor_required'),
+            ('ChallengeRequired: checkpoint', 'challenge_required'),
+        ]
+        for raw_err, expected_code in error_cases:
+            with self.conn:
+                self.conn.execute(
+                    '''INSERT INTO attempts(local_day, cycle_id, video_id, status, started_at, error, origin)
+                       VALUES('2026-12-06', ?, ?, 'failed', '2026-12-06T14:00:00+00:00', ?, 'manual')''',
+                    (cid, vid, raw_err),
+                )
+            for kwargs in (
+                {'status_filter': 'posted'},
+                {'date_filter': '2026-11-01'},
+                {'page': 2, 'page_size': 1},
+            ):
+                snap = self._snapshot_with_filters(today_clock, **kwargs)
+                self.assertEqual(snap['attempt_summary']['latest']['error_code'], expected_code)
+                with self.conn:
+                    self.conn.execute('DELETE FROM ui_incidents')
+                notif = IncidentTracker(self.conn, clock=today_clock).pending_notification(snap)
+                self.assertIsNotNone(notif, f'Falhou para {expected_code} com {kwargs}')
+                self.assertEqual(notif['kind'], 'session_expired')
+                self.assertTrue(notif['incident_key'].endswith(f':{expected_code}'))
+                self.assertNotIn('sessao_video', notif['body'])
+                self.assertIsNone(IncidentTracker(self.conn, clock=today_clock).pending_notification(snap))
+
+    def test_manual_or_prior_day_scheduled_do_not_notify_and_scheduled_then_manual_still_notifies(self) -> None:
+        _make_fake_mp4(self.vdir / 'ordem.mp4', b'order-test')
+        stories.sync_files(self.conn, self.vdir)
+        vid = self.conn.execute('SELECT id FROM videos').fetchone()['id']
+        today_clock = Clock(now_fn=lambda: datetime(2026, 12, 6, 12, 0, tzinfo=ZoneInfo('America/Sao_Paulo')))
+        with self.conn:
+            cid = stories.ensure_cycle(self.conn)
+            # Agendada de dia anterior
+            self.conn.execute(
+                '''INSERT INTO attempts(local_day, observed_local_day, cycle_id, video_id, status, started_at, observed_at, origin)
+                   VALUES('2026-12-05', '2026-12-05', ?, ?, 'posted', '2026-12-05T12:00:00+00:00', '2026-12-05T12:01:00+00:00', 'scheduled')''',
+                (cid, vid),
+            )
+            # Manual de hoje
+            self.conn.execute(
+                '''INSERT INTO attempts(local_day, observed_local_day, cycle_id, video_id, status, started_at, observed_at, origin)
+                   VALUES('2026-12-06', '2026-12-06', ?, ?, 'failed', '2026-12-06T12:00:00+00:00', NULL, 'manual')''',
+                (cid, vid),
+            )
+
+        snap_no_sched = self._snapshot_with_filters(today_clock)
+        self.assertIsNone(snap_no_sched['attempt_summary']['today_scheduled'])
+        self.assertIsNone(IncidentTracker(self.conn, clock=today_clock).pending_notification(snap_no_sched))
+
+        # Agora registra agendada hoje seguida por manual hoje
+        with self.conn:
+            self.conn.execute(
+                '''INSERT INTO attempts(local_day, observed_local_day, cycle_id, video_id, status, started_at, observed_at, origin)
+                   VALUES('2026-12-06', '2026-12-06', ?, ?, 'posted', '2026-12-06T13:00:00+00:00', '2026-12-06T13:02:00+00:00', 'scheduled')''',
+                (cid, vid),
+            )
+            self.conn.execute(
+                '''INSERT INTO attempts(local_day, cycle_id, video_id, status, started_at, origin)
+                   VALUES('2026-12-06', ?, ?, 'failed', '2026-12-06T14:00:00+00:00', 'manual')''',
+                (cid, vid),
+            )
+
+        snap_after_manual = self._snapshot_with_filters(today_clock, status_filter='failed')
+        self.assertEqual(snap_after_manual['attempt_summary']['latest']['origin'], 'manual')
+        self.assertEqual(snap_after_manual['attempt_summary']['today_scheduled']['origin'], 'scheduled')
+        self.assertEqual(snap_after_manual['attempt_summary']['today_scheduled']['status'], 'posted')
+        notif = IncidentTracker(self.conn, clock=today_clock).pending_notification(snap_after_manual)
+        self.assertIsNotNone(notif)
+        self.assertEqual(notif['kind'], 'scheduled_posted')
+        self.assertIn('10:02', notif['body'])
+        self.assertIsNone(IncidentTracker(self.conn, clock=today_clock).pending_notification(snap_after_manual))
+
+    def test_cli_dashboard_json_includes_attempt_summary(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, 'stories.py', 'dashboard', '--json'],
+            cwd=str(Path(__file__).resolve().parents[1]),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertEqual(payload['version'], 1)
+        self.assertIn('attempt_summary', payload)
+        self.assertIn('latest', payload['attempt_summary'])
+        self.assertIn('today_scheduled', payload['attempt_summary'])
+
 
 if __name__ == '__main__':
     unittest.main()

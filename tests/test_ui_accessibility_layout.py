@@ -1,0 +1,391 @@
+import os
+import sys
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence, QPixmap
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import (
+    QApplication,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+)
+
+import stories
+from stories_app import health
+from stories_app.engine import Clock
+from stories_app.ui.app import AppBackend, MainWindow
+from stories_app.ui.settings_tabs import DiagnosticsTab
+from stories_app.ui.theme import APP_QSS
+from stories_app.ui.widgets import ConfirmPublishDialog, FramingDialog
+
+TZ = ZoneInfo('America/Sao_Paulo')
+
+
+def _probe_vertical_ok() -> dict:
+    return {
+        'format': {'duration': '10.0', 'size': '1048576'},
+        'streams': [
+            {'codec_type': 'video', 'codec_name': 'h264', 'width': 1080, 'height': 1920},
+            {'codec_type': 'audio', 'codec_name': 'aac'},
+        ],
+    }
+
+
+class UiAccessibilityLayoutTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setStyleSheet(APP_QSS)
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.vdir = self.base / 'cache'
+        self.wdir = self.base / 'work'
+        self.tdir = self.base / 'thumbs'
+        self.vdir.mkdir()
+        self.db_path = self.base / 'stories.sqlite3'
+        self.session_path = self.base / 'session.json'
+        self.session_path.write_text('{"ok": true}', encoding='utf-8')
+        self.fixed_now = datetime(2026, 12, 2, 10, 0, tzinfo=TZ)
+
+        self.long_filename = 'viagem de ferias na praia com amigos fim de tarde especial 2026 versao final.mp4'
+        (self.vdir / self.long_filename).write_bytes(b'fake-mp4-long-name')
+
+        conn = stories.database(self.db_path)
+        stories.sync_files(conn, self.vdir)
+        with conn:
+            cid = stories.ensure_cycle(conn)
+            vid = conn.execute('SELECT id FROM videos ORDER BY id LIMIT 1').fetchone()['id']
+            conn.execute(
+                '''INSERT INTO attempts(local_day, cycle_id, video_id, status, started_at, error, origin)
+                   VALUES(?,?,?,?,?,?,?)''',
+                ('2026-12-01', cid, vid, 'failed', '2026-12-01T12:00:00+00:00', 'Erro de rede antes do envio', 'scheduled'),
+            )
+        conn.close()
+
+        self.sync_calls = 0
+        self.backend = AppBackend(
+            db_path=self.db_path,
+            video_dir=self.vdir,
+            work_dir=self.wdir,
+            thumb_dir=self.tdir,
+            lock_path=self.base / 'process.lock',
+            session_path=self.session_path,
+            clock=Clock(lambda: self.fixed_now),
+            drive_sync_fn=self._on_sync,
+            uploader=lambda s, t, m: type('S', (), {'pk': 'pk-acc-1'})(),
+            schedule_inspector=lambda: {
+                'supported': True,
+                'task_name': 'InstagramStoriesPessoal',
+                'exists': True,
+                'enabled': True,
+                'state': 'Ready',
+                'last_run_at': '2026-12-01 09:00',
+                'next_run_at': '2026-12-03 09:00',
+                'last_result': 0,
+                'timezone_mismatch': True,
+                'stale': False,
+                'error': None,
+            },
+            startup_toggle_fn=lambda enabled: enabled,
+            is_demo=True,
+        )
+
+    def _on_sync(self) -> None:
+        self.sync_calls += 1
+
+    def _pump_until(self, cond, timeout_ms: int = 5000) -> None:
+        elapsed = 0
+        while elapsed < timeout_ms:
+            self.app.processEvents()
+            if cond():
+                return
+            QTest.qWait(25)
+            elapsed += 25
+        self.fail('Timeout aguardando atualização assíncrona da UI')
+
+    def _make_window(self) -> MainWindow:
+        win = MainWindow(self.backend, tray_available=False)
+        self.addCleanup(win.shutdown_workers)
+        self.addCleanup(win.close)
+        win.show()
+        self._pump_until(lambda: bool(win.snapshot))
+        return win
+
+    def test_theme_focus_rules_and_zero_geometry_shift(self) -> None:
+        # Stylesheet reserves transparent 2px borders and defines checkbox/radio :focus rules
+        self.assertRegex(APP_QSS, r'QPushButton\s*\{[^}]*border:\s*2px solid transparent;[^}]*padding:\s*6px 14px;')
+        self.assertRegex(APP_QSS, r'QTabBar::tab\s*\{[^}]*border:\s*2px solid transparent;[^}]*padding:\s*5px 14px;')
+        self.assertRegex(APP_QSS, r'QCheckBox,\s*QRadioButton\s*\{[^}]*border:\s*2px solid transparent;')
+        self.assertRegex(APP_QSS, r'QCheckBox:focus,\s*QRadioButton:focus\s*\{[^}]*border:\s*2px solid ')
+
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+        ):
+            win = self._make_window()
+            win.resize(760, 560)
+            self.app.processEvents()
+
+            for widget in (win.btn_pause, win.btn_sync, win.chk_startup):
+                before = widget.size()
+                widget.setFocus(Qt.FocusReason.TabFocusReason)
+                self.app.processEvents()
+                after = widget.size()
+                self.assertEqual(before, after, f'Geometry shifted on focus for {widget}')
+
+            tab_bar = win.tabs.tabBar()
+            tab_before = tab_bar.tabRect(0)
+            tab_bar.setFocus(Qt.FocusReason.TabFocusReason)
+            self.app.processEvents()
+            tab_after = tab_bar.tabRect(0)
+            self.assertEqual(tab_before, tab_after)
+
+        # QRadioButton inside FramingDialog also has zero geometry shift on focus
+        fdlg = FramingDialog(
+            self.vdir / self.long_filename,
+            self.long_filename,
+            'a' * 64,
+            {'width': 1280, 'height': 720, 'orientation': 'horizontal'},
+            QPixmap(160, 90),
+            out_dir=self.wdir / 'framed',
+        )
+        self.addCleanup(fdlg.close)
+        fdlg.show()
+        self.app.processEvents()
+        for rb in (fdlg.rb_fit, fdlg.rb_fill):
+            before = rb.size()
+            rb.setFocus(Qt.FocusReason.TabFocusReason)
+            self.app.processEvents()
+            self.assertEqual(before, rb.size())
+
+    def test_mainwindow_wrapping_and_footer_at_min_size(self) -> None:
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+        ):
+            win = self._make_window()
+            win.resize(760, 560)
+            self.app.processEvents()
+
+            self.assertTrue(win.lbl_title.wordWrap())
+            self.assertTrue(win.lbl_subtitle.wordWrap())
+            self.assertEqual(win.lbl_subtitle.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Ignored)
+            self.assertEqual(win.footer.minimumHeight(), 0)
+            self.assertTrue(win.lbl_schedule.wordWrap())
+            self.assertEqual(win.lbl_schedule.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Ignored)
+
+            # Queue card filename label wraps with flexible horizontal policy
+            win.show_tab('queue')
+            self.app.processEvents()
+            queue_labels = [
+                lbl for lbl in win.queue_tab.findChildren(QLabel)
+                if self.long_filename in lbl.text()
+            ]
+            self.assertTrue(queue_labels)
+            for lbl in queue_labels:
+                self.assertTrue(lbl.wordWrap())
+                self.assertEqual(lbl.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Ignored)
+
+            # History card filename wraps on its own row and retry button uses updated copy
+            win.show_tab('history')
+            self.app.processEvents()
+            hist_labels = [
+                lbl for lbl in win.history_tab.findChildren(QLabel)
+                if self.long_filename in lbl.text()
+            ]
+            self.assertTrue(hist_labels)
+            for lbl in hist_labels:
+                self.assertTrue(lbl.wordWrap())
+                self.assertEqual(lbl.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Ignored)
+
+            retry_buttons = [
+                b for b in win.history_tab.findChildren(QPushButton)
+                if b.text() == 'Ir para Próximo (nova confirmação)'
+            ]
+            self.assertEqual(len(retry_buttons), 1)
+            old_buttons = [
+                b for b in win.history_tab.findChildren(QPushButton)
+                if 'Prévia' in b.text()
+            ]
+            self.assertEqual(old_buttons, [])
+
+            retry_buttons[0].click()
+            self.app.processEvents()
+            self.assertIs(win.tabs.currentWidget(), win.next_tab)
+
+    def test_framing_dialog_scroll_area_and_vertical_radios(self) -> None:
+        fdlg = FramingDialog(
+            self.vdir / self.long_filename,
+            self.long_filename,
+            'a' * 64,
+            {'width': 1280, 'height': 720, 'orientation': 'horizontal'},
+            QPixmap(160, 90),
+            out_dir=self.wdir / 'framed',
+        )
+        self.addCleanup(fdlg.close)
+        fdlg.resize(720, 520)
+        fdlg.show()
+        self.app.processEvents()
+
+        self.assertIsInstance(fdlg.right_scroll, QScrollArea)
+        self.assertTrue(fdlg.right_scroll.widgetResizable())
+        self.assertTrue(fdlg.right_scroll.isAncestorOf(fdlg.rb_fit))
+        self.assertTrue(fdlg.right_scroll.isAncestorOf(fdlg.rb_fill))
+        self.assertTrue(fdlg.right_scroll.isAncestorOf(fdlg.btn_render))
+        self.assertTrue(fdlg.right_scroll.isAncestorOf(fdlg.btn_apply))
+        self.assertGreater(fdlg.rb_fill.y(), fdlg.rb_fit.y())
+        self.assertTrue(fdlg.offset_label.wordWrap())
+
+    def test_confirm_publish_dialog_wraps_long_filename_within_min_width(self) -> None:
+        cand = {
+            'filename': self.long_filename,
+            'account': 'usuario_com_nome_longo_de_teste',
+            'position': 1,
+            'total_in_cycle': 10,
+            'cycle_id': 3,
+            'sha256': 'b' * 64,
+        }
+        cdlg = ConfirmPublishDialog(cand, QPixmap(90, 160))
+        self.addCleanup(cdlg.close)
+        cdlg.show()
+        self.app.processEvents()
+
+        meta_labels = [
+            lbl for lbl in cdlg.findChildren(QLabel)
+            if lbl.text().startswith(('Vídeo:', 'Conta de destino:', 'Posição:', 'SHA-256 original:'))
+        ]
+        self.assertEqual(len(meta_labels), 4)
+        for lbl in meta_labels:
+            self.assertTrue(lbl.wordWrap(), f'Label should wrap: {lbl.text()}')
+            self.assertEqual(lbl.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Ignored)
+        self.assertLessEqual(cdlg.width(), 520)
+
+    def test_shortcuts_and_named_tab_routing(self) -> None:
+        # Ensure no hardcoded tabs.setCurrentIndex remains in app.py
+        app_src = (Path(__file__).resolve().parents[1] / 'stories_app' / 'ui' / 'app.py').read_text(encoding='utf-8')
+        self.assertNotRegex(app_src, r'\btabs\.setCurrentIndex\(')
+
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+        ):
+            win = self._make_window()
+
+            # Named tab routing covers all 5 tabs + diag alias
+            expected = {
+                'next': win.next_tab,
+                'queue': win.queue_tab,
+                'history': win.history_tab,
+                'config': win.config_tab,
+                'diagnostics': win.diag_tab,
+                'diag': win.diag_tab,
+            }
+            for name, widget in expected.items():
+                win.show_tab(name)
+                self.assertIs(win.tabs.currentWidget(), widget, f'Failed routing for tab {name}')
+
+            # Shortcuts exist with expected key sequences
+            for key in ('F5', 'Ctrl+R', 'Ctrl+1', 'Ctrl+2', 'Ctrl+3', 'Ctrl+4', 'Ctrl+5', 'Ctrl+S'):
+                self.assertIn(key, win._shortcuts)
+                self.assertEqual(win._shortcuts[key].key(), QKeySequence(key))
+
+            # Tab switching shortcuts
+            for key, widget in (
+                ('Ctrl+1', win.next_tab),
+                ('Ctrl+2', win.queue_tab),
+                ('Ctrl+3', win.history_tab),
+                ('Ctrl+4', win.config_tab),
+                ('Ctrl+5', win.diag_tab),
+            ):
+                win._shortcuts[key].activated.emit()
+                self.assertIs(win.tabs.currentWidget(), widget)
+
+            # Sync shortcuts respect enabled state
+            with patch.object(win, 'trigger_sync') as mock_sync:
+                win.btn_sync.setEnabled(True)
+                win._shortcuts['F5'].activated.emit()
+                win._shortcuts['Ctrl+R'].activated.emit()
+                self.assertEqual(mock_sync.call_count, 2)
+
+                win.btn_sync.setEnabled(False)
+                win._shortcuts['F5'].activated.emit()
+                win._shortcuts['Ctrl+R'].activated.emit()
+                self.assertEqual(mock_sync.call_count, 2)
+
+            # Ctrl+S saves only on ConfigTab when btn_save is enabled
+            with patch.object(win.config_tab, '_save') as mock_save:
+                win.show_tab('next')
+                win._shortcuts['Ctrl+S'].activated.emit()
+                self.assertEqual(mock_save.call_count, 0)
+
+                win.show_tab('config')
+                win.config_tab.btn_save.setEnabled(False)
+                win._shortcuts['Ctrl+S'].activated.emit()
+                self.assertEqual(mock_save.call_count, 0)
+
+                win.config_tab.btn_save.setEnabled(True)
+                win._shortcuts['Ctrl+S'].activated.emit()
+                self.assertEqual(mock_save.call_count, 1)
+
+    def test_history_buddies_and_accessible_names(self) -> None:
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+        ):
+            win = self._make_window()
+            self.assertIs(win.lbl_status_filter.buddy(), win.cmb_status)
+            self.assertIs(win.lbl_date_filter.buddy(), win.txt_date)
+
+            controls = [
+                win.cmb_status,
+                win.txt_date,
+                win.btn_filter,
+                win.btn_prev_page,
+                win.lbl_page,
+                win.btn_next_page,
+            ]
+            names = [c.accessibleName() for c in controls]
+            self.assertTrue(all(names), f'Missing accessibleName in {names}')
+            self.assertEqual(len(names), len(set(names)), f'Duplicate accessibleName in {names}')
+
+    def test_diagnostics_fix_buttons_have_row_specific_accessible_names(self) -> None:
+        svc = self.backend.health_service
+        diag = DiagnosticsTab(svc)
+        self.addCleanup(diag.close)
+        checks = [
+            health.CheckResult('bin_ffmpeg', 'FFmpeg', health.FAIL, 'Ausente', 'Instale', action='install:ffmpeg'),
+            health.CheckResult('bin_rclone', 'rclone', health.FAIL, 'Ausente', 'Instale', action='install:rclone'),
+            health.CheckResult('drive', 'Google Drive', health.FAIL, 'Sem auth', 'Conecte', action='drive_auth', tab='config'),
+            health.CheckResult('ig_user', 'Usuário do Instagram', health.FAIL, 'Vazio', 'Configure', tab='config'),
+            health.CheckResult('ig_login', 'Sessão Instagram', health.WARN, 'Expirada', 'Entre', action='login'),
+            health.CheckResult('cache', 'Cache de vídeos', health.WARN, 'Vazio', 'Atualize', action='sync'),
+        ]
+        buttons: list[QPushButton] = []
+        for check in checks:
+            buttons.extend(diag._fix_buttons(check))
+
+        names = [b.accessibleName() for b in buttons]
+        self.assertTrue(all(names), f'Empty accessibleName found: {names}')
+        self.assertEqual(len(names), len(set(names)), f'Duplicate accessibleName found: {names}')
+        self.assertTrue(any('ffmpeg' in n.lower() for n in names))
+        self.assertTrue(any('rclone' in n.lower() for n in names))
+        self.assertTrue(any('Usuário do Instagram' in n for n in names))
+        self.assertTrue(any('Google Drive' in n for n in names))
+
+
+if __name__ == '__main__':
+    unittest.main()
