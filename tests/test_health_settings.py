@@ -113,7 +113,9 @@ class HealthTests(unittest.TestCase):
             self.assertIn('Instalar', res['bin_rclone'].fix)
             self.assertEqual(res['bin_rclone'].action, 'install:rclone')
             self.assertEqual(res['schedule'].status, health.FAIL)
-            self.assertIn('register_task', res['schedule'].fix)
+            self.assertEqual(res['schedule'].action, 'register_task')
+            self.assertIn('Ativar agendamento', res['schedule'].fix)
+            self.assertNotIn('register_task.ps1', res['schedule'].fix)
 
     def test_drive_off_makes_rclone_optional(self):
         with tempfile.TemporaryDirectory() as d:

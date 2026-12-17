@@ -625,11 +625,10 @@ def _derive_dashboard_status(
         today_status = 'idle'
         headline = 'Pronto para prévia e confirmação manual'
 
-    session_warning = (
-        'Sessão do Instagram ainda não validada neste computador (faça login pela CLI oficial antes de publicar).'
-        if (session_missing and blocking_reason is None)
-        else None
-    )
+    if session_missing and (blocking_reason is None or blocking_reason.get('code') != 'uncertain_attempt'):
+        session_warning = 'Sessão do Instagram ainda não validada neste computador.'
+    else:
+        session_warning = None
     return tray_state, tray_label, today_status, headline, blocking_reason, session_warning
 
 

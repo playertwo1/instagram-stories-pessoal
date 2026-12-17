@@ -182,10 +182,12 @@ def _schedule_check(inspector: Callable[[], dict]) -> CheckResult:
         return CheckResult('schedule', 'Tarefa agendada do Windows', SKIP, 'Só existe no Windows.')
     if not info.get('exists'):
         return CheckResult('schedule', 'Tarefa agendada do Windows', FAIL, '',
-                           'Registre a tarefa com scripts/register_task.ps1 (sem ela nada publica sozinho).')
+                           'Tarefa ainda não registrada. Clique em Ativar agendamento para publicar automaticamente todo dia.',
+                           action='register_task')
     if not info.get('enabled', True):
         return CheckResult('schedule', 'Tarefa agendada do Windows', FAIL, 'Existe, mas está desativada.',
-                           'Ative a tarefa InstagramStoriesPessoal no Agendador de Tarefas.')
+                           'Clique em Ativar agendamento para reativar a tarefa InstagramStoriesPessoal.',
+                           action='register_task')
     if info.get('timezone_mismatch'):
         return CheckResult('schedule', 'Tarefa agendada do Windows', WARN, 'Ativa, mas o fuso do Windows difere do configurado.',
                            'Ajuste o fuso do Windows ou confirme o horário da tarefa.')
@@ -269,7 +271,7 @@ def check_instagram_login(auth_fn: Callable[[], object]) -> CheckResult:
     except Exception as exc:  # noqa: BLE001  # boundary: classify any login/network/instagrapi error
         code, msg = classify_error(exc)
         fixes = {
-            'two_factor_required': 'No terminal, rode StoriesPessoal-CLI.exe login e informe o código 2FA.',
+            'two_factor_required': 'Clique em Entrar novamente e informe o código 2FA quando solicitado no aplicativo.',
             'challenge_required': 'Abra o app oficial do Instagram, confirme que foi você e só então tente de novo.',
             'session_expired': 'Confira usuário e senha (aba Configuração) e tente de novo.',
         }
@@ -305,6 +307,7 @@ class HealthService:
         password_get: Callable[[str, str], str | None] | None = None,
         password_set: Callable[[str, str, str], None] | None = None,
         schedule_inspector: Callable[[], dict] | None = None,
+        register_task_fn: Callable[[str], tuple[bool, str]] | None = None,
         login_fn: Callable[[], object] | None = None,
         enable_active: bool = True,
         app_root: Path | None = None,
@@ -322,6 +325,7 @@ class HealthService:
         self.password_get = password_get
         self.password_set = password_set
         self.schedule_inspector = schedule_inspector
+        self.register_task_fn = register_task_fn
         self.login_fn = login_fn
         self.enable_active = enable_active
 
@@ -337,8 +341,9 @@ class HealthService:
     def has_password(self) -> bool:
         return ss.has_password(self.settings()['IG_USERNAME'], get=self.password_get)
 
-    def save_password(self, password: str) -> None:
-        ss.store_password(self.settings()['IG_USERNAME'], password, set_fn=self.password_set)
+    def save_password(self, password: str, *, username: str | None = None) -> None:
+        target_user = (username if username is not None else self.settings()['IG_USERNAME']).strip().lstrip('@')
+        ss.store_password(target_user, password, set_fn=self.password_set)
 
     def offline(self, *, include_schedule: bool = True) -> list[CheckResult]:
         if self.enable_active:
@@ -367,6 +372,15 @@ class HealthService:
         if not self.which('rclone'):
             return False, 'Instale o rclone primeiro.'
         return tools.connect_drive(self.settings()['DRIVE_REMOTE'], run=self.runner)
+
+    def register_task(self) -> tuple[bool, str]:
+        hhmm = self.settings().get('POST_TIME') or '09:00'
+        if self.register_task_fn is not None:
+            return self.register_task_fn(hhmm)
+        if not self.enable_active:
+            return False, 'Indisponível no modo de demonstração.'
+        from .scheduler_info import register_windows_task
+        return register_windows_task(hhmm, self.app_root or self.env_path.parent)
 
     def login(self) -> CheckResult:
         if self.login_fn is None:

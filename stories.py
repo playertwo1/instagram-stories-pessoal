@@ -236,8 +236,12 @@ def mark_result(
     )
 
 
-def auth_client(*, interactive: bool = False):
-    return _core_auth_client(interactive=interactive, config=current_runtime_config())
+def auth_client(*, interactive: bool = False, code_provider=None):
+    return _core_auth_client(
+        interactive=interactive,
+        code_provider=code_provider,
+        config=current_runtime_config(),
+    )
 
 
 def make_thumbnail(path: Path, output_path: Path | None = None) -> Path:

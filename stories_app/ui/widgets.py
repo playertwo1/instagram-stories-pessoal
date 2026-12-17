@@ -6,9 +6,10 @@ from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QDate, QRectF, Qt, QThread, Signal
+from PySide6.QtCore import QDate, QObject, QRectF, Qt, QThread, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QCheckBox,
     QDateEdit,
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QProgressBar,
     QPushButton,
     QRadioButton,
@@ -614,3 +616,103 @@ class ResolveAttemptDialog(QDialog):
     def _finish(self, res: str) -> None:
         self.chosen_resolution = res
         self.accept()
+
+
+class TwoFactorDialog(QDialog):
+    """Diálogo no aplicativo para informar o código de verificação em duas etapas (2FA)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle('Verificação em duas etapas (2FA)')
+        self.setMinimumWidth(420)
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+
+        title = QLabel('Código de verificação do Instagram')
+        title.setObjectName('SectionTitle')
+        layout.addWidget(title)
+
+        desc = QLabel(
+            'Digite o código de 6 dígitos gerado pelo seu aplicativo autenticador '
+            'ou enviado por SMS para concluir o login.'
+        )
+        desc.setObjectName('Muted')
+        desc.setWordWrap(True)
+        layout.addWidget(desc)
+
+        self.ed_code = QLineEdit()
+        self.ed_code.setPlaceholderText('000000')
+        self.ed_code.setAccessibleName('Código 2FA do Instagram')
+        self.ed_code.setMinimumHeight(38)
+        layout.addWidget(self.ed_code)
+
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        self.btn_cancel = QPushButton('Cancelar')
+        self.btn_confirm = QPushButton('Confirmar código')
+        self.btn_confirm.setObjectName('PrimaryButton')
+        self.btn_confirm.setEnabled(False)
+        btns.addWidget(self.btn_cancel)
+        btns.addWidget(self.btn_confirm)
+        layout.addLayout(btns)
+
+        self.ed_code.textChanged.connect(lambda txt: self.btn_confirm.setEnabled(bool(txt.strip())))
+        self.ed_code.returnPressed.connect(self._try_accept)
+        self.btn_cancel.clicked.connect(self.reject)
+        self.btn_confirm.clicked.connect(self._try_accept)
+
+    def _try_accept(self) -> None:
+        if self.ed_code.text().strip():
+            self.accept()
+
+    def code(self) -> str:
+        return self.ed_code.text().strip()
+
+
+class TwoFactorBridge(QObject):
+    """Ponte segura entre threads de trabalho (QThread) e a thread principal do Qt para pedir código 2FA."""
+
+    _prompt_requested = Signal(object, object)
+
+    def __init__(self, parent: QWidget | None = None, *, dialog_factory: Callable[[QWidget | None], TwoFactorDialog] | None = None) -> None:
+        super().__init__(parent)
+        self._parent_widget = parent
+        self._dialog_factory = dialog_factory or (lambda p: TwoFactorDialog(parent=p))
+        self._pending_events: list[threading.Event] = []
+        self._lock = threading.Lock()
+        self._prompt_requested.connect(self._open_on_main_thread, Qt.ConnectionType.QueuedConnection)
+
+    def request_code(self) -> str | None:
+        app = QApplication.instance()
+        if app is not None and QThread.currentThread() == app.thread():
+            return self._exec_dialog()
+        event = threading.Event()
+        result_box: list[str | None] = [None]
+        with self._lock:
+            self._pending_events.append(event)
+        try:
+            self._prompt_requested.emit(event, result_box)
+            event.wait()
+            return result_box[0]
+        finally:
+            with self._lock:
+                if event in self._pending_events:
+                    self._pending_events.remove(event)
+
+    def _open_on_main_thread(self, event: threading.Event, result_box: list[str | None]) -> None:
+        try:
+            result_box[0] = self._exec_dialog()
+        finally:
+            event.set()
+
+    def _exec_dialog(self) -> str | None:
+        dlg = self._dialog_factory(self._parent_widget)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            return dlg.code()
+        return None
+
+    def cancel_pending(self) -> None:
+        with self._lock:
+            for ev in list(self._pending_events):
+                ev.set()

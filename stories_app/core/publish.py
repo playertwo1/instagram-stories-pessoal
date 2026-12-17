@@ -60,7 +60,12 @@ class ResolveResult:
     message: str = ''
 
 
-def auth_client(*, interactive: bool = False, config: RuntimeConfig | None = None):
+def auth_client(
+    *,
+    interactive: bool = False,
+    code_provider: Callable[[], str | None] | None = None,
+    config: RuntimeConfig | None = None,
+):
     cfg = config or get_runtime_config()
     username = os.getenv('IG_USERNAME', '').strip()
     if not username:
@@ -81,12 +86,19 @@ def auth_client(*, interactive: bool = False, config: RuntimeConfig | None = Non
     try:
         cl.login(username, password)
     except TwoFactorRequired:
-        if not interactive or not sys.stdin.isatty():
-            raise
-        code = getpass.getpass('Código 2FA do Instagram: ').strip()
-        if not code:
-            raise RuntimeError('Código 2FA não informado.')
-        cl.login(username, password, verification_code=code)
+        if code_provider is not None:
+            raw_code = code_provider()
+            code = (raw_code or '').strip()
+            if not code:
+                raise RuntimeError('Código 2FA não informado.')
+            cl.login(username, password, verification_code=code)
+        else:
+            if not interactive or not sys.stdin.isatty():
+                raise
+            code = getpass.getpass('Código 2FA do Instagram: ').strip()
+            if not code:
+                raise RuntimeError('Código 2FA não informado.')
+            cl.login(username, password, verification_code=code)
     cl.dump_settings(cfg.session_path)
     try:
         cfg.session_path.chmod(0o600)
