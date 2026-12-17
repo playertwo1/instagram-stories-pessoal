@@ -9,13 +9,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-import stories
+from .core.config import get_runtime_config
+from .core.queries import sha256_file
 from .engine import inspect_media_file
 
 TARGET_WIDTH = 1080
 TARGET_HEIGHT = 1920
 DEFAULT_BG_COLOR = '#11121B'
-FRAMED_DIR = stories.WORK_DIR / 'framed'
+FRAMED_DIR = get_runtime_config().work_dir / 'framed'
 
 
 @dataclass
@@ -98,7 +99,7 @@ def render_framed_copy(
     if not source_path.is_file():
         raise RuntimeError('Arquivo original não encontrado no cache local.')
 
-    orig_sha = original_sha256 or stories.sha256_file(source_path)
+    orig_sha = original_sha256 or sha256_file(source_path)
     meta = inspect_media_file(source_path)
     if meta['duration'] <= 0 or meta['width'] <= 0 or meta['height'] <= 0:
         raise RuntimeError('Não foi possível ler metadados do vídeo original.')
@@ -203,13 +204,13 @@ def render_framed_copy(
         raise RuntimeError('Falha ao gerar cópia local: ' + (stderr_text[-300:] or f'código {rc}'))
 
     # Garante que o original não foi substituído durante o render.
-    if not source_path.is_file() or stories.sha256_file(source_path) != orig_sha:
+    if not source_path.is_file() or sha256_file(source_path) != orig_sha:
         out_path.unlink(missing_ok=True)
         raise RuntimeError('O arquivo original mudou durante o processamento. Cópia descartada.')
 
-    # Valida a cópia gerada com ffprobe e regras do motor.
-    issues = stories.media_validate(out_path)
+    # Valida a cópia gerada com ffprobe em passagem única.
     out_meta = inspect_media_file(out_path)
+    issues = out_meta['issues']
     if issues:
         out_path.unlink(missing_ok=True)
         raise RuntimeError('Cópia gerada reprovada na validação: ' + '; '.join(issues))
@@ -225,7 +226,7 @@ def render_framed_copy(
 
     return FramedCopyResult(
         copy_path=out_path,
-        copy_sha256=stories.sha256_file(out_path),
+        copy_sha256=sha256_file(out_path),
         original_sha256=orig_sha,
         mode=mode,
         offset=max(-1.0, min(1.0, float(offset))),
