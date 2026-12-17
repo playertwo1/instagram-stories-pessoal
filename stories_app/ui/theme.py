@@ -176,9 +176,9 @@ QLabel#GroupTitle {{
 QPushButton {{
     background-color: {c['tint']};
     color: {c['primary']};
-    border: none;
+    border: 2px solid transparent;
     border-radius: 10px;
-    padding: 8px 16px;
+    padding: 6px 14px;
     font-weight: 600;
 }}
 QPushButton:hover {{ background-color: {c['surface_hover']}; }}
@@ -203,9 +203,9 @@ QTabBar {{ background: transparent; }}
 QTabBar::tab {{
     background-color: transparent;
     color: {c['text_secondary']};
-    border: none;
+    border: 2px solid transparent;
     border-radius: 9px;
-    padding: 7px 16px;
+    padding: 5px 14px;
     margin: 0 2px 0 0;
     font-weight: 600;
 }}
@@ -244,7 +244,18 @@ QProgressBar {{
 }}
 QProgressBar::chunk {{ background-color: {c['primary']}; border-radius: 4px; }}
 
-QCheckBox, QRadioButton {{ spacing: 10px; color: {c['text']}; background: transparent; }}
+QCheckBox, QRadioButton {{
+    spacing: 10px;
+    color: {c['text']};
+    background: transparent;
+    border: 2px solid transparent;
+    border-radius: 6px;
+    padding: 2px 4px;
+}}
+QCheckBox:focus, QRadioButton:focus {{
+    outline: none;
+    border: 2px solid {c['primary']};
+}}
 {check}
 QToolTip {{
     background-color: {c['surface']}; color: {c['text']};
