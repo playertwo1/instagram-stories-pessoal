@@ -132,7 +132,7 @@ def _make_check_icons() -> dict[str, str]:
 
 try:
     _ICONS = _make_check_icons()
-except Exception:  # sem ícones, o marcador cai no estilo padrão do Qt
+except Exception:  # noqa: BLE001  # fallback: sem ícones, o marcador cai no estilo padrão do Qt
     _ICONS = {}
 
 
@@ -184,9 +184,9 @@ QLabel#GroupTitle {{
 QPushButton {{
     background-color: {c['tint']};
     color: {c['primary']};
-    border: none;
+    border: 2px solid transparent;
     border-radius: 10px;
-    padding: 8px 16px;
+    padding: 6px 14px;
     font-weight: 600;
 }}
 QPushButton:hover {{ background-color: {c['surface_hover']}; }}
@@ -212,9 +212,9 @@ QTabBar {{ background: transparent; }}
 QTabBar::tab {{
     background-color: transparent;
     color: {c['text_secondary']};
-    border: none;
+    border: 2px solid transparent;
     border-radius: 9px;
-    padding: 7px 16px;
+    padding: 5px 14px;
     margin: 0 2px 0 0;
     font-weight: 600;
 }}
@@ -253,89 +253,100 @@ QProgressBar {{
 }}
 QProgressBar::chunk {{ background-color: {c['primary']}; border-radius: 4px; }}
 
-QSlider::groove:horizontal {{
+QSlider::groove:horizontal {
     height: 6px;
     background-color: {c['border']};
     border-radius: 3px;
-}}
-QSlider::sub-page:horizontal {{
+}
+QSlider::sub-page:horizontal {
     background-color: {c['primary']};
     border-radius: 3px;
-}}
-QSlider::add-page:horizontal {{
+}
+QSlider::add-page:horizontal {
     background-color: {c['border']};
     border-radius: 3px;
-}}
-QSlider::handle:horizontal {{
+}
+QSlider::handle:horizontal {
     width: 18px;
     height: 18px;
     margin: -6px 0;
     border-radius: 9px;
     background-color: {c['primary']};
     border: 2px solid {c['surface']};
-}}
-QSlider::handle:horizontal:hover {{ background-color: {c['primary_hover']}; }}
-QSlider::handle:horizontal:disabled {{ background-color: {c['text_muted']}; }}
-QSlider::sub-page:horizontal:disabled {{ background-color: {c['surface_hover']}; }}
+}
+QSlider::handle:horizontal:hover { background-color: {c['primary_hover']}; }
+QSlider::handle:horizontal:disabled { background-color: {c['text_muted']}; }
+QSlider::sub-page:horizontal:disabled { background-color: {c['surface_hover']}; }
 
-QCalendarWidget QWidget {{
+QCalendarWidget QWidget {
     background-color: {c['surface']};
     color: {c['text']};
     alternate-background-color: {c['surface_alt']};
-}}
-QCalendarWidget QWidget#qt_calendar_navigationbar {{
+}
+QCalendarWidget QWidget#qt_calendar_navigationbar {
     background-color: {c['surface_alt']};
     border-bottom: 1px solid {c['border']};
-}}
-QCalendarWidget QToolButton {{
+}
+QCalendarWidget QToolButton {
     background-color: transparent;
     color: {c['text']};
     border: none;
     border-radius: 6px;
     padding: 4px 8px;
     font-weight: 600;
-}}
-QCalendarWidget QToolButton:hover {{ background-color: {c['surface_hover']}; }}
-QCalendarWidget QSpinBox {{
+}
+QCalendarWidget QToolButton:hover { background-color: {c['surface_hover']}; }
+QCalendarWidget QSpinBox {
     background-color: {c['surface_alt']};
     color: {c['text']};
     border: 1px solid {c['border']};
     border-radius: 6px;
     padding: 2px 6px;
-}}
-QCalendarWidget QAbstractItemView:enabled {{
+}
+QCalendarWidget QAbstractItemView:enabled {
     background-color: {c['surface']};
     color: {c['text']};
     selection-background-color: {c['primary']};
     selection-color: {c['primary_text']};
-}}
-QCalendarWidget QAbstractItemView:disabled {{ color: {c['text_muted']}; }}
+}
+QCalendarWidget QAbstractItemView:disabled { color: {c['text_muted']}; }
 
-QMenu {{
+QMenu {
     background-color: {c['surface']};
     color: {c['text']};
     border: 1px solid {c['border']};
     border-radius: 10px;
     padding: 6px;
-}}
-QMenu::item {{
+}
+QMenu::item {
     background-color: transparent;
     color: {c['text']};
     padding: 6px 18px;
     border-radius: 6px;
-}}
-QMenu::item:selected {{
+}
+QMenu::item:selected {
     background-color: {c['tint']};
     color: {c['primary']};
-}}
-QMenu::item:disabled {{ color: {c['text_muted']}; }}
-QMenu::separator {{
+}
+QMenu::item:disabled { color: {c['text_muted']}; }
+QMenu::separator {
     height: 1px;
     background-color: {c['border']};
     margin: 4px 8px;
-}}
+}
 
-QCheckBox, QRadioButton {{ spacing: 10px; color: {c['text']}; background: transparent; }}
+QCheckBox, QRadioButton {
+    spacing: 10px;
+    color: {c['text']};
+    background: transparent;
+    border: 2px solid transparent;
+    border-radius: 6px;
+    padding: 2px 4px;
+}
+QCheckBox:focus, QRadioButton:focus {
+    outline: none;
+    border: 2px solid {c['primary']};
+}
 {check}
 QToolTip {{
     background-color: {c['surface']}; color: {c['text']};
