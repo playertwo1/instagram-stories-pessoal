@@ -5,9 +5,9 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 from .core.config import get_runtime_config
 from .core.queries import sha256_file

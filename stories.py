@@ -15,48 +15,89 @@ import os
 import shutil
 import sqlite3
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from stories_app.core.config import (
     RuntimeConfig,
     build_runtime_config,
-    current_profile_name as _core_current_profile_name,
-    local_now as _core_local_now,
-    now_utc as _core_now_utc,
     runtime_config_from_stories,
     set_runtime_config,
 )
+from stories_app.core.config import (
+    current_profile_name as _core_current_profile_name,
+)
+from stories_app.core.config import (
+    local_now as _core_local_now,
+)
+from stories_app.core.config import (
+    now_utc as _core_now_utc,
+)
 from stories_app.core.media import (
     extract_rotation as _core_extract_rotation,
+)
+from stories_app.core.media import (
     make_thumbnail as _core_make_thumbnail,
+)
+from stories_app.core.media import (
     media_probe as _core_media_probe,
+)
+from stories_app.core.media import (
     media_validate as _core_media_validate,
+)
+from stories_app.core.media import (
     video_display_dimensions as _core_video_display_dimensions,
 )
 from stories_app.core.publish import (
     auth_client as _core_auth_client,
+)
+from stories_app.core.publish import (
     execute_staged_publish,
     resolve_uncertain_attempt,
 )
 from stories_app.core.queries import (
     claim_one as _core_claim_one,
+)
+from stories_app.core.queries import (
     current_cycle as _core_current_cycle,
+)
+from stories_app.core.queries import (
     database as _core_database,
+)
+from stories_app.core.queries import (
     ensure_cycle as _core_ensure_cycle,
+)
+from stories_app.core.queries import (
     finish_cycle_if_done as _core_finish_cycle_if_done,
+)
+from stories_app.core.queries import (
     get_pause_until as _core_get_pause_until,
+)
+from stories_app.core.queries import (
     mark_result as _core_mark_result,
+)
+from stories_app.core.queries import (
     next_video as _core_next_video,
+)
+from stories_app.core.queries import (
     sha256_file as _core_sha256_file,
+)
+from stories_app.core.queries import (
     utc_to_local_day as _core_utc_to_local_day,
 )
 from stories_app.core.sync import (
     record_sync_status as _core_record_sync_status,
+)
+from stories_app.core.sync import (
     run_sync_sequence,
+)
+from stories_app.core.sync import (
     sync_drive as _core_sync_drive,
+)
+from stories_app.core.sync import (
     sync_files as _core_sync_files,
 )
+
 # A bandeja abre no login com o PATH da sessão; ferramentas instaladas depois (winget) ficariam invisíveis.
 from stories_app.tools import hide_child_consoles as _hide_child_consoles
 from stories_app.tools import refresh_path as _refresh_tools_path
@@ -231,7 +272,7 @@ def publish(conn: sqlite3.Connection, scheduled: bool, *, cl_factory=None) -> No
         reraise=True,
     )
     start_day = moment.date().isoformat()
-    start_utc = moment.astimezone(timezone.utc).isoformat(timespec='seconds')
+    start_utc = moment.astimezone(UTC).isoformat(timespec='seconds')
     claim = claim_one(conn, start_day, scheduled=scheduled, started_at=start_utc)
     if claim is None:
         print('Sem publicação pendente hoje (ou rodada sem vídeos).')
@@ -239,7 +280,6 @@ def publish(conn: sqlite3.Connection, scheduled: bool, *, cl_factory=None) -> No
     attempt_id, item = claim
     source = cfg.video_dir / item['filename']
     print(f'Tentativa {attempt_id}: ciclo {item["cycle_id"]}, arquivo {source.name}')
-
     result = execute_staged_publish(
         conn,
         attempt_id=attempt_id,
@@ -363,7 +403,11 @@ def doctor() -> bool:
     for binary in ['rclone', 'ffmpeg', 'ffprobe']:
         checks.append((binary + ' no PATH', shutil.which(binary) is not None))
     try:
-        import instagrapi, keyring, filelock, dotenv, tzdata  # noqa: F401
+        import dotenv  # noqa: F401
+        import filelock  # noqa: F401
+        import instagrapi  # noqa: F401
+        import keyring
+        import tzdata  # noqa: F401
         checks.append(('Dependências Python instaladas', True))
     except ImportError:
         checks.append(('Dependências Python instaladas', False))
@@ -373,7 +417,7 @@ def doctor() -> bool:
         try:
             import keyring
             checks.append(('Senha no cofre do usuário atual', bool(keyring.get_password('InstagramStoriesPessoal', user))))
-        except Exception:
+        except Exception:  # noqa: BLE001  # diagnostic: keyring backend errors report missing password
             checks.append(('Senha no cofre do usuário atual', False))
     for name, ok in checks:
         print(('  [OK]   ' if ok else '  [FALTA]') + ' ' + name)
@@ -484,13 +528,13 @@ def main() -> None:
                 print(f'Estado: {snap["tray_label"]} | Rodada: {snap["cycle"]["id"] if snap["cycle"] else "não definida"}')
         elif args.command == 'pause':
             from stories_app.engine import set_pause_until
-            res = set_pause_until(conn, args.until)
-            print(f'Pausado até {res["pause_until_day"]}. Próximo disparo previsto: {res["next_eligible_local"]}.')
+            pause_res = set_pause_until(conn, args.until)
+            print(f'Pausado até {pause_res["pause_until_day"]}. Próximo disparo previsto: {pause_res["next_eligible_local"]}.')
         elif args.command == 'resume':
             from stories_app.engine import clear_pause
             clear_pause(conn)
             print('Agendamento retomado (nenhum vídeo publicado pela retomada).')
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001  # boundary: CLI top-level error handler
         print(f'ERRO: {exc}', file=sys.stderr)
         sys.exit(1)
     finally:

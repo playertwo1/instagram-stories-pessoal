@@ -1,7 +1,6 @@
 """Testes unitários da camada compartilhada stories_app/core/ e garantias arquiteturais."""
 from __future__ import annotations
 
-import itertools
 import subprocess
 import sys
 import tempfile
@@ -29,21 +28,22 @@ from stories_app.core import (
     format_local_dt,
     format_local_hhmm,
     has_posted_for_day,
-    inspect_media_file as core_inspect_media_file,
-    media_probe_and_validate,
     media_validate,
     parse_utc_iso_to_local,
-    resolve_uncertain_attempt,
     run_sync_sequence,
-    sha256_file,
     sync_files,
+)
+from stories_app.core import (
+    inspect_media_file as core_inspect_media_file,
 )
 from stories_app.engine import (
     Clock,
     get_dashboard_snapshot,
-    inspect_media_file as engine_inspect_media_file,
     publish_confirmed,
     resolve_attempt,
+)
+from stories_app.engine import (
+    inspect_media_file as engine_inspect_media_file,
 )
 
 TZ = ZoneInfo('America/Sao_Paulo')
@@ -74,12 +74,6 @@ def _make_config(tmp: Path) -> RuntimeConfig:
 
 class ImportIsolationTests(unittest.TestCase):
     def test_import_order_independence_and_no_circular_or_ui_deps(self):
-        modules = [
-            'stories_app.core',
-            'stories_app.engine',
-            'stories_app.settings_store',
-            'stories',
-        ]
         repo_root = str(Path(__file__).resolve().parents[1])
         # Testa várias permutações (incluindo todas as ordens começando por cada módulo).
         orders = [
@@ -92,6 +86,7 @@ class ImportIsolationTests(unittest.TestCase):
             code = '; '.join(f'import {m}' for m in order)
             res = subprocess.run(
                 [sys.executable, '-c', f'import sys; sys.path.insert(0, {repo_root!r}); {code}'],
+                check=False,
                 capture_output=True,
                 text=True,
                 timeout=30,
@@ -105,7 +100,7 @@ class ImportIsolationTests(unittest.TestCase):
             'assert "stories" not in sys.modules, "stories foi importado indevidamente"; '
             'assert "PySide6" not in sys.modules, "PySide6 foi importado indevidamente"'
         )
-        res = subprocess.run([sys.executable, '-c', check_code], capture_output=True, text=True, timeout=30)
+        res = subprocess.run([sys.executable, '-c', check_code], check=False, capture_output=True, text=True, timeout=30)
         self.assertEqual(res.returncode, 0, res.stderr)
 
 

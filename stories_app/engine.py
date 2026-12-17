@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import sqlite3
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
-from typing import Callable
 from zoneinfo import ZoneInfo
 
 from filelock import FileLock
@@ -15,20 +15,31 @@ from .core.config import (
     RuntimeConfig,
     current_profile_name,
     get_runtime_config,
-    local_now as _core_local_now,
     runtime_config_from_stories,
+)
+from .core.config import (
+    local_now as _core_local_now,
 )
 from .core.media import (
     inspect_media_file as _core_inspect_media_file,
+)
+from .core.media import (
     make_thumbnail as _core_make_thumbnail,
+)
+from .core.media import (
     media_probe as _core_media_probe,
+)
+from .core.media import (
     media_probe_and_validate as _core_media_probe_and_validate,
 )
 from .core.publish import (
     PublishResult,
-    auth_client as _core_auth_client,
+    StoryUploadClient,
     execute_staged_publish,
     resolve_uncertain_attempt,
+)
+from .core.publish import (
+    auth_client as _core_auth_client,
 )
 from .core.queries import (
     claim_one,
@@ -41,7 +52,15 @@ from .core.queries import (
     next_video,
     sha256_file,
 )
-from .core.sync import run_sync_sequence, sync_drive as _core_sync_drive, sync_files as _core_sync_files
+from .core.sync import (
+    run_sync_sequence,
+)
+from .core.sync import (
+    sync_drive as _core_sync_drive,
+)
+from .core.sync import (
+    sync_files as _core_sync_files,
+)
 from .sanitizer import classify_error, sanitize_text
 from .scheduler_info import get_start_with_windows, inspect_windows_task
 
@@ -85,7 +104,7 @@ def _resolve_make_thumbnail_fn(config: RuntimeConfig) -> Callable[..., Path]:
     return lambda p, output_path=None: _core_make_thumbnail(p, output_path=output_path, config=config)
 
 
-def _resolve_auth_client_fn(config: RuntimeConfig) -> Callable[[], object]:
+def _resolve_auth_client_fn(config: RuntimeConfig) -> Callable[[], StoryUploadClient]:
     stories_mod = _loaded_stories_module()
     if stories_mod is not None:
         return stories_mod.auth_client
@@ -114,7 +133,7 @@ class Clock:
         return dt
 
     def utc_now_iso(self) -> str:
-        return self.local_now().astimezone(timezone.utc).isoformat(timespec='seconds')
+        return self.local_now().astimezone(UTC).isoformat(timespec='seconds')
 
 
 def _format_local_dt(iso_utc: str | None, tz_name: str) -> str | None:
@@ -145,8 +164,7 @@ def compute_next_scheduled_run(
         candidate_date = candidate_date + timedelta(days=1)
     if pause_until_day:
         resume_d = date.fromisoformat(pause_until_day)
-        if candidate_date < resume_d:
-            candidate_date = resume_d
+        candidate_date = max(candidate_date, resume_d)
     tz = timezone_name or _resolve_config().timezone
     return datetime.combine(candidate_date, time(hour, minute), tzinfo=ZoneInfo(tz))
 
@@ -895,7 +913,7 @@ def publish_confirmed(
     do_sync: bool = False,
     drive_sync_fn: Callable[[], None] | None = None,
     uploader: Callable[[Path, Path, str], object] | None = None,
-    cl_factory: Callable[[], object] | None = None,
+    cl_factory: Callable[[], StoryUploadClient] | None = None,
     clock: Clock | None = None,
     video_dir: Path | None = None,
     work_dir: Path | None = None,

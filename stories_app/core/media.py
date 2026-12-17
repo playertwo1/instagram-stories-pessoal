@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import json
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
 from stories_app.sanitizer import sanitize_text
 
@@ -48,6 +48,7 @@ def media_probe(path: Path) -> dict:
             'json',
             str(path),
         ],
+        check=False,
         capture_output=True,
         text=True,
         timeout=35,
@@ -91,7 +92,7 @@ def media_probe_and_validate(
     try:
         data = probe_data if probe_data is not None else (probe_fn or media_probe)(path)
         return data, validate_probe_data(data, path=path)
-    except Exception as exc:
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         return None, [str(exc)]
 
 
@@ -187,7 +188,7 @@ def inspect_media_file(
             'summary': summary,
             'needs_framing': orientation != 'vertical',
         }
-    except Exception as exc:
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         msg = sanitize_text(str(exc))
         return {
             'checked': True,

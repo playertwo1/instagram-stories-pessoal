@@ -6,19 +6,35 @@ import os
 import shutil
 import sqlite3
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Callable
+from typing import Protocol
 
 from stories_app.sanitizer import classify_error
 
 from .config import RuntimeConfig, get_runtime_config, local_now, now_utc
-from .media import make_thumbnail, media_probe, media_probe_and_validate, video_display_dimensions
+from .media import (
+    make_thumbnail,
+    media_probe,
+    media_probe_and_validate,
+    video_display_dimensions,
+)
 from .queries import find_resolvable_attempt, mark_result, sha256_file
 
 RESOLUTION_NOTE_POSTED = 'Confirmado manualmente após verificação no aplicativo'
 RESOLUTION_NOTE_NOT_POSTED = 'Confirmado manualmente como não publicado'
+
+
+class StoryUploadClient(Protocol):
+    def video_upload_to_story(
+        self,
+        path: Path,
+        *,
+        thumbnail: Path | None = None,
+        resize_mode: str = ...,
+    ) -> object: ...
 
 
 @dataclass
@@ -54,7 +70,9 @@ def auth_client(*, interactive: bool = False, config: RuntimeConfig | None = Non
     password = keyring.get_password('InstagramStoriesPessoal', username)
     if not password:
         raise RuntimeError('Senha ausente no Gerenciador de Credenciais. Execute set-password.')
-    from instagrapi import Client  # carregamento tardio permite simular sem acessar Instagram
+    from instagrapi import (
+        Client,  # carregamento tardio permite simular sem acessar Instagram
+    )
     from instagrapi.exceptions import TwoFactorRequired
 
     cl = Client()
@@ -95,8 +113,8 @@ def execute_staged_publish(
     thumbnail_fn: Callable[..., Path] | None = None,
     sha256_fn: Callable[[Path], str] | None = None,
     uploader: Callable[[Path, Path, str], object] | None = None,
-    cl_factory: Callable[[], object] | None = None,
-    auth_client_fn: Callable[[], object] | None = None,
+    cl_factory: Callable[[], StoryUploadClient] | None = None,
+    auth_client_fn: Callable[[], StoryUploadClient] | None = None,
 ) -> PublishResult:
     """Executa staging, verificação SHA-256, validação em passagem única, upload e transição de estado."""
     cfg = config or get_runtime_config()
@@ -108,7 +126,7 @@ def execute_staged_publish(
     probe = probe_fn or media_probe
     make_thumb = thumbnail_fn or (lambda p, output_path=None: make_thumbnail(p, output_path=output_path, config=cfg))
 
-    cl = None
+    cl: StoryUploadClient | None = None
     try:
         shutil.copy2(upload_source, staged)
         if hash_fn(staged) != expected_sha256:
@@ -128,9 +146,9 @@ def execute_staged_publish(
                 cl = auth_client_fn()
             else:
                 cl = auth_client(config=cfg)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001  # boundary: pre-upload preparation/auth failure must mark attempt failed
         code, msg = classify_error(exc)
-        fin_utc = now_loc_fn().astimezone(timezone.utc).isoformat(timespec='seconds')
+        fin_utc = now_loc_fn().astimezone(UTC).isoformat(timespec='seconds')
         mark_result(conn, attempt_id, 'failed', error=msg, finished_at=fin_utc, timezone_name=cfg.timezone)
         staged.unlink(missing_ok=True)
         return PublishResult(
@@ -148,11 +166,12 @@ def execute_staged_publish(
         if uploader is not None:
             story = uploader(staged, thumbnail, resize_mode)
         else:
+            assert cl is not None
             story = cl.video_upload_to_story(staged, thumbnail=thumbnail, resize_mode=resize_mode)
         pk = str(getattr(story, 'pk', '') or '')
         if not pk:
             raise RuntimeError('A biblioteca não confirmou o identificador do Story.')
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001  # boundary: uncertain upload result must never auto-retry
         # Não refazer upload automaticamente: o servidor pode ter publicado apesar do erro.
         end_loc = now_loc_fn()
         end_day = end_loc.date().isoformat()
@@ -164,7 +183,7 @@ def execute_staged_publish(
             'unknown',
             error=msg,
             plausible_end_day=plausible_end,
-            finished_at=end_loc.astimezone(timezone.utc).isoformat(timespec='seconds'),
+            finished_at=end_loc.astimezone(UTC).isoformat(timespec='seconds'),
             timezone_name=cfg.timezone,
         )
         return PublishResult(
@@ -179,7 +198,7 @@ def execute_staged_publish(
         )
 
     obs_loc = now_loc_fn()
-    obs_utc = obs_loc.astimezone(timezone.utc).isoformat(timespec='seconds')
+    obs_utc = obs_loc.astimezone(UTC).isoformat(timespec='seconds')
     mark_result(
         conn,
         attempt_id,

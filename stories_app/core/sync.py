@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import sqlite3
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 from stories_app.sanitizer import classify_error
 
@@ -51,7 +51,7 @@ def sync_drive(config: RuntimeConfig | None = None) -> None:
         '--fast-list',
     ]
     try:
-        result = subprocess.run(cmd, text=True, capture_output=True, timeout=1800)
+        result = subprocess.run(cmd, check=False, text=True, capture_output=True, timeout=1800)
     except FileNotFoundError as exc:
         raise RuntimeError('rclone não encontrado. Instale e coloque rclone.exe no PATH.') from exc
     except subprocess.TimeoutExpired as exc:

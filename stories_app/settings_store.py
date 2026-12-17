@@ -7,8 +7,8 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 KEYRING_SERVICE = 'InstagramStoriesPessoal'
@@ -127,7 +127,7 @@ def has_password(username: str, *, get: Callable[[str, str], str | None] | None 
 
             get = keyring.get_password
         return bool(get(KEYRING_SERVICE, username))
-    except Exception:
+    except Exception:  # noqa: BLE001  # boundary: keyring backend errors mean password unavailable
         return False
 
 

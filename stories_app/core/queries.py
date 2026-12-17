@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 import sqlite3
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -29,19 +29,19 @@ def parse_utc_iso_to_local(iso_utc: str | None, tz_name: str) -> datetime | None
     if not iso_utc:
         return None
     try:
-        dt = datetime.fromisoformat(iso_utc.replace('Z', '+00:00'))
+        dt = datetime.fromisoformat(iso_utc)
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
+            dt = dt.replace(tzinfo=UTC)
         return dt.astimezone(ZoneInfo(tz_name))
-    except Exception:
+    except (ValueError, TypeError, KeyError):
         return None
 
 
 def utc_to_local_day(iso_utc: str, tz_name: str | None = None) -> str:
     tz = tz_name or get_runtime_config().timezone
-    dt = datetime.fromisoformat(iso_utc.replace('Z', '+00:00'))
+    dt = datetime.fromisoformat(iso_utc)
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     return dt.astimezone(ZoneInfo(tz)).date().isoformat()
 
 

@@ -5,7 +5,7 @@ import os
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -157,7 +157,7 @@ def update_runtime_config(values: Mapping[str, str], *, config: RuntimeConfig | 
 
 
 def now_utc() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec='seconds')
+    return datetime.now(UTC).isoformat(timespec='seconds')
 
 
 def local_now(tz_name: str | None = None) -> datetime:

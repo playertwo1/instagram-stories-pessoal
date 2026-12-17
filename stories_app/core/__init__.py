@@ -54,7 +54,13 @@ from .queries import (
     sha256_file,
     utc_to_local_day,
 )
-from .sync import SyncResult, record_sync_status, run_sync_sequence, sync_drive, sync_files
+from .sync import (
+    SyncResult,
+    record_sync_status,
+    run_sync_sequence,
+    sync_drive,
+    sync_files,
+)
 
 __all__ = [
     'ALREADY_POSTED_FOR_DAY_ALIASED_SQL',

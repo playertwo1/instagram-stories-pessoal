@@ -22,7 +22,11 @@ from stories_app.engine import (
     publish_confirmed,
     set_pause_until,
 )
-from stories_app.framing import cleanup_abandoned_copies, compute_crop_rect, render_framed_copy
+from stories_app.framing import (
+    cleanup_abandoned_copies,
+    compute_crop_rect,
+    render_framed_copy,
+)
 
 TZ = ZoneInfo('America/Sao_Paulo')
 FIXTURES_PATH = Path(__file__).resolve().parent / 'fixtures' / 'cenarios.json'
@@ -58,11 +62,12 @@ def _gen_synthetic_clip(
     if rotate_meta is not None:
         raw_tmp = dest.with_name(dest.stem + '_raw.mp4')
         cmd.append(str(raw_tmp))
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        res = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=30)
         if res.returncode != 0:
             raise RuntimeError(f'ffmpeg falhou ao gerar fixture: {res.stderr}')
         res2 = subprocess.run(
             ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-display_rotation', str(rotate_meta), '-i', str(raw_tmp), '-c', 'copy', str(dest)],
+            check=False,
             capture_output=True,
             text=True,
             timeout=30,
@@ -72,7 +77,7 @@ def _gen_synthetic_clip(
             raise RuntimeError(f'ffmpeg falhou ao aplicar display_rotation: {res2.stderr}')
         return dest
     cmd.append(str(dest))
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    res = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=30)
     if res.returncode != 0:
         raise RuntimeError(f'ffmpeg falhou ao gerar fixture: {res.stderr}')
     return dest
@@ -649,6 +654,8 @@ class V2FeaturesTests(unittest.TestCase):
             finally:
                 c.close()
 
+        thread_errors: list[Exception] = []
+
         def t_manual():
             c = stories.database(self.db_path)
             try:
@@ -664,8 +671,8 @@ class V2FeaturesTests(unittest.TestCase):
                     thumb_dir=self.tdir,
                     lock_path=self.lock_path,
                 )
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001  # concurrency test records lock/race errors without aborting join
+                thread_errors.append(exc)
             finally:
                 c.close()
 
@@ -676,8 +683,8 @@ class V2FeaturesTests(unittest.TestCase):
                 from filelock import FileLock
                 with FileLock(str(self.lock_path), timeout=5):
                     stories.publish(c, scheduled=True, cl_factory=lambda: FakeCl())
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001  # concurrency test records lock/race errors without aborting join
+                thread_errors.append(exc)
             finally:
                 c.close()
 
