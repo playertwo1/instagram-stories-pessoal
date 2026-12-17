@@ -267,6 +267,23 @@ def _format_origin(origin: str | None) -> tuple[str, str]:
     return 'legacy', 'Legado'
 
 
+def _summarize_attempt_metadata(row: sqlite3.Row | None, tz_name: str) -> dict | None:
+    if row is None:
+        return None
+    origin_code, _ = _format_origin(row['origin'])
+    err_code, _ = classify_error(row['error']) if row['error'] else (None, '')
+    return {
+        'id': row['id'],
+        'status': row['status'],
+        'origin': origin_code,
+        'effective_day': row['observed_local_day'] or row['local_day'],
+        'local_day': row['local_day'],
+        'observed_hhmm': _format_local_hhmm(row['observed_at'], tz_name),
+        'started_hhmm': _format_local_hhmm(row['started_at'], tz_name),
+        'error_code': err_code,
+    }
+
+
 def _format_attempt_status(status: str) -> str:
     return {
         'posted': 'Publicado',
@@ -455,6 +472,19 @@ def get_dashboard_snapshot(
            ORDER BY a.id DESC LIMIT 1'''
     ).fetchone()
     today_posted_row = pipeline.find_posted_attempt_for_day(conn, today, include_filename=True)
+    latest_attempt_row = conn.execute(
+        '''SELECT a.*
+           FROM attempts a
+           ORDER BY a.id DESC LIMIT 1'''
+    ).fetchone()
+    today_scheduled_row = conn.execute(
+        '''SELECT a.*
+           FROM attempts a
+           WHERE LOWER(COALESCE(a.origin, '')) = 'scheduled'
+             AND COALESCE(a.observed_local_day, a.local_day) = ?
+           ORDER BY a.id DESC LIMIT 1''',
+        (today,),
+    ).fetchone()
 
     history_items = []
     for r in hist_rows:
@@ -610,6 +640,10 @@ def get_dashboard_snapshot(
             'total': total_history,
             'status_filter': status_filter or 'all',
             'date_filter': date_filter,
+        },
+        'attempt_summary': {
+            'latest': _summarize_attempt_metadata(latest_attempt_row, tz_name),
+            'today_scheduled': _summarize_attempt_metadata(today_scheduled_row, tz_name),
         },
         'schedule': schedule,
         'pause': pause,
@@ -910,12 +944,20 @@ class IncidentTracker:
         found = [i for i in (self._detect_incident(snapshot), self._detect_scheduled_result(snapshot)) if i]
         return found
 
+    @staticmethod
+    def _unfiltered_attempt(snapshot: dict, key: str) -> dict | None:
+        summary = snapshot.get('attempt_summary')
+        if isinstance(summary, dict):
+            attempt = summary.get(key)
+            return attempt if isinstance(attempt, dict) else None
+        items = (snapshot.get('history') or {}).get('items') or []
+        return items[0] if items else None
+
     def _detect_scheduled_result(self, snapshot: dict) -> tuple[str, str, str, str, str] | None:
         """Envio automático de hoje terminou: avisa uma vez (a tarefa roda sem janela)."""
-        items = (snapshot.get('history') or {}).get('items') or []
-        if not items:
+        latest = self._unfiltered_attempt(snapshot, 'today_scheduled')
+        if not latest:
             return None
-        latest = items[0]
         today = self.clock.local_now().date().isoformat()
         if latest.get('origin') != 'scheduled' or (latest.get('effective_day') or latest.get('local_day')) != today:
             return None
@@ -951,9 +993,8 @@ class IncidentTracker:
                 'queue',
             )
         # Verifica sessão expirada confirmada no último erro de tentativa
-        items = (snapshot.get('history') or {}).get('items') or []
-        if items and items[0].get('error_code') in ('session_expired', 'two_factor_required', 'challenge_required'):
-            latest = items[0]
+        latest = self._unfiltered_attempt(snapshot, 'latest')
+        if latest and latest.get('error_code') in ('session_expired', 'two_factor_required', 'challenge_required'):
             return (
                 f'session:{latest["id"]}:{latest["error_code"]}',
                 'session_expired',
