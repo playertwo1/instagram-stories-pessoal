@@ -10,175 +10,277 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import hashlib
 import json
 import os
+import secrets
 import shutil
 import sqlite3
+import subprocess
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
-from stories_app.core.config import (
-    RuntimeConfig,
-    build_runtime_config,
-    runtime_config_from_stories,
-    set_runtime_config,
-)
-from stories_app.core.config import (
-    current_profile_name as _core_current_profile_name,
-)
-from stories_app.core.config import (
-    local_now as _core_local_now,
-)
-from stories_app.core.config import (
-    now_utc as _core_now_utc,
-)
-from stories_app.core.media import (
-    extract_rotation as _core_extract_rotation,
-)
-from stories_app.core.media import (
-    make_thumbnail as _core_make_thumbnail,
-)
-from stories_app.core.media import (
-    media_probe as _core_media_probe,
-)
-from stories_app.core.media import (
-    media_validate as _core_media_validate,
-)
-from stories_app.core.media import (
-    video_display_dimensions as _core_video_display_dimensions,
-)
-from stories_app.core.publish import (
-    auth_client as _core_auth_client,
-)
-from stories_app.core.publish import (
-    execute_staged_publish,
-    resolve_uncertain_attempt,
-)
-from stories_app.core.queries import (
-    claim_one as _core_claim_one,
-)
-from stories_app.core.queries import (
-    current_cycle as _core_current_cycle,
-)
-from stories_app.core.queries import (
-    database as _core_database,
-)
-from stories_app.core.queries import (
-    ensure_cycle as _core_ensure_cycle,
-)
-from stories_app.core.queries import (
-    finish_cycle_if_done as _core_finish_cycle_if_done,
-)
-from stories_app.core.queries import (
-    get_pause_until as _core_get_pause_until,
-)
-from stories_app.core.queries import (
-    mark_result as _core_mark_result,
-)
-from stories_app.core.queries import (
-    next_video as _core_next_video,
-)
-from stories_app.core.queries import (
-    sha256_file as _core_sha256_file,
-)
-from stories_app.core.queries import (
-    utc_to_local_day as _core_utc_to_local_day,
-)
-from stories_app.core.sync import (
-    record_sync_status as _core_record_sync_status,
-)
-from stories_app.core.sync import (
-    run_sync_sequence,
-)
-from stories_app.core.sync import (
-    sync_drive as _core_sync_drive,
-)
-from stories_app.core.sync import (
-    sync_files as _core_sync_files,
-)
-
-# A bandeja abre no login com o PATH da sessão; ferramentas instaladas depois (winget) ficariam invisíveis.
-from stories_app.tools import hide_child_consoles as _hide_child_consoles
-from stories_app.tools import refresh_path as _refresh_tools_path
+from dotenv import load_dotenv
 
 ROOT = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
-_INITIAL_CONFIG = set_runtime_config(build_runtime_config(root=ROOT, load_dotenv_file=True))
+load_dotenv(ROOT / '.env')
+# A bandeja abre no login com o PATH da sessão; ferramentas instaladas depois (winget) ficariam invisíveis.
+from stories_app import pipeline  # noqa: E402
+from stories_app.tools import hide_child_consoles as _hide_child_consoles  # noqa: E402
+from stories_app.tools import refresh_path as _refresh_tools_path  # noqa: E402
 
 _refresh_tools_path(ROOT)
 _hide_child_consoles()
-
 # Diretório fixo: rclone sync apaga arquivos do DESTINO ausentes no Drive.
 # Nunca apontar o cache para uma pasta pessoal!
-VIDEO_DIR = _INITIAL_CONFIG.video_dir
-STATE_DIR = _INITIAL_CONFIG.state_dir
-WORK_DIR = _INITIAL_CONFIG.work_dir
-DRIVE_ENABLED = _INITIAL_CONFIG.drive_enabled
-DRIVE_REMOTE = _INITIAL_CONFIG.drive_remote
-DB_PATH = _INITIAL_CONFIG.db_path
-SESSION_PATH = _INITIAL_CONFIG.session_path
-THUMB_PATH = _INITIAL_CONFIG.thumb_path
-TIMEZONE = _INITIAL_CONFIG.timezone
-POST_TIME = _INITIAL_CONFIG.post_time
-
-
-def current_runtime_config() -> RuntimeConfig:
-    """Constrói RuntimeConfig refletindo atributos atuais do módulo (inclui patches de testes)."""
-    return runtime_config_from_stories(sys.modules[__name__])
+VIDEO_DIR = ROOT / 'data' / 'cache'
+STATE_DIR = ROOT / 'state'
+WORK_DIR = STATE_DIR / 'work'
+DRIVE_ENABLED = os.getenv('DRIVE_ENABLED', 'true').lower() in ('1', 'true', 'yes')
+DRIVE_REMOTE = os.getenv('DRIVE_REMOTE', 'gdrive:InstagramStories/Entrada')
+DB_PATH = STATE_DIR / 'stories.sqlite3'
+SESSION_PATH = STATE_DIR / 'session.json'
+THUMB_PATH = STATE_DIR / 'thumbnail.jpg'
+TIMEZONE = os.getenv('TIMEZONE', 'America/Sao_Paulo')
+POST_TIME = os.getenv('POST_TIME', '09:00')
 
 
 def now_utc() -> str:
-    return _core_now_utc()
+    return datetime.now(UTC).isoformat(timespec='seconds')
 
 
 def local_now() -> datetime:
-    return _core_local_now(TIMEZONE)
+    return datetime.now(ZoneInfo(TIMEZONE))
 
 
 def utc_to_local_day(iso_utc: str, tz_name: str | None = None) -> str:
-    return _core_utc_to_local_day(iso_utc, tz_name or TIMEZONE)
+    dt = datetime.fromisoformat(iso_utc)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(ZoneInfo(tz_name or TIMEZONE)).date().isoformat()
 
 
 def current_profile_name() -> str:
-    return _core_current_profile_name()
+    return os.getenv('IG_USERNAME', '').strip() or 'default'
 
 
 def sha256_file(path: Path) -> str:
-    return _core_sha256_file(path)
+    digest = hashlib.sha256()
+    with path.open('rb') as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def database(path: Path | None = None) -> sqlite3.Connection:
-    return _core_database(path=path, config=current_runtime_config())
+    db_file = path or DB_PATH
+    db_file.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_file), timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute('PRAGMA foreign_keys = ON')
+    conn.execute('PRAGMA busy_timeout = 30000')
+    conn.executescript('''
+        CREATE TABLE IF NOT EXISTS videos (
+            id INTEGER PRIMARY KEY,
+            sha256 TEXT NOT NULL UNIQUE,
+            filename TEXT NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1,
+            first_seen_at TEXT NOT NULL,
+            file_size INTEGER,
+            mtime_ns INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS cycles (
+            id INTEGER PRIMARY KEY,
+            started_at TEXT NOT NULL,
+            completed_at TEXT
+        );
+        CREATE TABLE IF NOT EXISTS cycle_items (
+            cycle_id INTEGER NOT NULL REFERENCES cycles(id),
+            video_id INTEGER NOT NULL REFERENCES videos(id),
+            position INTEGER NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('pending','claimed','posted','skipped')),
+            posted_at TEXT,
+            PRIMARY KEY(cycle_id, video_id)
+        );
+        CREATE TABLE IF NOT EXISTS attempts (
+            id INTEGER PRIMARY KEY,
+            local_day TEXT NOT NULL,
+            cycle_id INTEGER NOT NULL,
+            video_id INTEGER NOT NULL,
+            status TEXT NOT NULL CHECK(status IN ('claimed','posted','failed','unknown')),
+            started_at TEXT NOT NULL,
+            finished_at TEXT,
+            story_pk TEXT,
+            error TEXT
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_one_active_post_per_day
+        ON attempts(local_day) WHERE status IN ('claimed', 'posted', 'unknown');
+        CREATE TABLE IF NOT EXISTS profile_settings (
+            profile TEXT PRIMARY KEY,
+            pause_until_day TEXT,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS ui_incidents (
+            incident_key TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            first_seen_at TEXT NOT NULL,
+            notified_at TEXT
+        );
+        CREATE TABLE IF NOT EXISTS sync_metadata (
+            id INTEGER PRIMARY KEY CHECK(id = 1),
+            last_attempt_at TEXT,
+            last_success_at TEXT,
+            last_error TEXT,
+            stale INTEGER NOT NULL DEFAULT 0
+        );
+    ''')
+    existing_video_cols = {row['name'] for row in conn.execute('PRAGMA table_info(videos)').fetchall()}
+    video_migrations = [
+        ('file_size', 'INTEGER'),
+        ('mtime_ns', 'INTEGER'),
+    ]
+    for col_name, col_def in video_migrations:
+        if col_name not in existing_video_cols:
+            conn.execute(f'ALTER TABLE videos ADD COLUMN {col_name} {col_def}')
+    existing_cols = {row['name'] for row in conn.execute('PRAGMA table_info(attempts)').fetchall()}
+    migrations = [
+        ('origin', "TEXT NOT NULL DEFAULT 'legacy'"),
+        ('observed_at', 'TEXT'),
+        ('observed_local_day', 'TEXT'),
+        ('plausible_end_day', 'TEXT'),
+        ('resolved_at', 'TEXT'),
+        ('resolution_note', 'TEXT'),
+        ('framed_copy_sha256', 'TEXT'),
+        ('framing_mode', 'TEXT'),
+    ]
+    for col_name, col_def in migrations:
+        if col_name not in existing_cols:
+            conn.execute(f'ALTER TABLE attempts ADD COLUMN {col_name} {col_def}')
+    conn.execute('''
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_one_posted_per_observed_day
+        ON attempts(observed_local_day)
+        WHERE status = 'posted' AND observed_local_day IS NOT NULL
+    ''')
+    conn.commit()
+    return conn
 
 
 def current_cycle(conn: sqlite3.Connection) -> int | None:
-    return _core_current_cycle(conn)
+    row = conn.execute('SELECT id FROM cycles WHERE completed_at IS NULL ORDER BY id DESC LIMIT 1').fetchone()
+    return row['id'] if row else None
 
 
 def finish_cycle_if_done(conn: sqlite3.Connection, cycle_id: int) -> None:
-    _core_finish_cycle_if_done(conn, cycle_id)
+    remaining = conn.execute('''SELECT count(*) AS n FROM cycle_items
+        WHERE cycle_id=? AND status IN ('pending', 'claimed')''', (cycle_id,)).fetchone()['n']
+    if remaining == 0:
+        conn.execute('UPDATE cycles SET completed_at=COALESCE(completed_at, ?) WHERE id=?',
+                     (now_utc(), cycle_id))
 
 
 def sync_drive() -> None:
     """Somente Google Drive -> cache reservado. Nunca grava no Drive."""
-    _core_sync_drive(current_runtime_config())
+    if not DRIVE_ENABLED:
+        return
+    if ':' not in DRIVE_REMOTE or not DRIVE_REMOTE.split(':', 1)[1].strip():
+        raise RuntimeError('DRIVE_REMOTE precisa apontar para uma pasta, ex: gdrive:InstagramStories/Entrada')
+    target = VIDEO_DIR.resolve()
+    if target != (ROOT / 'data' / 'cache').resolve():
+        raise RuntimeError('Destino do rclone precisa ser o cache dedicado do projeto.')
+    target.mkdir(parents=True, exist_ok=True)
+    cmd = ['rclone', 'sync', DRIVE_REMOTE, str(target), '--include', '*.mp4',
+           '--include', '*.MP4', '--retries', '1', '--transfers', '2',
+           '--checkers', '4', '--fast-list']
+    try:
+        result = subprocess.run(cmd, check=False, text=True, capture_output=True, timeout=1800)
+    except FileNotFoundError as exc:
+        raise RuntimeError('rclone não encontrado. Instale e coloque rclone.exe no PATH.') from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError('Tempo esgotado ao sincronizar Google Drive.') from exc
+    if result.returncode != 0:
+        raise RuntimeError('Falha no rclone; fila não foi atualizada: ' + result.stderr[-800:])
 
 
 def sync_files(conn: sqlite3.Connection, folder: Path | None = None) -> int:
-    """Inventaria arquivos MP4 e mantém o ciclo atual congelado."""
-    return _core_sync_files(conn, folder=folder, config=current_runtime_config())
+    """Inventaria arquivos MP4 e mantém o ciclo atual congelado.
+
+    Conteúdo novo só entra na próxima rodada, nunca no meio desta.
+    """
+    target_folder = folder or VIDEO_DIR
+    target_folder.mkdir(parents=True, exist_ok=True)
+    files = sorted((p for p in target_folder.iterdir() if p.is_file() and p.suffix.lower() == '.mp4'),
+                   key=lambda p: p.name.lower())
+    existing_rows = conn.execute(
+        'SELECT filename, sha256, file_size, mtime_ns FROM videos ORDER BY active DESC, id DESC'
+    ).fetchall()
+    cached_hashes: dict[tuple[str, int, int], str] = {}
+    for row in existing_rows:
+        if row['file_size'] is not None and row['mtime_ns'] is not None:
+            cached_hashes.setdefault((row['filename'], row['file_size'], row['mtime_ns']), row['sha256'])
+
+    records: list[tuple[str, str, int, int]] = []
+    for path in files:
+        st = os.stat(path)
+        file_size = st.st_size
+        mtime_ns = st.st_mtime_ns
+        digest = cached_hashes.get((path.name, file_size, mtime_ns))
+        if digest is None:
+            digest = sha256_file(path)
+        records.append((digest, path.name, file_size, mtime_ns))
+
+    with conn:
+        conn.execute('UPDATE videos SET active=0')
+        seen_at = now_utc()
+        for digest, filename, file_size, mtime_ns in records:
+            conn.execute('''INSERT INTO videos(sha256, filename, active, first_seen_at, file_size, mtime_ns)
+                VALUES(?,?,1,?,?,?) ON CONFLICT(sha256) DO UPDATE
+                SET filename=excluded.filename,
+                    active=1,
+                    file_size=excluded.file_size,
+                    mtime_ns=excluded.mtime_ns''',
+                (digest, filename, seen_at, file_size, mtime_ns))
+        cycle_id = current_cycle(conn)
+        if cycle_id is not None:
+            conn.execute('''UPDATE cycle_items SET status='skipped'
+                WHERE cycle_id=? AND status='pending' AND video_id IN
+                (SELECT id FROM videos WHERE active=0)''', (cycle_id,))
+            finish_cycle_if_done(conn, cycle_id)
+    return len(files)
 
 
 def ensure_cycle(conn: sqlite3.Connection) -> int | None:
-    return _core_ensure_cycle(conn)
+    current = current_cycle(conn)
+    if current is not None:
+        return current
+    rows = conn.execute('SELECT id FROM videos WHERE active=1 ORDER BY id').fetchall()
+    # Uma nova permutação realmente aleatória, persistida no banco para estabilidade.
+    rows = [row['id'] for row in rows]
+    secrets.SystemRandom().shuffle(rows)
+    if not rows:
+        return None
+    cur = conn.execute('INSERT INTO cycles(started_at) VALUES(?)', (now_utc(),))
+    cycle_id = cur.lastrowid
+    for position, video_id in enumerate(rows, 1):
+        conn.execute('INSERT INTO cycle_items(cycle_id,video_id,position,status) VALUES(?,?,?,\'pending\')',
+                     (cycle_id, video_id, position))
+    return cycle_id
 
 
 def next_video(conn: sqlite3.Connection, cycle_id: int):
-    return _core_next_video(conn, cycle_id)
+    return conn.execute('''SELECT ci.cycle_id, ci.video_id, v.filename, v.sha256, ci.position
+        FROM cycle_items ci JOIN videos v ON v.id=ci.video_id
+        WHERE ci.cycle_id=? AND ci.status='pending' AND v.active=1
+        ORDER BY ci.position LIMIT 1''', (cycle_id,)).fetchone()
 
 
 def get_pause_until(conn: sqlite3.Connection, profile: str | None = None) -> str | None:
-    return _core_get_pause_until(conn, profile=profile)
+    prof = profile or current_profile_name()
+    row = conn.execute('SELECT pause_until_day FROM profile_settings WHERE profile=?', (prof,)).fetchone()
+    if not row or not row['pause_until_day']:
+        return None
+    return str(row['pause_until_day'])
 
 
 def claim_one(
@@ -193,17 +295,57 @@ def claim_one(
     framed_copy_sha256: str | None = None,
     framing_mode: str | None = None,
 ):
-    return _core_claim_one(
-        conn,
-        day,
-        scheduled=scheduled,
-        origin=origin,
-        started_at=started_at,
-        profile=profile,
-        allow_during_pause=allow_during_pause,
-        framed_copy_sha256=framed_copy_sha256,
-        framing_mode=framing_mode,
-    )
+    """Reserva o próximo vídeo. Se a aplicação cair, a reserva bloqueará novos posts
+    até o usuário conferir o Story e resolver o estado incerto.
+    """
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        stuck = conn.execute('''SELECT id, local_day, status FROM attempts
+            WHERE status IN ('claimed', 'unknown') ORDER BY id DESC LIMIT 1''').fetchone()
+        if stuck:
+            raise RuntimeError(f'Publicação {stuck["id"]} ({stuck["local_day"]}) '
+                               f'está {stuck["status"]}. Confira no Instagram e use resolve.')
+        pause_until = get_pause_until(conn, profile=profile)
+        if pause_until and day < pause_until:
+            if scheduled:
+                conn.commit()
+                return None
+            if not allow_during_pause:
+                raise RuntimeError(f'Agendamento pausado até {pause_until}. Confirme explicitamente o envio durante a pausa.')
+        if pipeline.find_posted_attempt_for_day(conn, day) is not None:
+            conn.commit()
+            return None
+        if scheduled and conn.execute(
+            'SELECT 1 FROM attempts WHERE local_day=? OR observed_local_day=? LIMIT 1',
+            (day, day),
+        ).fetchone() is not None:
+            # Uma tentativa automática por dia; login falho não gera loop a cada 10 minutos.
+            conn.commit()
+            return None
+        cycle_id = ensure_cycle(conn)
+        if cycle_id is None:
+            conn.commit()
+            return None
+        item = next_video(conn, cycle_id)
+        if item is None:
+            finish_cycle_if_done(conn, cycle_id)
+            conn.commit()
+            return None
+        resolved_origin = origin or ('scheduled' if scheduled else 'manual')
+        cur = conn.execute(
+            '''INSERT INTO attempts(
+                   local_day, cycle_id, video_id, status, started_at, origin, framed_copy_sha256, framing_mode
+               ) VALUES(?,?,?,'claimed',?,?,?,?)''',
+            (day, cycle_id, item['video_id'], started_at or now_utc(), resolved_origin, framed_copy_sha256, framing_mode),
+        )
+        conn.execute('''UPDATE cycle_items SET status='claimed'
+            WHERE cycle_id=? AND video_id=? AND status='pending' ''',
+            (cycle_id, item['video_id']))
+        conn.commit()
+        return cur.lastrowid, item
+    except Exception:
+        conn.rollback()
+        raise
 
 
 def mark_result(
@@ -220,90 +362,170 @@ def mark_result(
     resolved_at: str | None = None,
     resolution_note: str | None = None,
 ) -> None:
-    _core_mark_result(
-        conn,
-        attempt_id,
-        status,
-        story_pk=story_pk,
-        error=error,
-        observed_at=observed_at,
-        observed_local_day=observed_local_day,
-        plausible_end_day=plausible_end_day,
-        finished_at=finished_at,
-        resolved_at=resolved_at,
-        resolution_note=resolution_note,
-        timezone_name=TIMEZONE,
-    )
+    if status not in ('posted', 'failed', 'unknown'):
+        raise ValueError('Estado inválido')
+    with conn:
+        attempt = conn.execute('SELECT * FROM attempts WHERE id=?', (attempt_id,)).fetchone()
+        if not attempt or attempt['status'] not in ('claimed', 'unknown'):
+            raise ValueError('Tentativa inexistente ou já resolvida')
+        fin_at = finished_at or now_utc()
+        obs_at = attempt['observed_at']
+        obs_day = attempt['observed_local_day']
+        plaus_day = plausible_end_day if plausible_end_day is not None else attempt['plausible_end_day']
+        if status == 'posted' and (observed_at is not None or observed_local_day is not None):
+            obs_at = observed_at or fin_at
+            obs_day = observed_local_day or utc_to_local_day(obs_at)
+        conn.execute(
+            '''UPDATE attempts
+               SET status=?, finished_at=?, story_pk=?, error=?,
+                   observed_at=?, observed_local_day=?, plausible_end_day=?,
+                   resolved_at=COALESCE(?, resolved_at),
+                   resolution_note=COALESCE(?, resolution_note)
+               WHERE id=?''',
+            (
+                status,
+                fin_at,
+                story_pk,
+                (error or '')[:1000],
+                obs_at,
+                obs_day,
+                plaus_day,
+                resolved_at,
+                (resolution_note or '')[:500] if resolution_note is not None else None,
+                attempt_id,
+            ),
+        )
+        if status == 'posted':
+            conn.execute('''UPDATE cycle_items SET status='posted', posted_at=?
+                WHERE cycle_id=? AND video_id=?''',
+                (obs_at or fin_at, attempt['cycle_id'], attempt['video_id']))
+            finish_cycle_if_done(conn, attempt['cycle_id'])
+        elif status == 'failed':
+            conn.execute('''UPDATE cycle_items SET status='pending'
+                WHERE cycle_id=? AND video_id=?''',
+                (attempt['cycle_id'], attempt['video_id']))
+        # unknown mantém 'claimed': nenhuma repetição até resolução manual.
 
 
 def auth_client(*, interactive: bool = False):
-    return _core_auth_client(interactive=interactive, config=current_runtime_config())
+    username = os.getenv('IG_USERNAME', '').strip()
+    if not username:
+        raise RuntimeError('Configure IG_USERNAME no .env (sem arroba).')
+    import keyring
+    password = keyring.get_password('InstagramStoriesPessoal', username)
+    if not password:
+        raise RuntimeError('Senha ausente no Gerenciador de Credenciais. Execute set-password.')
+    from instagrapi import (
+        Client,  # carregamento tardio permite simular sem acessar Instagram
+    )
+    from instagrapi.exceptions import TwoFactorRequired
+    cl = Client()
+    if SESSION_PATH.exists():
+        cl.load_settings(SESSION_PATH)
+    try:
+        cl.login(username, password)
+    except TwoFactorRequired:
+        if not interactive or not sys.stdin.isatty():
+            raise
+        code = getpass.getpass('Código 2FA do Instagram: ').strip()
+        if not code:
+            raise RuntimeError('Código 2FA não informado.')
+        cl.login(username, password, verification_code=code)
+    cl.dump_settings(SESSION_PATH)
+    try:
+        SESSION_PATH.chmod(0o600)
+    except OSError:
+        pass
+    return cl
 
 
 def make_thumbnail(path: Path, output_path: Path | None = None) -> Path:
-    return _core_make_thumbnail(path, output_path=output_path, config=current_runtime_config())
+    dest = output_path or THUMB_PATH
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-i', str(path),
+                        '-frames:v', '1', str(dest)],
+                       check=True, capture_output=True, text=True, timeout=90)
+    except FileNotFoundError as e:
+        raise RuntimeError('FFmpeg não encontrado. Instale FFmpeg e adicione ao PATH.') from e
+    except subprocess.CalledProcessError as e:
+        raise RuntimeError('Erro ao preparar thumbnail: ' + e.stderr[-500:]) from e
+    if not dest.exists() or dest.stat().st_size == 0:
+        raise RuntimeError('Não foi possível extrair um quadro do vídeo.')
+    return dest
 
 
-def record_sync_status(
-    conn: sqlite3.Connection,
-    success: bool,
-    error: str | None = None,
-    *,
-    when_utc: str | None = None,
-) -> None:
-    _core_record_sync_status(conn, success, error=error, when_utc=when_utc)
+def record_sync_status(conn: sqlite3.Connection, success: bool, error: str | None = None, *, when_utc: str | None = None) -> None:
+    ts = when_utc or now_utc()
+    with conn:
+        if success:
+            conn.execute(
+                '''INSERT INTO sync_metadata(id, last_attempt_at, last_success_at, last_error, stale)
+                   VALUES(1, ?, ?, NULL, 0)
+                   ON CONFLICT(id) DO UPDATE SET
+                     last_attempt_at=excluded.last_attempt_at,
+                     last_success_at=excluded.last_success_at,
+                     last_error=NULL,
+                     stale=0''',
+                (ts, ts),
+            )
+        else:
+            conn.execute(
+                '''INSERT INTO sync_metadata(id, last_attempt_at, last_success_at, last_error, stale)
+                   VALUES(1, ?, NULL, ?, 1)
+                   ON CONFLICT(id) DO UPDATE SET
+                     last_attempt_at=excluded.last_attempt_at,
+                     last_error=excluded.last_error,
+                     stale=1''',
+                (ts, (error or '')[:500]),
+            )
 
 
 def publish(conn: sqlite3.Connection, scheduled: bool, *, cl_factory=None) -> None:
-    cfg = current_runtime_config()
     moment = local_now()
     if scheduled:
-        hour, minute = map(int, cfg.post_time.split(':'))
+        hour, minute = map(int, POST_TIME.split(':'))
         if (moment.hour, moment.minute) < (hour, minute):
-            print(f'Ainda não chegou o horário {cfg.post_time} ({cfg.timezone}).')
+            print(f'Ainda não chegou o horário {POST_TIME} ({TIMEZONE}).')
             return
-    run_sync_sequence(
+    pipeline.sync_and_record(
         conn,
-        config=cfg,
-        video_dir=cfg.video_dir,
         drive_sync_fn=sync_drive,
         sync_files_fn=sync_files,
-        sanitize_errors=False,
+        record_sync_status_fn=record_sync_status,
         reraise=True,
     )
-    start_day = moment.date().isoformat()
     start_utc = moment.astimezone(UTC).isoformat(timespec='seconds')
-    claim = claim_one(conn, start_day, scheduled=scheduled, started_at=start_utc)
+    claim = claim_one(conn, moment.date().isoformat(), scheduled=scheduled, started_at=start_utc)
     if claim is None:
         print('Sem publicação pendente hoje (ou rodada sem vídeos).')
         return
     attempt_id, item = claim
-    source = cfg.video_dir / item['filename']
+    source = VIDEO_DIR / item['filename']
     print(f'Tentativa {attempt_id}: ciclo {item["cycle_id"]}, arquivo {source.name}')
-    result = execute_staged_publish(
+    result = pipeline.stage_and_upload_attempt(
         conn,
-        attempt_id=attempt_id,
-        upload_source=source,
-        expected_sha256=item['sha256'],
-        start_local_day=start_day,
-        filename=item['filename'],
-        cycle_id=item['cycle_id'],
-        config=cfg,
-        work_dir=cfg.work_dir,
+        attempt_id,
+        source,
+        moment.date().isoformat(),
+        work_dir=WORK_DIR,
         local_now_fn=local_now,
-        probe_fn=media_probe,
-        thumbnail_fn=make_thumbnail,
-        sha256_fn=sha256_file,
-        cl_factory=cl_factory,
+        media_validate_fn=media_validate,
+        media_probe_fn=media_probe,
+        video_display_dimensions_fn=video_display_dimensions,
+        make_thumbnail_fn=make_thumbnail,
+        mark_result_fn=mark_result,
         auth_client_fn=auth_client,
+        cl_factory=cl_factory,
     )
-    if result.ok:
-        print(f'PUBLICADO: {source.name} | Story ID {result.story_pk} | ciclo {item["cycle_id"]}')
-    elif result.status == 'failed':
-        print(f'PREPARAÇÃO/LOGIN FALHOU: {result.raw_error or result.error_message}. Nenhum upload iniciado.', file=sys.stderr)
-    else:
+    if result.status == 'failed':
+        print(f'PREPARAÇÃO/LOGIN FALHOU: {result.exception}. Nenhum upload iniciado.', file=sys.stderr)
+        return
+    if result.status == 'unknown':
         print('RESULTADO INCERTO: confira o Story no aplicativo e execute resolve.', file=sys.stderr)
-        print(result.raw_error or result.error_message, file=sys.stderr)
+        print(str(result.exception), file=sys.stderr)
+        return
+    print(f'PUBLICADO: {source.name} | Story ID {result.story_pk} | ciclo {item["cycle_id"]}')
 
 
 def status(conn: sqlite3.Connection) -> None:
@@ -313,44 +535,32 @@ def status(conn: sqlite3.Connection) -> None:
     total = conn.execute('SELECT count(*) AS n FROM videos WHERE active=1').fetchone()['n']
     print(f'Cache: {VIDEO_DIR}\nVídeos únicos ativos: {total}\nFuso: {TIMEZONE} | Horário: {POST_TIME}')
     if cycle_id:
-        rows = conn.execute(
-            '''SELECT ci.position, ci.status, v.filename
-               FROM cycle_items ci JOIN videos v ON v.id=ci.video_id
-               WHERE ci.cycle_id=? ORDER BY ci.position''',
-            (cycle_id,),
-        ).fetchall()
+        rows = conn.execute('''SELECT ci.position, ci.status, v.filename
+            FROM cycle_items ci JOIN videos v ON v.id=ci.video_id
+            WHERE ci.cycle_id=? ORDER BY ci.position''', (cycle_id,)).fetchall()
         print(f'Ciclo {cycle_id}:')
         for r in rows:
             print(f'  {r["position"]:02d}  {r["status"]:8s}  {r["filename"]}')
     else:
         print('Sem vídeos; não há ciclo aberto.')
-    rows = conn.execute(
-        '''SELECT a.id, a.local_day, a.status, v.filename, a.story_pk
-           FROM attempts a JOIN videos v ON v.id=a.video_id
-           ORDER BY a.id DESC LIMIT 5'''
-    ).fetchall()
+    rows = conn.execute('''SELECT a.id, a.local_day, a.status, v.filename, a.story_pk
+        FROM attempts a JOIN videos v ON v.id=a.video_id
+        ORDER BY a.id DESC LIMIT 5''').fetchall()
     if rows:
         print('Últimas tentativas:')
         for r in rows:
             print(f'  #{r["id"]} {r["local_day"]} {r["status"]}: {r["filename"]} {r["story_pk"] or ""}')
 
 
-def resolve(
-    conn: sqlite3.Connection,
-    resolution: str,
-    *,
-    attempt_id: int | None = None,
-    observed_local_day: str | None = None,
-) -> None:
-    cfg = current_runtime_config()
-    res = resolve_uncertain_attempt(
+def resolve(conn: sqlite3.Connection, resolution: str, *, attempt_id: int | None = None, observed_local_day: str | None = None) -> None:
+    res = pipeline.resolve_uncertain_attempt(
         conn,
         resolution,
         attempt_id=attempt_id,
         observed_local_day=observed_local_day,
-        work_dir=cfg.work_dir,
-        config=cfg,
-        when_utc=now_utc(),
+        work_dir=WORK_DIR,
+        mark_result_fn=mark_result,
+        now_utc_fn=now_utc,
     )
     if not res.found:
         print('Não há publicação incerta a resolver.')
@@ -362,20 +572,64 @@ def resolve(
 
 
 def _extract_rotation(video_stream: dict) -> int:
-    return _core_extract_rotation(video_stream)
+    tags = video_stream.get('tags') or {}
+    if 'rotate' in tags:
+        try:
+            return int(float(tags['rotate']))
+        except (TypeError, ValueError):
+            pass
+    for sd in video_stream.get('side_data_list') or []:
+        if 'rotation' in sd:
+            try:
+                return int(float(sd['rotation']))
+            except (TypeError, ValueError):
+                pass
+    return 0
 
 
 def video_display_dimensions(video_stream: dict) -> tuple[int, int, int]:
-    return _core_video_display_dimensions(video_stream)
+    width = int(video_stream.get('width') or 0)
+    height = int(video_stream.get('height') or 0)
+    rotation = _extract_rotation(video_stream)
+    if abs(rotation) % 180 == 90:
+        return height, width, rotation
+    return width, height, rotation
 
 
 def media_probe(path: Path) -> dict:
-    return _core_media_probe(path)
+    result = subprocess.run(
+        ['ffprobe', '-v', 'error', '-show_entries',
+         'format=duration,size:stream=codec_name,width,height,codec_type:stream_tags=rotate:stream_side_data=rotation',
+         '-of', 'json', str(path)], check=False, capture_output=True, text=True, timeout=35)
+    if result.returncode != 0:
+        raise RuntimeError('ffprobe rejeitou o arquivo: ' + result.stderr[:200])
+    return json.loads(result.stdout)
 
 
-def media_validate(path: Path, *, probe_data: dict | None = None) -> list[str]:
+def media_validate(path: Path) -> list[str]:
     """Critérios conservadores do projeto, não limites garantidos da plataforma."""
-    return _core_media_validate(path, probe_data=probe_data, probe_fn=media_probe)
+    issues = []
+    try:
+        data = media_probe(path)
+        duration = float(data.get('format', {}).get('duration') or 0)
+        size = int(data.get('format', {}).get('size') or path.stat().st_size)
+        videos = [s for s in data.get('streams', []) if s.get('codec_type') == 'video']
+        if not videos:
+            issues.append('sem faixa de vídeo')
+        else:
+            v = videos[0]
+            if v.get('codec_name') != 'h264':
+                issues.append('codec de vídeo não é H.264')
+            width, height, _ = video_display_dimensions(v)
+            if not width or not height or abs(width/height - 9/16) > .08:
+                issues.append('proporção diferente de 9:16')
+        if duration < 1 or duration > 60:
+            issues.append('duração fora da faixa operacional 1–60 s')
+        if size > 100 * 1024 * 1024:
+            issues.append('maior que 100 MiB')
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+        issues.append(str(exc))
+    return issues
 
 
 def media_check() -> bool:
@@ -386,7 +640,8 @@ def media_check() -> bool:
     okay = True
     for path in files:
         issues = media_validate(path)
-        print(('ERRO ' if issues else 'OK   ') + path.name + (': ' + '; '.join(issues) if issues else ''))
+        print(('ERRO ' if issues else 'OK   ') + path.name +
+              (': '+ '; '.join(issues) if issues else ''))
         okay = okay and not issues
     return okay
 
@@ -400,7 +655,7 @@ def doctor() -> bool:
     checks.append(('Usuário do Instagram preenchido', bool(user) and user != 'SEU_USUARIO'))
     checks.append(('Caminho Drive configurado', ':' in DRIVE_REMOTE and bool(DRIVE_REMOTE.split(':', 1)[1].strip())))
     checks.append(('Fuso configurado', TIMEZONE == 'America/Sao_Paulo'))
-    for binary in ['rclone', 'ffmpeg', 'ffprobe']:
+    for binary in ['rclone','ffmpeg','ffprobe']:
         checks.append((binary + ' no PATH', shutil.which(binary) is not None))
     try:
         import dotenv  # noqa: F401
@@ -422,7 +677,7 @@ def doctor() -> bool:
     for name, ok in checks:
         print(('  [OK]   ' if ok else '  [FALTA]') + ' ' + name)
     print('Conta Google e Instagram exigem autorização humana; doctor NÃO as verifica.')
-    return all(ok for _, ok in checks)
+    return all(ok for _,ok in checks)
 
 
 def main() -> None:
@@ -479,21 +734,18 @@ def main() -> None:
             with conn:
                 cycle_id = ensure_cycle(conn)
             row = next_video(conn, cycle_id) if cycle_id is not None else None
-            print('Próximo: ' + str(row['filename']) if row else 'Sem vídeo elegível. Faça sync primeiro.')
+            print('Próximo: '+str(row['filename']) if row else 'Sem vídeo elegível. Faça sync primeiro.')
         elif args.command == 'sync':
             from filelock import FileLock
-            cfg = current_runtime_config()
-            with FileLock(str(cfg.state_dir / 'process.lock'), timeout=0):
-                res = run_sync_sequence(
+            with FileLock(str(STATE_DIR / 'process.lock'), timeout=0):
+                sync_res = pipeline.sync_and_record(
                     conn,
-                    config=cfg,
-                    video_dir=cfg.video_dir,
                     drive_sync_fn=sync_drive,
                     sync_files_fn=sync_files,
-                    sanitize_errors=False,
+                    record_sync_status_fn=record_sync_status,
                     reraise=True,
                 )
-            print(f'Sincronização concluída: {res.count} arquivos MP4 no cache.')
+            print(f'Sincronização concluída: {sync_res.count} arquivos MP4 no cache.')
         elif args.command == 'set-password':
             username = os.getenv('IG_USERNAME', '').strip()
             if not username:
@@ -528,8 +780,8 @@ def main() -> None:
                 print(f'Estado: {snap["tray_label"]} | Rodada: {snap["cycle"]["id"] if snap["cycle"] else "não definida"}')
         elif args.command == 'pause':
             from stories_app.engine import set_pause_until
-            pause_res = set_pause_until(conn, args.until)
-            print(f'Pausado até {pause_res["pause_until_day"]}. Próximo disparo previsto: {pause_res["next_eligible_local"]}.')
+            res = set_pause_until(conn, args.until)
+            print(f'Pausado até {res["pause_until_day"]}. Próximo disparo previsto: {res["next_eligible_local"]}.')
         elif args.command == 'resume':
             from stories_app.engine import clear_pause
             clear_pause(conn)
