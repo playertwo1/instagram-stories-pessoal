@@ -983,7 +983,6 @@ def publish_confirmed(
             return {'ok': False, 'code': 'not_eligible', 'message': 'Nenhum vídeo elegível para publicar hoje.'}
         attempt_id, _ = claim
         thumb_out = (thumb_dir / f'{attempt_id}.jpg') if thumb_dir else None
-
         result = execute_staged_publish(
             conn,
             attempt_id=attempt_id,

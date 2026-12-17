@@ -300,10 +300,10 @@ def publish(conn: sqlite3.Connection, scheduled: bool, *, cl_factory=None) -> No
     if result.ok:
         print(f'PUBLICADO: {source.name} | Story ID {result.story_pk} | ciclo {item["cycle_id"]}')
     elif result.status == 'failed':
-        print(f'PREPARAÇÃO/LOGIN FALHOU: {result.error_message}. Nenhum upload iniciado.', file=sys.stderr)
+        print(f'PREPARAÇÃO/LOGIN FALHOU: {result.raw_error or result.error_message}. Nenhum upload iniciado.', file=sys.stderr)
     else:
         print('RESULTADO INCERTO: confira o Story no aplicativo e execute resolve.', file=sys.stderr)
-        print(result.error_message, file=sys.stderr)
+        print(result.raw_error or result.error_message, file=sys.stderr)
 
 
 def status(conn: sqlite3.Connection) -> None:
