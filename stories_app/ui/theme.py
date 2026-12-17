@@ -13,46 +13,54 @@ from pathlib import Path
 _LIGHT = {
     'bg': '#F2F2F7',
     'surface': '#FFFFFF',
-    'surface_alt': '#F2F2F7',
-    'surface_hover': '#E9E9EE',
-    'border': '#E3E3E8',
+    'surface_alt': '#ECECF2',
+    'surface_hover': '#E4E4EC',
+    'border': '#D8D8E0',
     'text': '#1C1C1E',
-    'text_secondary': '#6C6C70',
-    'text_muted': '#8E8E93',
-    'primary': '#007AFF',
+    'text_secondary': '#57575C',
+    'text_muted': '#636368',
+    'primary': '#005FCC',
     'primary_text': '#FFFFFF',
-    'primary_hover': '#2A8DFF',
+    'primary_hover': '#004CA6',
     'tint': '#E5F0FF',
-    'attention': '#B25B00',
+    'attention': '#9A4D00',
     'attention_bg': '#FFF1DC',
-    'success': '#1F8A3C',
+    'danger': '#C41E22',
+    'danger_bg': '#FDE8E8',
+    'success': '#167530',
     'success_bg': '#E2F6E8',
-    'scheduled': '#0B63CE',
+    'scheduled': '#0B5BBF',
     'scheduled_bg': '#E3EEFF',
+    'paused': '#5B34A3',
     'paused_bg': '#EEE7FA',
     'tab_selected': '#FFFFFF',
+    'preview_canvas': '#E5E5EC',
 }
 _DARK = {
     'bg': '#0E0E10',
     'surface': '#1C1C1E',
-    'surface_alt': '#2C2C2E',
-    'surface_hover': '#3A3A3C',
-    'border': '#323235',
+    'surface_alt': '#262629',
+    'surface_hover': '#36363A',
+    'border': '#323236',
     'text': '#F5F5F7',
-    'text_secondary': '#A1A1A6',
-    'text_muted': '#6E6E73',
-    'primary': '#0A84FF',
-    'primary_text': '#FFFFFF',
-    'primary_hover': '#3B9BFF',
+    'text_secondary': '#B0B0B6',
+    'text_muted': '#9A9AA0',
+    'primary': '#6CB4FF',
+    'primary_text': '#0B1220',
+    'primary_hover': '#8AC4FF',
     'tint': '#0F2A47',
-    'attention': '#FF9F0A',
+    'attention': '#FFB340',
     'attention_bg': '#3A2A0B',
-    'success': '#30D158',
+    'danger': '#FF7870',
+    'danger_bg': '#3D1518',
+    'success': '#38D962',
     'success_bg': '#10301B',
-    'scheduled': '#64A8FF',
+    'scheduled': '#70B5FF',
     'scheduled_bg': '#10294A',
+    'paused': '#C7A6FF',
     'paused_bg': '#2B2140',
-    'tab_selected': '#3A3A3C',
+    'tab_selected': '#36363A',
+    'preview_canvas': '#11121B',
 }
 
 
@@ -109,7 +117,7 @@ def _make_check_icons() -> dict[str, str]:
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawEllipse(3, 3, size - 6, size - 6)
         if tick:
-            pen = QPen(QColor('#FFFFFF'))
+            pen = QPen(QColor(PALETTE['primary_text']))
             pen.setWidthF(4.2)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
@@ -128,8 +136,8 @@ except Exception:  # sem ícones, o marcador cai no estilo padrão do Qt
     _ICONS = {}
 
 
-def _build_qss() -> str:
-    c = PALETTE
+def _build_qss(palette: dict[str, str] | None = None) -> str:
+    c = palette if palette is not None else PALETTE
     check = ''
     if _ICONS:
         check = f"""
@@ -157,7 +165,7 @@ QFrame#Card, QGroupBox {{
     border-radius: 14px;
 }}
 QFrame#CardAlt {{
-    background-color: {c['surface']};
+    background-color: {c['surface_alt']};
     border: 1px solid {c['border']};
     border-radius: 14px;
 }}
@@ -193,10 +201,11 @@ QPushButton#PrimaryButton {{
 QPushButton#PrimaryButton:hover {{ background-color: {c['primary_hover']}; }}
 QPushButton#PrimaryButton:disabled {{ background-color: {c['surface_hover']}; color: {c['text_muted']}; }}
 QPushButton#DangerButton {{
-    background-color: {c['attention_bg']};
-    color: {c['attention']};
+    background-color: {c['danger_bg']};
+    color: {c['danger']};
     font-weight: 600;
 }}
+QPushButton#DangerButton:hover {{ background-color: {c['surface_hover']}; }}
 
 QTabWidget::pane {{ border: none; background-color: transparent; padding: 0; margin-top: 8px; }}
 QTabBar {{ background: transparent; }}
@@ -243,6 +252,88 @@ QProgressBar {{
     color: transparent;
 }}
 QProgressBar::chunk {{ background-color: {c['primary']}; border-radius: 4px; }}
+
+QSlider::groove:horizontal {{
+    height: 6px;
+    background-color: {c['border']};
+    border-radius: 3px;
+}}
+QSlider::sub-page:horizontal {{
+    background-color: {c['primary']};
+    border-radius: 3px;
+}}
+QSlider::add-page:horizontal {{
+    background-color: {c['border']};
+    border-radius: 3px;
+}}
+QSlider::handle:horizontal {{
+    width: 18px;
+    height: 18px;
+    margin: -6px 0;
+    border-radius: 9px;
+    background-color: {c['primary']};
+    border: 2px solid {c['surface']};
+}}
+QSlider::handle:horizontal:hover {{ background-color: {c['primary_hover']}; }}
+QSlider::handle:horizontal:disabled {{ background-color: {c['text_muted']}; }}
+QSlider::sub-page:horizontal:disabled {{ background-color: {c['surface_hover']}; }}
+
+QCalendarWidget QWidget {{
+    background-color: {c['surface']};
+    color: {c['text']};
+    alternate-background-color: {c['surface_alt']};
+}}
+QCalendarWidget QWidget#qt_calendar_navigationbar {{
+    background-color: {c['surface_alt']};
+    border-bottom: 1px solid {c['border']};
+}}
+QCalendarWidget QToolButton {{
+    background-color: transparent;
+    color: {c['text']};
+    border: none;
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-weight: 600;
+}}
+QCalendarWidget QToolButton:hover {{ background-color: {c['surface_hover']}; }}
+QCalendarWidget QSpinBox {{
+    background-color: {c['surface_alt']};
+    color: {c['text']};
+    border: 1px solid {c['border']};
+    border-radius: 6px;
+    padding: 2px 6px;
+}}
+QCalendarWidget QAbstractItemView:enabled {{
+    background-color: {c['surface']};
+    color: {c['text']};
+    selection-background-color: {c['primary']};
+    selection-color: {c['primary_text']};
+}}
+QCalendarWidget QAbstractItemView:disabled {{ color: {c['text_muted']}; }}
+
+QMenu {{
+    background-color: {c['surface']};
+    color: {c['text']};
+    border: 1px solid {c['border']};
+    border-radius: 10px;
+    padding: 6px;
+}}
+QMenu::item {{
+    background-color: transparent;
+    color: {c['text']};
+    padding: 6px 18px;
+    border-radius: 6px;
+}}
+QMenu::item:selected {{
+    background-color: {c['tint']};
+    color: {c['primary']};
+}}
+QMenu::item:disabled {{ color: {c['text_muted']}; }}
+QMenu::separator {{
+    height: 1px;
+    background-color: {c['border']};
+    margin: 4px 8px;
+}}
 
 QCheckBox, QRadioButton {{ spacing: 10px; color: {c['text']}; background: transparent; }}
 {check}

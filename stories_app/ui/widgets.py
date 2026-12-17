@@ -33,7 +33,7 @@ def create_tray_icon(state: str = 'ready') -> QIcon:
     """Desenha ícone vetorial de bandeja sem depender de arquivos externos."""
     color_map = {
         'ready': PALETTE['success'],
-        'paused': PALETTE['primary'],
+        'paused': PALETTE['paused'],
         'needs_attention': PALETTE['attention'],
         'no_videos': PALETTE['text_secondary'],
         'offline': PALETTE['text_muted'],
@@ -59,12 +59,17 @@ def create_tray_icon(state: str = 'ready') -> QIcon:
     return QIcon(pm)
 
 
-def make_badge(text: str, fg: str, bg: str) -> QLabel:
-    lbl = QLabel(text)
+def update_badge(lbl: QLabel, text: str, fg: str, bg: str) -> None:
+    lbl.setText(text)
     lbl.setStyleSheet(
         f'background-color: {bg}; color: {fg}; border-radius: 11px; '
         'padding: 4px 12px; font-weight: 600; font-size: 9pt;'
     )
+
+
+def make_badge(text: str, fg: str, bg: str) -> QLabel:
+    lbl = QLabel()
+    update_badge(lbl, text, fg, bg)
     return lbl
 
 
@@ -115,7 +120,7 @@ class FramingPreviewWidget(QWidget):
         frame_rect = QRectF(fx, fy, frame_w, frame_h)
 
         p.fillRect(self.rect(), QColor(PALETTE['bg']))
-        p.setBrush(QColor('#11121B'))
+        p.setBrush(QColor(PALETTE['preview_canvas']))
         p.setPen(QPen(QColor(PALETTE['border']), 2))
         p.drawRoundedRect(frame_rect, 10, 10)
 
@@ -395,7 +400,7 @@ class FramingDialog(QDialog):
         self.btn_cancel_render.setVisible(False)
         self.btn_apply.setEnabled(False)
         self.status_label.setText(message)
-        self.status_label.setStyleSheet(f'color: {PALETTE["attention"]};')
+        self.status_label.setStyleSheet(f'color: {PALETTE["danger"]};')
 
     def _open_copy(self) -> None:
         if self.result_copy and self.open_video_fn:

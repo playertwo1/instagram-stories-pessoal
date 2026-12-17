@@ -26,7 +26,7 @@ from .widgets import make_badge
 _BADGES = {
     health.OK: ('Ok', PALETTE['success'], PALETTE['success_bg']),
     health.WARN: ('Aviso', PALETTE['attention'], PALETTE['attention_bg']),
-    health.FAIL: ('Refazer', PALETTE['attention'], PALETTE['paused_bg']),
+    health.FAIL: ('Refazer', PALETTE['danger'], PALETTE['danger_bg']),
     health.SKIP: ('Pulado', PALETTE['text_secondary'], PALETTE['surface_alt']),
 }
 
@@ -96,7 +96,7 @@ class ConfigTab(QWidget):
 
         self.lbl_error = QLabel('')
         self.lbl_error.setWordWrap(True)
-        self.lbl_error.setStyleSheet(f'color: {PALETTE["attention"]}; font-weight: 600;')
+        self.lbl_error.setStyleSheet(f'color: {PALETTE["danger"]}; font-weight: 600;')
         form.addRow('', self.lbl_error)
 
         row = QHBoxLayout()
@@ -409,7 +409,7 @@ class DiagnosticsTab(QWidget):
             glay.addWidget(self._row(r))
         self.body_lay.insertWidget(self.body_lay.count() - 1, group)
         level, text = health.summarize(self.results)
-        color = {health.OK: PALETTE['success'], health.WARN: PALETTE['attention'], health.FAIL: PALETTE['attention']}[level]
+        color = {health.OK: PALETTE['success'], health.WARN: PALETTE['attention'], health.FAIL: PALETTE['danger']}[level]
         self.summary.setStyleSheet(f'font-size: 12pt; font-weight: 600; padding: 4px 2px; color: {color};')
         self.summary.setText(text)
         self.finished.emit(level)
@@ -420,7 +420,7 @@ class DiagnosticsTab(QWidget):
         lay = QHBoxLayout(row)
         lay.setContentsMargins(16, 10, 16, 10)
         lay.setSpacing(12)
-        word, fg, _bg = _BADGES[r.status]
+        word, fg, bg = _BADGES[r.status]
         dot = QLabel('●')
         dot.setStyleSheet(f'color: {fg}; font-size: 11pt;')
         dot.setAccessibleName(word)
@@ -442,8 +442,7 @@ class DiagnosticsTab(QWidget):
         if r.status in (health.FAIL, health.WARN):
             for btn in self._fix_buttons(r):
                 lay.addWidget(btn)
-        state = QLabel(word)
-        state.setStyleSheet(f'color: {fg}; font-weight: 600;')
+        state = make_badge(word, fg, bg)
         lay.addWidget(state)
         return row
 
