@@ -601,6 +601,7 @@ class V1ContractTests(unittest.TestCase):
         proc = subprocess.run(
             [sys.executable, 'stories.py', 'dashboard', '--json'],
             cwd=str(Path(__file__).resolve().parents[1]),
+            check=False,
             capture_output=True,
             text=True,
             timeout=15,
