@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal, qInstallMessageHandler
-from PySide6.QtGui import QAction, QDesktopServices, QPixmap
+from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSystemTrayIcon,
     QTabWidget,
     QVBoxLayout,
@@ -312,8 +313,11 @@ class MainWindow(QMainWindow):
         title_box = QVBoxLayout()
         self.lbl_title = QLabel('Stories Pessoal')
         self.lbl_title.setObjectName('Title')
+        self.lbl_title.setWordWrap(True)
         self.lbl_subtitle = QLabel('Carregando estado…')
         self.lbl_subtitle.setObjectName('Muted')
+        self.lbl_subtitle.setWordWrap(True)
+        self.lbl_subtitle.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         title_box.addWidget(self.lbl_title)
         title_box.addWidget(self.lbl_subtitle)
         header.addLayout(title_box, 1)
@@ -353,28 +357,37 @@ class MainWindow(QMainWindow):
         self._build_queue_tab()
         self._build_history_tab()
         self._build_settings_tabs()
+        self._tab_map: dict[str, QWidget] = {
+            'next': self.next_tab,
+            'queue': self.queue_tab,
+            'history': self.history_tab,
+            'config': self.config_tab,
+            'diagnostics': self.diag_tab,
+            'diag': self.diag_tab,
+        }
 
         # Rodapé (Agendamento Windows somente leitura + iniciar com Windows opt-in)
-        footer = QFrame()
-        footer.setObjectName('Card')
-        foot_lay = QHBoxLayout(footer)
+        self.footer = QFrame()
+        self.footer.setObjectName('Card')
+        foot_lay = QHBoxLayout(self.footer)
         foot_lay.setContentsMargins(16, 12, 16, 12)
-        footer.setMinimumHeight(64)
         self.lbl_schedule = QLabel('Agendamento do Windows: consultando…')
         self.lbl_schedule.setObjectName('Muted')
         self.lbl_schedule.setWordWrap(True)
+        self.lbl_schedule.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         foot_lay.addWidget(self.lbl_schedule, 1)
 
         self.chk_startup = QCheckBox('Iniciar painel na bandeja com o Windows')
         self.chk_startup.setAccessibleName('Iniciar painel na bandeja com o Windows')
         foot_lay.addWidget(self.chk_startup)
-        root.addWidget(footer)
+        root.addWidget(self.footer)
 
         # Conexões
         self.btn_sync.clicked.connect(self.trigger_sync)
         self.btn_pause.clicked.connect(self.trigger_pause_or_resume)
         self.btn_banner_action.clicked.connect(self._open_blocking_resolution)
         self.chk_startup.toggled.connect(self._on_startup_toggled)
+        self._setup_shortcuts()
 
         # Atualização periódica somente leitura (nunca cria rodada nem publica)
         self.poll_timer = QTimer(self)
@@ -404,9 +417,39 @@ class MainWindow(QMainWindow):
         idx = self.tabs.indexOf(self.diag_tab)
         self.tabs.setTabText(idx, 'Diagnóstico' + {'fail': ' ⚠', 'warn': ' •'}.get(level, ''))
 
+    def _setup_shortcuts(self) -> None:
+        self._shortcuts: dict[str, QShortcut] = {}
+
+        def _add(key: str, slot: Callable[[], None], parent: QWidget | None = None) -> None:
+            sc = QShortcut(QKeySequence(key), parent or self)
+            sc.setContext(Qt.ShortcutContext.WindowShortcut)
+            sc.activated.connect(slot)
+            self._shortcuts[key] = sc
+
+        def _trigger_sync_if_enabled() -> None:
+            if self.btn_sync.isEnabled():
+                self.trigger_sync()
+
+        def _save_config_if_active() -> None:
+            if self.tabs.currentWidget() is self.config_tab and self.config_tab.btn_save.isEnabled():
+                self.config_tab._save()
+
+        _add('F5', _trigger_sync_if_enabled)
+        _add('Ctrl+R', _trigger_sync_if_enabled)
+        for key, tab_name in (
+            ('Ctrl+1', 'next'),
+            ('Ctrl+2', 'queue'),
+            ('Ctrl+3', 'history'),
+            ('Ctrl+4', 'config'),
+            ('Ctrl+5', 'diagnostics'),
+        ):
+            _add(key, lambda name=tab_name: self.show_tab(name) if self.tabs.isEnabled() else None)
+        _add('Ctrl+S', _save_config_if_active, parent=self.config_tab)
+
     def show_tab(self, name: str) -> None:
+        target = self._tab_map.get(name, self.next_tab)
         self.show_and_focus()
-        self.tabs.setCurrentWidget(self.config_tab if name == 'config' else self.diag_tab)
+        self.tabs.setCurrentWidget(target)
 
     def _build_next_tab(self) -> None:
         scroll = QScrollArea()
@@ -441,18 +484,22 @@ class MainWindow(QMainWindow):
         self.lbl_next_title = QLabel('Nenhum vídeo selecionado')
         self.lbl_next_title.setObjectName('Title')
         self.lbl_next_title.setWordWrap(True)
+        self.lbl_next_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         right.addWidget(self.lbl_next_title)
 
         self.lbl_next_account = QLabel('')
         self.lbl_next_account.setObjectName('Muted')
+        self.lbl_next_account.setWordWrap(True)
         right.addWidget(self.lbl_next_account)
 
         self.lbl_next_pos = QLabel('')
         self.lbl_next_pos.setObjectName('Muted')
+        self.lbl_next_pos.setWordWrap(True)
         right.addWidget(self.lbl_next_pos)
 
         self.lbl_next_sync = QLabel('')
         self.lbl_next_sync.setObjectName('Subtle')
+        self.lbl_next_sync.setWordWrap(True)
         right.addWidget(self.lbl_next_sync)
 
         self.media_box = QFrame()
@@ -490,12 +537,14 @@ class MainWindow(QMainWindow):
 
         self.lbl_confirm_hint = QLabel('Você confirma o vídeo e a conta antes de enviar.')
         self.lbl_confirm_hint.setObjectName('Subtle')
+        self.lbl_confirm_hint.setWordWrap(True)
         right.addWidget(self.lbl_confirm_hint)
         right.addStretch(1)
 
         layout.addLayout(right, 1)
         scroll.setWidget(container)
-        self.tabs.addTab(scroll, 'Próximo')
+        self.next_tab = scroll
+        self.tabs.addTab(self.next_tab, 'Próximo')
 
         self.btn_watch.clicked.connect(self._open_local_video)
         self.btn_frame.clicked.connect(self._open_framing_dialog)
@@ -510,12 +559,14 @@ class MainWindow(QMainWindow):
         self.queue_layout.setSpacing(10)
         self.lbl_queue_header = QLabel('Ordem da rodada, sem reordenar.')
         self.lbl_queue_header.setObjectName('Muted')
+        self.lbl_queue_header.setWordWrap(True)
         self.queue_layout.addWidget(self.lbl_queue_header)
         self.queue_list_container = QVBoxLayout()
         self.queue_layout.addLayout(self.queue_list_container)
         self.queue_layout.addStretch(1)
         scroll.setWidget(container)
-        self.tabs.addTab(scroll, 'Fila')
+        self.queue_tab = scroll
+        self.tabs.addTab(self.queue_tab, 'Fila')
 
     def _build_history_tab(self) -> None:
         tab = QWidget()
@@ -524,20 +575,28 @@ class MainWindow(QMainWindow):
         layout.setSpacing(10)
 
         filters = QHBoxLayout()
+        self.lbl_status_filter = QLabel('Situação:')
         self.cmb_status = QComboBox()
+        self.cmb_status.setAccessibleName('Filtrar histórico por situação')
+        self.lbl_status_filter.setBuddy(self.cmb_status)
         self.cmb_status.addItem('Todas as situações', 'all')
         self.cmb_status.addItem('Publicado', 'posted')
         self.cmb_status.addItem('Falhou antes do envio', 'failed')
         self.cmb_status.addItem('Resultado incerto', 'unknown')
         self.cmb_status.addItem('Em andamento', 'claimed')
+        self.lbl_date_filter = QLabel('Data:')
         self.txt_date = QLineEdit()
         self.txt_date.setPlaceholderText('Filtrar data (AAAA-MM-DD)')
+        self.txt_date.setAccessibleName('Filtrar histórico por data, formato AAAA-MM-DD')
+        self.lbl_date_filter.setBuddy(self.txt_date)
         self.txt_date.setMaximumWidth(180)
-        btn_filter = QPushButton('Filtrar')
-        filters.addWidget(QLabel('Situação:'))
+        self.btn_filter = QPushButton('Filtrar')
+        self.btn_filter.setAccessibleName('Aplicar filtros do histórico')
+        filters.addWidget(self.lbl_status_filter)
         filters.addWidget(self.cmb_status)
+        filters.addWidget(self.lbl_date_filter)
         filters.addWidget(self.txt_date)
-        filters.addWidget(btn_filter)
+        filters.addWidget(self.btn_filter)
         filters.addStretch(1)
         layout.addLayout(filters)
 
@@ -552,18 +611,22 @@ class MainWindow(QMainWindow):
 
         pager = QHBoxLayout()
         self.btn_prev_page = QPushButton('← Anterior')
+        self.btn_prev_page.setAccessibleName('Página anterior do histórico')
         self.lbl_page = QLabel('Página 1')
         self.lbl_page.setObjectName('Muted')
+        self.lbl_page.setAccessibleName('Indicador de página do histórico')
         self.btn_next_page = QPushButton('Próxima →')
+        self.btn_next_page.setAccessibleName('Próxima página do histórico')
         pager.addStretch(1)
         pager.addWidget(self.btn_prev_page)
         pager.addWidget(self.lbl_page)
         pager.addWidget(self.btn_next_page)
         layout.addLayout(pager)
 
-        self.tabs.addTab(tab, 'Histórico')
+        self.history_tab = tab
+        self.tabs.addTab(self.history_tab, 'Histórico')
 
-        btn_filter.clicked.connect(self._reset_history_page_and_refresh)
+        self.btn_filter.clicked.connect(self._reset_history_page_and_refresh)
         self.txt_date.returnPressed.connect(self._reset_history_page_and_refresh)
         self.cmb_status.currentIndexChanged.connect(self._reset_history_page_and_refresh)
         self.btn_prev_page.clicked.connect(self._prev_history_page)
@@ -593,9 +656,7 @@ class MainWindow(QMainWindow):
             self._tray_pause_action.setText('Retomar agendamento' if is_paused else 'Pausar até…')
 
     def _on_tray_message_clicked(self) -> None:
-        self.show_and_focus()
-        idx = 2 if self._last_notif_tab == 'history' else (1 if self._last_notif_tab == 'queue' else 0)
-        self.tabs.setCurrentIndex(idx)
+        self.show_tab(self._last_notif_tab)
 
     def show_and_focus(self) -> None:
         self.showNormal()
@@ -833,6 +894,8 @@ class MainWindow(QMainWindow):
                 f'font-weight: 700; color: {PALETTE["primary"] if idx == 0 else PALETTE["text_secondary"]};'
             )
             name_lbl = QLabel(item['filename'])
+            name_lbl.setWordWrap(True)
+            name_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             status_lbl = QLabel('Próximo' if idx == 0 else ('No cache' if item['file_exists'] else 'Arquivo ausente'))
             status_lbl.setObjectName('Muted')
             lay.addWidget(pos_lbl)
@@ -848,6 +911,8 @@ class MainWindow(QMainWindow):
             for item in unavail:
                 lbl = QLabel(f'  {item["position"]:02d} · {item["filename"]} (indisponível)')
                 lbl.setObjectName('Muted')
+                lbl.setWordWrap(True)
+                lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
                 self.queue_list_container.addWidget(lbl)
 
         pending = q.get('pending_next_cycle') or []
@@ -858,6 +923,8 @@ class MainWindow(QMainWindow):
             for item in pending:
                 lbl = QLabel(f'  • {item["filename"]}')
                 lbl.setObjectName('Muted')
+                lbl.setWordWrap(True)
+                lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
                 self.queue_list_container.addWidget(lbl)
 
     def _update_history_tab(self, snap: dict) -> None:
@@ -887,10 +954,17 @@ class MainWindow(QMainWindow):
             else:
                 fg, bg = PALETTE['text_secondary'], PALETTE['surface']
             top.addWidget(make_badge(item['status_label'], fg, bg))
-            top.addWidget(QLabel(f'#{item["id"]} · {item["filename"]}'))
             top.addStretch(1)
-            top.addWidget(QLabel(f'{item["origin_label"]} · {item.get("observed_at_local") or item.get("started_at_local") or item["local_day"]}'))
+            ts_lbl = QLabel(f'{item["origin_label"]} · {item.get("observed_at_local") or item.get("started_at_local") or item["local_day"]}')
+            ts_lbl.setObjectName('Muted')
+            ts_lbl.setWordWrap(True)
+            top.addWidget(ts_lbl)
             lay.addLayout(top)
+
+            fname_lbl = QLabel(f'#{item["id"]} · {item["filename"]}')
+            fname_lbl.setWordWrap(True)
+            fname_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            lay.addWidget(fname_lbl)
 
             if item.get('error_message'):
                 err_lbl = QLabel(item['error_message'])
@@ -908,8 +982,8 @@ class MainWindow(QMainWindow):
                 btn_res.clicked.connect(lambda _=False, att=item: self._open_resolve_dialog(att))
                 lay.addWidget(btn_res, 0, Qt.AlignmentFlag.AlignLeft)
             elif item.get('can_retry_manual'):
-                btn_retry = QPushButton('Ir para Prévia (nova confirmação)')
-                btn_retry.clicked.connect(lambda: self.tabs.setCurrentIndex(0))
+                btn_retry = QPushButton('Ir para Próximo (nova confirmação)')
+                btn_retry.clicked.connect(lambda: self.show_tab('next'))
                 lay.addWidget(btn_retry, 0, Qt.AlignmentFlag.AlignLeft)
 
             self.history_list_layout.insertWidget(row_idx, card)
@@ -1096,7 +1170,7 @@ class MainWindow(QMainWindow):
                 'origin_label': block.get('origin_label', 'Legado'),
             })
             return
-        self.tabs.setCurrentIndex(2)
+        self.show_tab('history')
 
     def _open_resolve_dialog(self, attempt: dict) -> None:
         dlg = ResolveAttemptDialog(attempt, parent=self)
@@ -1284,7 +1358,7 @@ def run_gui(*, minimized: bool = False, demo: bool = False) -> int:
         act_sync.triggered.connect(win.trigger_sync)
         act_pause.triggered.connect(win.trigger_pause_or_resume)
         act_config.triggered.connect(lambda: win.show_tab('config'))
-        act_test.triggered.connect(lambda: (win.show_tab('diag'), win.diag_tab.run_all()))
+        act_test.triggered.connect(lambda: (win.show_tab('diagnostics'), win.diag_tab.run_all()))
 
         def _quit_app() -> None:
             win.allow_quit = True

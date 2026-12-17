@@ -429,6 +429,7 @@ class DiagnosticsTab(QWidget):
         col.setSpacing(2)
         title = QLabel(r.label)
         title.setStyleSheet('font-weight: 600;')
+        title.setWordWrap(True)
         col.addWidget(title)
         extra = r.detail if r.status in (health.OK, health.SKIP) else (r.fix or r.detail)
         if r.status in (health.WARN, health.FAIL) and r.detail and r.fix:
@@ -450,8 +451,9 @@ class DiagnosticsTab(QWidget):
     def _fix_buttons(self, r: health.CheckResult) -> list[QPushButton]:
         out: list[QPushButton] = []
 
-        def add(text: str, slot: Callable[[], None], primary: bool = False) -> None:
+        def add(text: str, slot: Callable[[], None], *, accessible_name: str, primary: bool = False) -> None:
             b = QPushButton(text)
+            b.setAccessibleName(accessible_name)
             if primary:
                 b.setObjectName('PrimaryButton')
             b.clicked.connect(lambda _=False: slot())
@@ -459,15 +461,15 @@ class DiagnosticsTab(QWidget):
 
         if r.action.startswith('install:'):
             tool = r.action.split(':', 1)[1]
-            add('Instalar', lambda: self.install(tool), primary=True)
-            add('Como fazer', lambda: self.show_help(tool))
+            add('Instalar', lambda: self.install(tool), accessible_name=f'Instalar {tool} ({r.label})', primary=True)
+            add('Como fazer', lambda: self.show_help(tool), accessible_name=f'Como instalar {tool} ({r.label})')
         elif r.action == 'drive_auth':
-            add('Conectar Drive', self.connect_drive, primary=True)
-            add('Como fazer', lambda: self.show_help('drive'))
+            add('Conectar Drive', self.connect_drive, accessible_name=f'Conectar Drive ({r.label})', primary=True)
+            add('Como fazer', lambda: self.show_help('drive'), accessible_name=f'Como conectar o Google Drive ({r.label})')
         elif r.action == 'login':
-            add('Entrar', self._ask_login, primary=True)
+            add('Entrar', self._ask_login, accessible_name=f'Entrar no Instagram ({r.label})', primary=True)
         elif r.action == 'sync':
-            add('Atualizar fila', self.request_sync.emit)
+            add('Atualizar fila', self.request_sync.emit, accessible_name=f'Atualizar fila ({r.label})')
         if r.tab == 'config':
-            add('Configurar', self.goto_config.emit)
+            add('Configurar', self.goto_config.emit, accessible_name=f'Configurar {r.label}')
         return out
