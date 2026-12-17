@@ -810,7 +810,7 @@ class MainWindow(QMainWindow):
     def _clear_layout(self, lay: QVBoxLayout) -> None:
         while lay.count():
             item = lay.takeAt(0)
-            w = item.widget()
+            w = item.widget() if item is not None else None
             if w is not None:
                 w.deleteLater()
 
@@ -869,7 +869,7 @@ class MainWindow(QMainWindow):
         # Remove todos widgets exceto o stretch final
         while self.history_list_layout.count() > 1:
             item = self.history_list_layout.takeAt(0)
-            w = item.widget()
+            w = item.widget() if item is not None else None
             if w is not None:
                 w.deleteLater()
 
@@ -1242,7 +1242,8 @@ def _install_crash_log(log_dir: Path) -> None:
 def run_gui(*, minimized: bool = False, demo: bool = False) -> int:
     if not demo:
         _install_crash_log(stories.ROOT / 'logs')
-    app = QApplication.instance() or QApplication(sys.argv)
+    inst = QApplication.instance()
+    app = inst if isinstance(inst, QApplication) else QApplication(sys.argv)
     app.setApplicationName('Stories Pessoal')
     app.setStyleSheet(APP_QSS)
 

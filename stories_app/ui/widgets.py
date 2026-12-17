@@ -124,10 +124,10 @@ class FramingPreviewWidget(QWidget):
                 p.save()
                 p.setClipRect(frame_rect.adjusted(2, 2, -2, -2))
                 if src_ratio > target_ratio:
-                    draw_w = frame_w
+                    draw_w = float(frame_w)
                     draw_h = draw_w / src_ratio
                 else:
-                    draw_h = frame_h
+                    draw_h = float(frame_h)
                     draw_w = draw_h * src_ratio
                 dx = fx + (frame_w - draw_w) / 2
                 dy = fy + (frame_h - draw_h) / 2
@@ -136,12 +136,12 @@ class FramingPreviewWidget(QWidget):
             else:
                 info = compute_crop_rect(self._src_w, self._src_h, 'fill', self._offset)
                 if src_ratio > target_ratio:
-                    draw_h = frame_h
+                    draw_h = float(frame_h)
                     draw_w = draw_h * src_ratio
                     dx = fx - info['crop_x'] * draw_w
                     dy = fy
                 else:
-                    draw_w = frame_w
+                    draw_w = float(frame_w)
                     draw_h = draw_w / src_ratio
                     dx = fx
                     dy = fy - info['crop_y'] * draw_h

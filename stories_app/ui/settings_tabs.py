@@ -248,15 +248,15 @@ class DiagnosticsTab(QWidget):
         self.summary.setStyleSheet('font-size: 12pt; font-weight: 600; padding: 4px 2px;')
         outer.addWidget(self.summary)
 
-        self.scroll = QScrollArea()
-        self.scroll.setWidgetResizable(True)
+        self.scroll_area = QScrollArea()
+        self.scroll_area.setWidgetResizable(True)
         self.body = QWidget()
         self.body_lay = QVBoxLayout(self.body)
         self.body_lay.setContentsMargins(0, 0, 0, 0)
         self.body_lay.setSpacing(8)
         self.body_lay.addStretch(1)
-        self.scroll.setWidget(self.body)
-        outer.addWidget(self.scroll, 1)
+        self.scroll_area.setWidget(self.body)
+        outer.addWidget(self.scroll_area, 1)
 
         hint = QLabel('Testar tudo só lê: confere arquivos, ferramentas e a pasta do Drive. '
                       'Não publica, não baixa vídeos e não mexe na conta.')
@@ -398,8 +398,9 @@ class DiagnosticsTab(QWidget):
         self.results = [r for r in results if isinstance(r, health.CheckResult)]
         while self.body_lay.count() > 1:
             item = self.body_lay.takeAt(0)
-            if item.widget() is not None:
-                item.widget().deleteLater()
+            w = item.widget() if item is not None else None
+            if w is not None:
+                w.deleteLater()
         group = QFrame()
         group.setObjectName('Card')
         glay = QVBoxLayout(group)
