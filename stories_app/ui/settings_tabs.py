@@ -60,6 +60,7 @@ class ConfigTab(QWidget):
         self.task_time_fn = task_time_fn
         self._task_worker: _Worker | None = None
         self._pending_task_time: str = ''
+        self._pending_save_msg: str = ''
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         scroll = QScrollArea()
@@ -100,7 +101,14 @@ class ConfigTab(QWidget):
         self.lbl_error = QLabel('')
         self.lbl_error.setWordWrap(True)
         self.lbl_error.setStyleSheet(f'color: {PALETTE["danger"]}; font-weight: 600;')
+        self.lbl_error.setVisible(False)
         form.addRow('', self.lbl_error)
+
+        self.lbl_feedback = QLabel('')
+        self.lbl_feedback.setWordWrap(True)
+        self.lbl_feedback.setStyleSheet(f'color: {PALETTE["success"]}; font-weight: 600;')
+        self.lbl_feedback.setVisible(False)
+        form.addRow('', self.lbl_feedback)
 
         row = QHBoxLayout()
         self.btn_save = QPushButton('Salvar configuração')
@@ -137,7 +145,7 @@ class ConfigTab(QWidget):
         self.ed_pwd = QLineEdit()
         self.ed_pwd.setEchoMode(QLineEdit.EchoMode.Password)
         self.ed_pwd.setAccessibleName('Senha do Instagram')
-        self.ed_pwd.setPlaceholderText('Digite para guardar ou trocar')
+        self.ed_pwd.setPlaceholderText('Digite para guardar ou trocar (pode salvar junto acima)')
         self.btn_pwd = QPushButton('Guardar senha no Windows')
         pwd.addRow('Senha', self.lbl_pwd)
         pwd.addRow('', self.ed_pwd)
@@ -162,6 +170,7 @@ class ConfigTab(QWidget):
         self.btn_save.clicked.connect(self._save)
         self.btn_revert.clicked.connect(self.load)
         self.btn_pwd.clicked.connect(self._save_password)
+        self.ed_user.textChanged.connect(lambda _t: self._refresh_password_label())
         self.chk_drive.toggled.connect(self.ed_remote.setEnabled)
         self.load()
 
@@ -180,6 +189,9 @@ class ConfigTab(QWidget):
         self.ed_time.setText(s['POST_TIME'])
         self.ed_tz.setText(s['TIMEZONE'])
         self.lbl_error.setText('')
+        self.lbl_error.setVisible(False)
+        self.lbl_feedback.setText('')
+        self.lbl_feedback.setVisible(False)
         self._refresh_password_label()
 
     def _values(self) -> dict[str, str]:
@@ -191,13 +203,27 @@ class ConfigTab(QWidget):
             'TIMEZONE': self.ed_tz.text(),
         }
 
+    def _show_error(self, message: str) -> None:
+        self.lbl_error.setText(message)
+        self.lbl_error.setVisible(bool(message))
+
+    def _show_feedback(self, message: str) -> None:
+        self.lbl_feedback.setText(message)
+        self.lbl_feedback.setVisible(bool(message))
+
     def _refresh_password_label(self) -> None:
-        if not self.service.settings()['IG_USERNAME']:
-            self.lbl_pwd.setText('Salve o usuário primeiro.')
-            self.btn_pwd.setEnabled(False)
+        saved_user = self.service.settings()['IG_USERNAME']
+        typed_user = self.ed_user.text().strip().lstrip('@')
+        effective_user = typed_user or saved_user
+        self.ed_pwd.setEnabled(True)
+        self.btn_pwd.setEnabled(bool(effective_user))
+        if not effective_user:
+            self.lbl_pwd.setText('Informe o usuário e a senha para salvar tudo junto.')
             return
-        self.btn_pwd.setEnabled(True)
-        self.lbl_pwd.setText('Guardada no cofre do Windows.' if self.service.has_password() else 'Ainda não guardada.')
+        if saved_user and effective_user == saved_user and self.service.has_password():
+            self.lbl_pwd.setText('Guardada no cofre do Windows.')
+        else:
+            self.lbl_pwd.setText('Ainda não guardada no cofre do Windows.')
 
     def _set_task_time_busy(self, busy: bool, status_text: str = '') -> None:
         self.btn_save.setEnabled(not busy)
@@ -215,26 +241,48 @@ class ConfigTab(QWidget):
 
         if self._task_worker is not None and self._task_worker.isRunning():
             return
+        self._show_feedback('')
+        self._show_error('')
         errors = validate(self._values())
         if errors:
-            self.lbl_error.setText('\n'.join(errors.values()))
+            self._show_error('\n'.join(errors.values()))
             return
         old_time = self.service.settings()['POST_TIME']
+        pwd_to_store = self.ed_pwd.text()
         try:
             saved = self.service.save(self._values())
         except (ValueError, OSError) as exc:
-            self.lbl_error.setText(f'Não foi possível salvar: {exc}')
+            self._show_error(f'Não foi possível salvar: {exc}')
             return
-        self.lbl_error.setText('')
+
+        pwd_saved = False
+        pwd_error = ''
+        if pwd_to_store:
+            try:
+                self.service.save_password(pwd_to_store, username=saved['IG_USERNAME'])
+                self.ed_pwd.clear()
+                pwd_saved = True
+            except Exception as exc:  # noqa: BLE001  # UI boundary: show inline error on keyring save failure
+                pwd_error = f'Configuração salva, mas não foi possível guardar a senha: {exc}'
+
         self.load()
         self.saved.emit()
-        msg = 'Salvo. O painel e a próxima publicação automática já usam os novos valores.'
+        if pwd_error:
+            self._show_error(pwd_error)
+            return
+
+        msg = (
+            'Configuração e senha salvas. O painel e a próxima publicação automática já usam os novos valores.'
+            if pwd_saved
+            else 'Configuração salva. O painel e a próxima publicação automática já usam os novos valores.'
+        )
         new_time = saved.get('POST_TIME', old_time)
         if new_time != old_time:
             if self.task_time_fn is None:
-                msg += f' Lembre de mudar o horário da tarefa agendada para {new_time}.'
+                msg += f' Lembre de ajustar o horário da tarefa agendada para {new_time}.'
             else:
                 self._pending_task_time = new_time
+                self._pending_save_msg = msg
                 self._set_task_time_busy(True, f'Atualizando horário da tarefa agendada para {new_time}…')
                 fn = self.task_time_fn
                 w = _Worker(lambda: fn(new_time))
@@ -245,7 +293,7 @@ class ConfigTab(QWidget):
                 self._task_worker = w
                 w.start()
                 return
-        QMessageBox.information(self, 'Configuração salva', msg)
+        self._show_feedback(msg)
 
     def _on_task_time_done(self, result: object) -> None:
         if self._task_worker is not None:
@@ -258,13 +306,16 @@ class ConfigTab(QWidget):
         ok = bool(result[0])
         detail = str(result[1])
         new_time = self._pending_task_time
-        msg = 'Salvo. O painel e a próxima publicação automática já usam os novos valores.'
+        msg = self._pending_save_msg or (
+            'Configuração salva. O painel e a próxima publicação automática já usam os novos valores.'
+        )
         msg += (
             f' {detail}'
             if ok
             else f' Não consegui mudar o horário da tarefa agendada ({detail}). '
-            f'Abra o Agendador de Tarefas e ajuste InstagramStoriesPessoal para {new_time}.'
+            f'Use Ativar agendamento para atualizar InstagramStoriesPessoal para {new_time}.'
         )
+        self._show_feedback(msg)
         QMessageBox.information(self, 'Configuração salva', msg)
 
     def _on_task_time_failed(self, detail: str) -> None:
@@ -274,27 +325,36 @@ class ConfigTab(QWidget):
         _RUNNING.difference_update({t for t in _RUNNING if not t.isRunning()})
         self._set_task_time_busy(False)
         new_time = self._pending_task_time
-        msg = (
-            'Salvo. O painel e a próxima publicação automática já usam os novos valores.'
-            f' Não consegui mudar o horário da tarefa agendada ({detail}). '
-            f'Abra o Agendador de Tarefas e ajuste InstagramStoriesPessoal para {new_time}.'
+        msg = self._pending_save_msg or (
+            'Configuração salva. O painel e a próxima publicação automática já usam os novos valores.'
         )
+        msg += (
+            f' Não consegui mudar o horário da tarefa agendada ({detail}). '
+            f'Use Ativar agendamento para atualizar InstagramStoriesPessoal para {new_time}.'
+        )
+        self._show_feedback(msg)
         QMessageBox.information(self, 'Configuração salva', msg)
 
     def _save_password(self) -> None:
+        self._show_feedback('')
+        self._show_error('')
+        target_user = self.ed_user.text().strip().lstrip('@') or self.service.settings()['IG_USERNAME']
         try:
-            self.service.save_password(self.ed_pwd.text())
-        except Exception as exc:  # noqa: BLE001  # UI boundary: warn user on keyring save failure
-            QMessageBox.warning(self, 'Senha', f'Não foi possível guardar a senha: {exc}')
+            self.service.save_password(self.ed_pwd.text(), username=target_user)
+        except Exception as exc:  # noqa: BLE001  # UI boundary: show inline error on keyring save failure
+            self._show_error(f'Não foi possível guardar a senha: {exc}')
             return
         self.ed_pwd.clear()
         self._refresh_password_label()
+        self._show_feedback('Senha guardada no Gerenciador de Credenciais do Windows.')
         self.saved.emit()
 
 
 class DiagnosticsTab(QWidget):
     goto_config = Signal()
     request_sync = Signal()
+    task_registered = Signal()
+    login_succeeded = Signal()
     finished = Signal(str)  # nível: ok | warn | fail
 
     def __init__(self, service: health.HealthService, parent: QWidget | None = None) -> None:
@@ -462,6 +522,20 @@ class DiagnosticsTab(QWidget):
         if self._worker is not None:
             self._worker.wait()
 
+    def register_task(self) -> None:
+        self.summary.setText('Ativando agendamento diário no Windows…')
+        self._start(self.service.register_task, self._after_register_task)
+
+    def _after_register_task(self, result: object) -> None:
+        if not isinstance(result, tuple) or len(result) != 2:
+            raise TypeError(f'Resultado inesperado: {result!r}')
+        ok = bool(result[0])
+        message = str(result[1])
+        if not ok:
+            QMessageBox.warning(self, 'Agendamento do Windows', message)
+        self.task_registered.emit()
+        self._start(lambda: self.service.offline(include_schedule=True), self._show_results)
+
     def _ask_login(self) -> None:
         ans = QMessageBox.question(
             self, 'Testar login no Instagram',
@@ -478,6 +552,8 @@ class DiagnosticsTab(QWidget):
     def _merge_login(self, result: object) -> None:
         assert isinstance(result, health.CheckResult)
         self._show_results([r for r in self.results if r.id != 'ig_login'] + [result])
+        if result.status == health.OK:
+            self.login_succeeded.emit()
 
     # -- apresentação ---------------------------------------------------------------------
     def _show_results(self, results: object) -> None:
@@ -565,6 +641,8 @@ class DiagnosticsTab(QWidget):
             add('Entrar', self._ask_login, accessible_name=f'Entrar no Instagram ({r.label})', primary=True)
         elif r.action == 'sync':
             add('Atualizar fila', self.request_sync.emit, accessible_name=f'Atualizar fila ({r.label})')
+        elif r.action == 'register_task':
+            add('Ativar agendamento', self.register_task, accessible_name=f'Ativar agendamento ({r.label})', primary=True)
         if r.tab == 'config':
             add('Configurar', self.goto_config.emit, accessible_name=f'Configurar {r.label}')
         return out
