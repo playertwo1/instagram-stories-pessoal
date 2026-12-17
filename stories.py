@@ -9,16 +9,16 @@ Não tenta contornar desafios, limites, 2FA ou verificações de segurança.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import getpass
+import hashlib
+import json
 import os
 import secrets
 import shutil
-import json
 import sqlite3
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -27,6 +27,7 @@ from dotenv import load_dotenv
 ROOT = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
 load_dotenv(ROOT / '.env')
 # A bandeja abre no login com o PATH da sessão; ferramentas instaladas depois (winget) ficariam invisíveis.
+from stories_app import pipeline  # noqa: E402
 from stories_app.tools import hide_child_consoles as _hide_child_consoles  # noqa: E402
 from stories_app.tools import refresh_path as _refresh_tools_path  # noqa: E402
 
@@ -47,7 +48,7 @@ POST_TIME = os.getenv('POST_TIME', '09:00')
 
 
 def now_utc() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec='seconds')
+    return datetime.now(UTC).isoformat(timespec='seconds')
 
 
 def local_now() -> datetime:
@@ -55,9 +56,9 @@ def local_now() -> datetime:
 
 
 def utc_to_local_day(iso_utc: str, tz_name: str | None = None) -> str:
-    dt = datetime.fromisoformat(iso_utc.replace('Z', '+00:00'))
+    dt = datetime.fromisoformat(iso_utc)
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     return dt.astimezone(ZoneInfo(tz_name or TIMEZONE)).date().isoformat()
 
 
@@ -183,7 +184,7 @@ def sync_drive() -> None:
            '--include', '*.MP4', '--retries', '1', '--transfers', '2',
            '--checkers', '4', '--fast-list']
     try:
-        result = subprocess.run(cmd, text=True, capture_output=True, timeout=1800)
+        result = subprocess.run(cmd, check=False, text=True, capture_output=True, timeout=1800)
     except FileNotFoundError as exc:
         raise RuntimeError('rclone não encontrado. Instale e coloque rclone.exe no PATH.') from exc
     except subprocess.TimeoutExpired as exc:
@@ -279,24 +280,13 @@ def claim_one(
                 return None
             if not allow_during_pause:
                 raise RuntimeError(f'Agendamento pausado até {pause_until}. Confirme explicitamente o envio durante a pausa.')
-        existing = conn.execute(
-            '''SELECT status, local_day, observed_local_day, plausible_end_day
-               FROM attempts
-               WHERE local_day=? OR observed_local_day=? OR plausible_end_day=?
-               ORDER BY id DESC''',
-            (day, day, day),
-        ).fetchall()
-        if any(
-            r['status'] == 'posted'
-            and (
-                r['observed_local_day'] == day
-                or (r['observed_local_day'] is None and (r['local_day'] == day or r['plausible_end_day'] == day))
-            )
-            for r in existing
-        ):
+        if pipeline.find_posted_attempt_for_day(conn, day) is not None:
             conn.commit()
             return None
-        if scheduled and any(r['local_day'] == day or r['observed_local_day'] == day for r in existing):
+        if scheduled and conn.execute(
+            'SELECT 1 FROM attempts WHERE local_day=? OR observed_local_day=? LIMIT 1',
+            (day, day),
+        ).fetchone() is not None:
             # Uma tentativa automática por dia; login falho não gera loop a cada 10 minutos.
             conn.commit()
             return None
@@ -393,7 +383,9 @@ def auth_client(*, interactive: bool = False):
     password = keyring.get_password('InstagramStoriesPessoal', username)
     if not password:
         raise RuntimeError('Senha ausente no Gerenciador de Credenciais. Execute set-password.')
-    from instagrapi import Client  # carregamento tardio permite simular sem acessar Instagram
+    from instagrapi import (
+        Client,  # carregamento tardio permite simular sem acessar Instagram
+    )
     from instagrapi.exceptions import TwoFactorRequired
     cl = Client()
     if SESSION_PATH.exists():
@@ -464,72 +456,44 @@ def publish(conn: sqlite3.Connection, scheduled: bool, *, cl_factory=None) -> No
         if (moment.hour, moment.minute) < (hour, minute):
             print(f'Ainda não chegou o horário {POST_TIME} ({TIMEZONE}).')
             return
-    try:
-        sync_drive()
-        sync_files(conn)
-        record_sync_status(conn, True)
-    except Exception as exc:
-        record_sync_status(conn, False, str(exc))
-        raise
-    start_utc = moment.astimezone(timezone.utc).isoformat(timespec='seconds')
+    pipeline.sync_and_record(
+        conn,
+        drive_sync_fn=sync_drive,
+        sync_files_fn=sync_files,
+        record_sync_status_fn=record_sync_status,
+        reraise=True,
+    )
+    start_utc = moment.astimezone(UTC).isoformat(timespec='seconds')
     claim = claim_one(conn, moment.date().isoformat(), scheduled=scheduled, started_at=start_utc)
     if claim is None:
         print('Sem publicação pendente hoje (ou rodada sem vídeos).')
         return
     attempt_id, item = claim
     source = VIDEO_DIR / item['filename']
-    WORK_DIR.mkdir(parents=True, exist_ok=True)
-    staged = WORK_DIR / f'{attempt_id}.mp4'
     print(f'Tentativa {attempt_id}: ciclo {item["cycle_id"]}, arquivo {source.name}')
-    try:
-        shutil.copy2(source, staged)
-        problems = media_validate(staged)
-        if problems:
-            raise RuntimeError('Vídeo fora do perfil recomendado: ' + '; '.join(problems))
-        video = next(stream for stream in media_probe(staged)['streams'] if stream.get('codec_type') == 'video')
-        w, h, _ = video_display_dimensions(video)
-        resize_mode = 'fill' if w * 16 == h * 9 else 'fit'
-        thumbnail = make_thumbnail(staged)
-        cl = cl_factory() if cl_factory is not None else auth_client()
-    except Exception as exc:
-        mark_result(conn, attempt_id, 'failed', error=str(exc))
-        staged.unlink(missing_ok=True)
-        print(f'PREPARAÇÃO/LOGIN FALHOU: {exc}. Nenhum upload iniciado.', file=sys.stderr)
-        return
-    try:
-        story = cl.video_upload_to_story(staged, thumbnail=thumbnail, resize_mode=resize_mode)
-        pk = str(getattr(story, 'pk', '') or '')
-        if not pk:
-            raise RuntimeError('A biblioteca não confirmou o identificador do Story.')
-    except Exception as exc:
-        # Não refazer upload automaticamente: o servidor pode ter publicado apesar do erro.
-        end_moment = local_now()
-        end_day = end_moment.date().isoformat()
-        plausible_end = end_day if end_day != moment.date().isoformat() else None
-        mark_result(
-            conn,
-            attempt_id,
-            'unknown',
-            error=str(exc),
-            plausible_end_day=plausible_end,
-            finished_at=end_moment.astimezone(timezone.utc).isoformat(timespec='seconds'),
-        )
-        print('RESULTADO INCERTO: confira o Story no aplicativo e execute resolve.', file=sys.stderr)
-        print(str(exc), file=sys.stderr)
-        return
-    obs_moment = local_now()
-    obs_utc = obs_moment.astimezone(timezone.utc).isoformat(timespec='seconds')
-    mark_result(
+    result = pipeline.stage_and_upload_attempt(
         conn,
         attempt_id,
-        'posted',
-        story_pk=pk,
-        observed_at=obs_utc,
-        observed_local_day=obs_moment.date().isoformat(),
-        finished_at=obs_utc,
+        source,
+        moment.date().isoformat(),
+        work_dir=WORK_DIR,
+        local_now_fn=local_now,
+        media_validate_fn=media_validate,
+        media_probe_fn=media_probe,
+        video_display_dimensions_fn=video_display_dimensions,
+        make_thumbnail_fn=make_thumbnail,
+        mark_result_fn=mark_result,
+        auth_client_fn=auth_client,
+        cl_factory=cl_factory,
     )
-    staged.unlink(missing_ok=True)
-    print(f'PUBLICADO: {source.name} | Story ID {pk} | ciclo {item["cycle_id"]}')
+    if result.status == 'failed':
+        print(f'PREPARAÇÃO/LOGIN FALHOU: {result.exception}. Nenhum upload iniciado.', file=sys.stderr)
+        return
+    if result.status == 'unknown':
+        print('RESULTADO INCERTO: confira o Story no aplicativo e execute resolve.', file=sys.stderr)
+        print(str(result.exception), file=sys.stderr)
+        return
+    print(f'PUBLICADO: {source.name} | Story ID {result.story_pk} | ciclo {item["cycle_id"]}')
 
 
 def status(conn: sqlite3.Connection) -> None:
@@ -557,36 +521,21 @@ def status(conn: sqlite3.Connection) -> None:
 
 
 def resolve(conn: sqlite3.Connection, resolution: str, *, attempt_id: int | None = None, observed_local_day: str | None = None) -> None:
-    if attempt_id is not None:
-        row = conn.execute('''SELECT * FROM attempts WHERE id=? AND status IN ('claimed','unknown')''', (attempt_id,)).fetchone()
-    else:
-        row = conn.execute('''SELECT * FROM attempts WHERE status IN ('claimed','unknown')
-            ORDER BY id DESC LIMIT 1''').fetchone()
-    if not row:
+    res = pipeline.resolve_uncertain_attempt(
+        conn,
+        resolution,
+        attempt_id=attempt_id,
+        observed_local_day=observed_local_day,
+        work_dir=WORK_DIR,
+        mark_result_fn=mark_result,
+        now_utc_fn=now_utc,
+    )
+    if not res.found:
         print('Não há publicação incerta a resolver.')
         return
-    if resolution == 'posted':
-        mark_result(
-            conn,
-            row['id'],
-            'posted',
-            story_pk='confirmado-manualmente',
-            observed_local_day=observed_local_day,
-            resolved_at=now_utc(),
-            resolution_note='Confirmado manualmente após verificação no aplicativo',
-        )
-        (WORK_DIR / f'{row["id"]}.mp4').unlink(missing_ok=True)
+    if res.status == 'posted':
         print('Marcado como publicado após sua verificação manual.')
     else:
-        mark_result(
-            conn,
-            row['id'],
-            'failed',
-            error='Confirmado manualmente como não publicado',
-            resolved_at=now_utc(),
-            resolution_note='Confirmado manualmente como não publicado',
-        )
-        (WORK_DIR / f'{row["id"]}.mp4').unlink(missing_ok=True)
         print('Marcado como não publicado; vídeo volta à fila.')
 
 
@@ -619,7 +568,7 @@ def media_probe(path: Path) -> dict:
     result = subprocess.run(
         ['ffprobe', '-v', 'error', '-show_entries',
          'format=duration,size:stream=codec_name,width,height,codec_type:stream_tags=rotate:stream_side_data=rotation',
-         '-of', 'json', str(path)], capture_output=True, text=True, timeout=35)
+         '-of', 'json', str(path)], check=False, capture_output=True, text=True, timeout=35)
     if result.returncode != 0:
         raise RuntimeError('ffprobe rejeitou o arquivo: ' + result.stderr[:200])
     return json.loads(result.stdout)
@@ -646,7 +595,7 @@ def media_validate(path: Path) -> list[str]:
             issues.append('duração fora da faixa operacional 1–60 s')
         if size > 100 * 1024 * 1024:
             issues.append('maior que 100 MiB')
-    except Exception as exc:
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         issues.append(str(exc))
     return issues
 
@@ -654,7 +603,8 @@ def media_validate(path: Path) -> list[str]:
 def media_check() -> bool:
     files = sorted(p for p in VIDEO_DIR.iterdir() if p.is_file() and p.suffix.lower() == '.mp4') if VIDEO_DIR.is_dir() else []
     if not files:
-        print('Nenhum MP4 no cache. Execute sync.'); return False
+        print('Nenhum MP4 no cache. Execute sync.')
+        return False
     okay = True
     for path in files:
         issues = media_validate(path)
@@ -676,7 +626,11 @@ def doctor() -> bool:
     for binary in ['rclone','ffmpeg','ffprobe']:
         checks.append((binary + ' no PATH', shutil.which(binary) is not None))
     try:
-        import instagrapi, keyring, filelock, dotenv, tzdata  # noqa: F401
+        import dotenv  # noqa: F401
+        import filelock  # noqa: F401
+        import instagrapi  # noqa: F401
+        import keyring
+        import tzdata  # noqa: F401
         checks.append(('Dependências Python instaladas', True))
     except ImportError:
         checks.append(('Dependências Python instaladas', False))
@@ -686,7 +640,7 @@ def doctor() -> bool:
         try:
             import keyring
             checks.append(('Senha no cofre do usuário atual', bool(keyring.get_password('InstagramStoriesPessoal', user))))
-        except Exception:
+        except Exception:  # noqa: BLE001  # diagnostic: keyring backend errors report missing password
             checks.append(('Senha no cofre do usuário atual', False))
     for name, ok in checks:
         print(('  [OK]   ' if ok else '  [FALTA]') + ' ' + name)
@@ -752,14 +706,14 @@ def main() -> None:
         elif args.command == 'sync':
             from filelock import FileLock
             with FileLock(str(STATE_DIR / 'process.lock'), timeout=0):
-                try:
-                    sync_drive()
-                    count = sync_files(conn)
-                    record_sync_status(conn, True)
-                except Exception as exc:
-                    record_sync_status(conn, False, str(exc))
-                    raise
-            print(f'Sincronização concluída: {count} arquivos MP4 no cache.')
+                sync_res = pipeline.sync_and_record(
+                    conn,
+                    drive_sync_fn=sync_drive,
+                    sync_files_fn=sync_files,
+                    record_sync_status_fn=record_sync_status,
+                    reraise=True,
+                )
+            print(f'Sincronização concluída: {sync_res.count} arquivos MP4 no cache.')
         elif args.command == 'set-password':
             username = os.getenv('IG_USERNAME', '').strip()
             if not username:
@@ -800,7 +754,7 @@ def main() -> None:
             from stories_app.engine import clear_pause
             clear_pause(conn)
             print('Agendamento retomado (nenhum vídeo publicado pela retomada).')
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001  # boundary: CLI top-level error handler
         print(f'ERRO: {exc}', file=sys.stderr)
         sys.exit(1)
     finally:
