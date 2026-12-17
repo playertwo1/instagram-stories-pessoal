@@ -27,6 +27,7 @@ from dotenv import load_dotenv
 ROOT = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
 load_dotenv(ROOT / '.env')
 # A bandeja abre no login com o PATH da sessão; ferramentas instaladas depois (winget) ficariam invisíveis.
+from stories_app import pipeline  # noqa: E402
 from stories_app.tools import hide_child_consoles as _hide_child_consoles  # noqa: E402
 from stories_app.tools import refresh_path as _refresh_tools_path  # noqa: E402
 
@@ -279,24 +280,13 @@ def claim_one(
                 return None
             if not allow_during_pause:
                 raise RuntimeError(f'Agendamento pausado até {pause_until}. Confirme explicitamente o envio durante a pausa.')
-        existing = conn.execute(
-            '''SELECT status, local_day, observed_local_day, plausible_end_day
-               FROM attempts
-               WHERE local_day=? OR observed_local_day=? OR plausible_end_day=?
-               ORDER BY id DESC''',
-            (day, day, day),
-        ).fetchall()
-        if any(
-            r['status'] == 'posted'
-            and (
-                r['observed_local_day'] == day
-                or (r['observed_local_day'] is None and (r['local_day'] == day or r['plausible_end_day'] == day))
-            )
-            for r in existing
-        ):
+        if pipeline.find_posted_attempt_for_day(conn, day) is not None:
             conn.commit()
             return None
-        if scheduled and any(r['local_day'] == day or r['observed_local_day'] == day for r in existing):
+        if scheduled and conn.execute(
+            'SELECT 1 FROM attempts WHERE local_day=? OR observed_local_day=? LIMIT 1',
+            (day, day),
+        ).fetchone() is not None:
             # Uma tentativa automática por dia; login falho não gera loop a cada 10 minutos.
             conn.commit()
             return None
@@ -466,13 +456,13 @@ def publish(conn: sqlite3.Connection, scheduled: bool, *, cl_factory=None) -> No
         if (moment.hour, moment.minute) < (hour, minute):
             print(f'Ainda não chegou o horário {POST_TIME} ({TIMEZONE}).')
             return
-    try:
-        sync_drive()
-        sync_files(conn)
-        record_sync_status(conn, True)
-    except Exception as exc:
-        record_sync_status(conn, False, str(exc))
-        raise
+    pipeline.sync_and_record(
+        conn,
+        drive_sync_fn=sync_drive,
+        sync_files_fn=sync_files,
+        record_sync_status_fn=record_sync_status,
+        reraise=True,
+    )
     start_utc = moment.astimezone(UTC).isoformat(timespec='seconds')
     claim = claim_one(conn, moment.date().isoformat(), scheduled=scheduled, started_at=start_utc)
     if claim is None:
@@ -480,58 +470,30 @@ def publish(conn: sqlite3.Connection, scheduled: bool, *, cl_factory=None) -> No
         return
     attempt_id, item = claim
     source = VIDEO_DIR / item['filename']
-    WORK_DIR.mkdir(parents=True, exist_ok=True)
-    staged = WORK_DIR / f'{attempt_id}.mp4'
     print(f'Tentativa {attempt_id}: ciclo {item["cycle_id"]}, arquivo {source.name}')
-    try:
-        shutil.copy2(source, staged)
-        problems = media_validate(staged)
-        if problems:
-            raise RuntimeError('Vídeo fora do perfil recomendado: ' + '; '.join(problems))
-        video = next(stream for stream in media_probe(staged)['streams'] if stream.get('codec_type') == 'video')
-        w, h, _ = video_display_dimensions(video)
-        resize_mode = 'fill' if w * 16 == h * 9 else 'fit'
-        thumbnail = make_thumbnail(staged)
-        cl = cl_factory() if cl_factory is not None else auth_client()
-    except Exception as exc:  # noqa: BLE001  # boundary: pre-upload preparation/auth failure must mark attempt failed
-        mark_result(conn, attempt_id, 'failed', error=str(exc))
-        staged.unlink(missing_ok=True)
-        print(f'PREPARAÇÃO/LOGIN FALHOU: {exc}. Nenhum upload iniciado.', file=sys.stderr)
-        return
-    try:
-        story = cl.video_upload_to_story(staged, thumbnail=thumbnail, resize_mode=resize_mode)
-        pk = str(getattr(story, 'pk', '') or '')
-        if not pk:
-            raise RuntimeError('A biblioteca não confirmou o identificador do Story.')
-    except Exception as exc:  # noqa: BLE001  # boundary: uncertain upload result must never auto-retry
-        # Não refazer upload automaticamente: o servidor pode ter publicado apesar do erro.
-        end_moment = local_now()
-        end_day = end_moment.date().isoformat()
-        plausible_end = end_day if end_day != moment.date().isoformat() else None
-        mark_result(
-            conn,
-            attempt_id,
-            'unknown',
-            error=str(exc),
-            plausible_end_day=plausible_end,
-            finished_at=end_moment.astimezone(UTC).isoformat(timespec='seconds'),
-        )
-        print('RESULTADO INCERTO: confira o Story no aplicativo e execute resolve.', file=sys.stderr)
-        print(str(exc), file=sys.stderr)
-        return
-    obs_moment = local_now()
-    obs_utc = obs_moment.astimezone(UTC).isoformat(timespec='seconds')
-    mark_result(
+    result = pipeline.stage_and_upload_attempt(
         conn,
         attempt_id,
-        'posted',
-        story_pk=pk,
-        observed_at=obs_utc,
-        observed_local_day=obs_moment.date().isoformat(),
-        finished_at=obs_utc,
+        source,
+        moment.date().isoformat(),
+        work_dir=WORK_DIR,
+        local_now_fn=local_now,
+        media_validate_fn=media_validate,
+        media_probe_fn=media_probe,
+        video_display_dimensions_fn=video_display_dimensions,
+        make_thumbnail_fn=make_thumbnail,
+        mark_result_fn=mark_result,
+        auth_client_fn=auth_client,
+        cl_factory=cl_factory,
     )
-    staged.unlink(missing_ok=True)
-    print(f'PUBLICADO: {source.name} | Story ID {pk} | ciclo {item["cycle_id"]}')
+    if result.status == 'failed':
+        print(f'PREPARAÇÃO/LOGIN FALHOU: {result.exception}. Nenhum upload iniciado.', file=sys.stderr)
+        return
+    if result.status == 'unknown':
+        print('RESULTADO INCERTO: confira o Story no aplicativo e execute resolve.', file=sys.stderr)
+        print(str(result.exception), file=sys.stderr)
+        return
+    print(f'PUBLICADO: {source.name} | Story ID {result.story_pk} | ciclo {item["cycle_id"]}')
 
 
 def status(conn: sqlite3.Connection) -> None:
@@ -559,36 +521,21 @@ def status(conn: sqlite3.Connection) -> None:
 
 
 def resolve(conn: sqlite3.Connection, resolution: str, *, attempt_id: int | None = None, observed_local_day: str | None = None) -> None:
-    if attempt_id is not None:
-        row = conn.execute('''SELECT * FROM attempts WHERE id=? AND status IN ('claimed','unknown')''', (attempt_id,)).fetchone()
-    else:
-        row = conn.execute('''SELECT * FROM attempts WHERE status IN ('claimed','unknown')
-            ORDER BY id DESC LIMIT 1''').fetchone()
-    if not row:
+    res = pipeline.resolve_uncertain_attempt(
+        conn,
+        resolution,
+        attempt_id=attempt_id,
+        observed_local_day=observed_local_day,
+        work_dir=WORK_DIR,
+        mark_result_fn=mark_result,
+        now_utc_fn=now_utc,
+    )
+    if not res.found:
         print('Não há publicação incerta a resolver.')
         return
-    if resolution == 'posted':
-        mark_result(
-            conn,
-            row['id'],
-            'posted',
-            story_pk='confirmado-manualmente',
-            observed_local_day=observed_local_day,
-            resolved_at=now_utc(),
-            resolution_note='Confirmado manualmente após verificação no aplicativo',
-        )
-        (WORK_DIR / f'{row["id"]}.mp4').unlink(missing_ok=True)
+    if res.status == 'posted':
         print('Marcado como publicado após sua verificação manual.')
     else:
-        mark_result(
-            conn,
-            row['id'],
-            'failed',
-            error='Confirmado manualmente como não publicado',
-            resolved_at=now_utc(),
-            resolution_note='Confirmado manualmente como não publicado',
-        )
-        (WORK_DIR / f'{row["id"]}.mp4').unlink(missing_ok=True)
         print('Marcado como não publicado; vídeo volta à fila.')
 
 
@@ -759,14 +706,14 @@ def main() -> None:
         elif args.command == 'sync':
             from filelock import FileLock
             with FileLock(str(STATE_DIR / 'process.lock'), timeout=0):
-                try:
-                    sync_drive()
-                    count = sync_files(conn)
-                    record_sync_status(conn, True)
-                except Exception as exc:
-                    record_sync_status(conn, False, str(exc))
-                    raise
-            print(f'Sincronização concluída: {count} arquivos MP4 no cache.')
+                sync_res = pipeline.sync_and_record(
+                    conn,
+                    drive_sync_fn=sync_drive,
+                    sync_files_fn=sync_files,
+                    record_sync_status_fn=record_sync_status,
+                    reraise=True,
+                )
+            print(f'Sincronização concluída: {sync_res.count} arquivos MP4 no cache.')
         elif args.command == 'set-password':
             username = os.getenv('IG_USERNAME', '').strip()
             if not username:

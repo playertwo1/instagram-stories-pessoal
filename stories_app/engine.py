@@ -1,7 +1,6 @@
 """Motor estruturado (contrato V1/V2) para leitura segura, publicação confirmada e pausa."""
 from __future__ import annotations
 
-import shutil
 import sqlite3
 import subprocess
 from collections.abc import Callable
@@ -15,6 +14,7 @@ from filelock import FileLock
 
 import stories
 
+from . import pipeline
 from .sanitizer import classify_error, sanitize_text
 from .scheduler_info import get_start_with_windows, inspect_windows_task
 
@@ -454,17 +454,7 @@ def get_dashboard_snapshot(
            WHERE a.status IN ('claimed', 'unknown')
            ORDER BY a.id DESC LIMIT 1'''
     ).fetchone()
-    today_posted_row = conn.execute(
-        '''SELECT a.*, v.filename
-           FROM attempts a JOIN videos v ON v.id = a.video_id
-           WHERE a.status = 'posted'
-             AND (
-               a.observed_local_day = ?
-               OR (a.observed_local_day IS NULL AND (a.local_day = ? OR a.plausible_end_day = ?))
-             )
-           ORDER BY a.id DESC LIMIT 1''',
-        (today, today, today),
-    ).fetchone()
+    today_posted_row = pipeline.find_posted_attempt_for_day(conn, today, include_filename=True)
 
     history_items = []
     for r in hist_rows:
@@ -645,15 +635,19 @@ def sync_queue(
     lpath.parent.mkdir(parents=True, exist_ok=True)
     sync_fn = drive_sync_fn or stories.sync_drive
     with FileLock(str(lpath), timeout=0):
-        try:
-            sync_fn()
-            count = stories.sync_files(conn, vdir)
-            stories.record_sync_status(conn, True, when_utc=clk.utc_now_iso())
-            return {'ok': True, 'count': count, 'message': f'Fila atualizada: {count} vídeo(s) no cache.'}
-        except Exception as exc:  # noqa: BLE001  # boundary: classify and record any sync failure
-            code, msg = classify_error(exc)
-            stories.record_sync_status(conn, False, msg, when_utc=clk.utc_now_iso())
-            return {'ok': False, 'code': code, 'message': msg}
+        sync_res = pipeline.sync_and_record(
+            conn,
+            drive_sync_fn=sync_fn,
+            sync_files_fn=stories.sync_files,
+            record_sync_status_fn=stories.record_sync_status,
+            video_dir=vdir,
+            when_utc_fn=clk.utc_now_iso,
+            error_formatter=lambda exc: classify_error(exc)[1],
+        )
+        if sync_res.ok:
+            return {'ok': True, 'count': sync_res.count, 'message': f'Fila atualizada: {sync_res.count} vídeo(s) no cache.'}
+        code, msg = classify_error(sync_res.exception or sync_res.error_message or '')
+        return {'ok': False, 'code': code, 'message': msg}
 
 
 def publish_confirmed(
@@ -680,13 +674,17 @@ def publish_confirmed(
 
     with FileLock(str(lpath), timeout=0):
         if do_sync:
-            try:
-                (drive_sync_fn or stories.sync_drive)()
-                stories.sync_files(conn, vdir)
-                stories.record_sync_status(conn, True, when_utc=clk.utc_now_iso())
-            except Exception as exc:  # noqa: BLE001  # boundary: classify and record any sync failure
-                code, msg = classify_error(exc)
-                stories.record_sync_status(conn, False, msg, when_utc=clk.utc_now_iso())
+            sync_res = pipeline.sync_and_record(
+                conn,
+                drive_sync_fn=drive_sync_fn or stories.sync_drive,
+                sync_files_fn=stories.sync_files,
+                record_sync_status_fn=stories.record_sync_status,
+                video_dir=vdir,
+                when_utc_fn=clk.utc_now_iso,
+                error_formatter=lambda exc: classify_error(exc)[1],
+            )
+            if not sync_res.ok:
+                code, msg = classify_error(sync_res.exception or sync_res.error_message or '')
                 return {'ok': False, 'code': code, 'message': msg}
 
         now_loc = clk.local_now()
@@ -712,13 +710,7 @@ def publish_confirmed(
                 'message': f'O agendamento está pausado até {pause_state["pause_until_display"]}. Confirme que deseja publicar agora mantendo a pausa.',
             }
 
-        already = conn.execute(
-            '''SELECT id FROM attempts
-               WHERE status='posted'
-                 AND (observed_local_day=? OR (observed_local_day IS NULL AND (local_day=? OR plausible_end_day=?)))
-               LIMIT 1''',
-            (today, today, today),
-        ).fetchone()
+        already = pipeline.find_posted_attempt_for_day(conn, today)
         if already:
             return {
                 'ok': False,
@@ -813,50 +805,33 @@ def publish_confirmed(
         if claim is None:
             return {'ok': False, 'code': 'not_eligible', 'message': 'Nenhum vídeo elegível para publicar hoje.'}
         attempt_id, _ = claim
-        wdir.mkdir(parents=True, exist_ok=True)
-        staged = wdir / f'{attempt_id}.mp4'
         thumb_out = (thumb_dir / f'{attempt_id}.jpg') if thumb_dir else None
-
-        try:
-            shutil.copy2(upload_source, staged)
-            if stories.sha256_file(staged) != expected_upload_sha:
-                raise RuntimeError('Integridade da cópia de trabalho falhou (SHA-256 divergente).')
-            problems = stories.media_validate(staged)
-            if problems:
-                raise RuntimeError('Vídeo fora do perfil recomendado: ' + '; '.join(problems))
-            video = next(stream for stream in stories.media_probe(staged)['streams'] if stream.get('codec_type') == 'video')
-            w, h, _ = stories.video_display_dimensions(video)
-            resize_mode = 'fill' if w * 16 == h * 9 else 'fit'
-            thumbnail = stories.make_thumbnail(staged, output_path=thumb_out)
-            if uploader is None:
-                cl = cl_factory() if cl_factory is not None else stories.auth_client()
-        except Exception as exc:  # noqa: BLE001  # boundary: pre-upload preparation/auth failure must mark attempt failed
-            code, msg = classify_error(exc)
-            stories.mark_result(conn, attempt_id, 'failed', error=msg, finished_at=clk.utc_now_iso())
-            staged.unlink(missing_ok=True)
+        result = pipeline.stage_and_upload_attempt(
+            conn,
+            attempt_id,
+            upload_source,
+            today,
+            work_dir=wdir,
+            local_now_fn=clk.local_now,
+            media_validate_fn=stories.media_validate,
+            media_probe_fn=stories.media_probe,
+            video_display_dimensions_fn=stories.video_display_dimensions,
+            make_thumbnail_fn=stories.make_thumbnail,
+            mark_result_fn=stories.mark_result,
+            auth_client_fn=stories.auth_client,
+            cl_factory=cl_factory,
+            uploader=uploader,
+            thumbnail_output=thumb_out,
+            expected_sha256=expected_upload_sha,
+            sha256_fn=stories.sha256_file,
+            utc_now_fn=clk.utc_now_iso,
+            error_formatter=lambda exc: classify_error(exc)[1],
+        )
+        if result.status == 'failed':
+            code, msg = classify_error(result.exception or result.error_message or '')
             return {'ok': False, 'code': code, 'status': 'failed', 'attempt_id': attempt_id, 'message': msg}
-
-        try:
-            if uploader is not None:
-                story = uploader(staged, thumbnail, resize_mode)
-            else:
-                story = cl.video_upload_to_story(staged, thumbnail=thumbnail, resize_mode=resize_mode)
-            pk = str(getattr(story, 'pk', '') or '')
-            if not pk:
-                raise RuntimeError('A biblioteca não confirmou o identificador do Story.')
-        except Exception as exc:  # noqa: BLE001  # boundary: uncertain upload result must never auto-retry
-            end_loc = clk.local_now()
-            end_day = end_loc.date().isoformat()
-            plausible_end = end_day if end_day != today else None
-            code, msg = classify_error(exc)
-            stories.mark_result(
-                conn,
-                attempt_id,
-                'unknown',
-                error=msg,
-                plausible_end_day=plausible_end,
-                finished_at=end_loc.astimezone(UTC).isoformat(timespec='seconds'),
-            )
+        if result.status == 'unknown':
+            code, _ = classify_error(result.exception or result.error_message or '')
             return {
                 'ok': False,
                 'code': 'uncertain_result',
@@ -865,26 +840,13 @@ def publish_confirmed(
                 'message': 'Não foi possível confirmar a publicação. Confira no aplicativo oficial do Instagram.',
                 'detail_code': code,
             }
-
-        obs_loc = clk.local_now()
-        obs_utc = obs_loc.astimezone(UTC).isoformat(timespec='seconds')
-        stories.mark_result(
-            conn,
-            attempt_id,
-            'posted',
-            story_pk=pk,
-            observed_at=obs_utc,
-            observed_local_day=obs_loc.date().isoformat(),
-            finished_at=obs_utc,
-        )
-        staged.unlink(missing_ok=True)
         return {
             'ok': True,
             'status': 'posted',
             'attempt_id': attempt_id,
-            'story_pk': pk,
+            'story_pk': result.story_pk,
             'filename': item['filename'],
-            'observed_hhmm': obs_loc.strftime('%H:%M'),
+            'observed_hhmm': result.observed_local.strftime('%H:%M') if result.observed_local is not None else '',
             'message': f'Publicado: {item["filename"]}',
         }
 
@@ -899,42 +861,21 @@ def resolve_attempt(
     clock: Clock | None = None,
 ) -> dict:
     """Resolve tentativa específica após verificação humana explícita no Instagram."""
-    if resolution not in ('posted', 'not-posted'):
-        raise ValueError('Resolução inválida')
     clk = clock or Clock()
     wdir = work_dir or stories.WORK_DIR
-    row = conn.execute(
-        "SELECT * FROM attempts WHERE id=? AND status IN ('claimed', 'unknown')",
-        (attempt_id,),
-    ).fetchone()
-    if not row:
-        return {'ok': False, 'message': 'Tentativa não encontrada ou já resolvida.'}
-
-    res_utc = clk.utc_now_iso()
-    if resolution == 'posted':
-        stories.mark_result(
-            conn,
-            attempt_id,
-            'posted',
-            story_pk='confirmado-manualmente',
-            observed_local_day=observed_local_day,
-            finished_at=res_utc,
-            resolved_at=res_utc,
-            resolution_note='Confirmado manualmente após verificação no aplicativo',
-        )
-        (wdir / f'{attempt_id}.mp4').unlink(missing_ok=True)
-        return {'ok': True, 'status': 'posted', 'attempt_id': attempt_id, 'message': 'Tentativa confirmada como publicada.'}
-
-    stories.mark_result(
+    res = pipeline.resolve_uncertain_attempt(
         conn,
-        attempt_id,
-        'failed',
-        error='Confirmado manualmente como não publicado',
-        finished_at=res_utc,
-        resolved_at=res_utc,
-        resolution_note='Confirmado manualmente como não publicado',
+        resolution,
+        attempt_id=attempt_id,
+        observed_local_day=observed_local_day,
+        work_dir=wdir,
+        mark_result_fn=stories.mark_result,
+        now_utc_fn=clk.utc_now_iso,
     )
-    (wdir / f'{attempt_id}.mp4').unlink(missing_ok=True)
+    if not res.found:
+        return {'ok': False, 'message': 'Tentativa não encontrada ou já resolvida.'}
+    if res.status == 'posted':
+        return {'ok': True, 'status': 'posted', 'attempt_id': attempt_id, 'message': 'Tentativa confirmada como publicada.'}
     return {'ok': True, 'status': 'failed', 'attempt_id': attempt_id, 'message': 'Tentativa marcada como não publicada; vídeo voltou à fila.'}
 
 
