@@ -385,7 +385,7 @@ def mark_result(
         # unknown mantém 'claimed': nenhuma repetição até resolução manual.
 
 
-def auth_client(*, interactive: bool = False):
+def auth_client(*, interactive: bool = False, code_provider=None):
     username = os.getenv('IG_USERNAME', '').strip()
     if not username:
         raise RuntimeError('Configure IG_USERNAME no .env (sem arroba).')
@@ -401,12 +401,19 @@ def auth_client(*, interactive: bool = False):
     try:
         cl.login(username, password)
     except TwoFactorRequired:
-        if not interactive or not sys.stdin.isatty():
-            raise
-        code = getpass.getpass('Código 2FA do Instagram: ').strip()
-        if not code:
-            raise RuntimeError('Código 2FA não informado.')
-        cl.login(username, password, verification_code=code)
+        if code_provider is not None:
+            raw_code = code_provider()
+            code = (raw_code or '').strip()
+            if not code:
+                raise RuntimeError('Código 2FA não informado.')
+            cl.login(username, password, verification_code=code)
+        else:
+            if not interactive or not sys.stdin.isatty():
+                raise
+            code = getpass.getpass('Código 2FA do Instagram: ').strip()
+            if not code:
+                raise RuntimeError('Código 2FA não informado.')
+            cl.login(username, password, verification_code=code)
     cl.dump_settings(SESSION_PATH)
     try:
         SESSION_PATH.chmod(0o600)

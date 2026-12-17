@@ -571,8 +571,8 @@ def get_dashboard_snapshot(
         today_status = 'idle'
         headline = 'Pronto para prévia e confirmação manual'
 
-    if session_missing and blocking_reason is None:
-        session_warning = 'Sessão do Instagram ainda não validada neste computador (faça login pela CLI oficial antes de publicar).'
+    if session_missing and (blocking_reason is None or blocking_reason.get('code') != 'uncertain_attempt'):
+        session_warning = 'Sessão do Instagram ainda não validada neste computador.'
     else:
         session_warning = None
 

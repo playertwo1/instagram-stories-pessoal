@@ -142,6 +142,77 @@ def update_task_time(hhmm: str, task_name: str = TASK_NAME) -> tuple[bool, str]:
     return True, f'Tarefa agendada passou a rodar às {hhmm}.'
 
 
+def _ps_quote(value: str) -> str:
+    return value.replace("'", "''")
+
+
+def register_windows_task(
+    hhmm: str,
+    project_root: Path,
+    task_name: str = TASK_NAME,
+    *,
+    runner=None,
+) -> tuple[bool, str]:
+    """Registra (ou reativa) a tarefa diária do usuário atual no Agendador do Windows sem exigir admin."""
+    if os.name != 'nt':
+        return False, 'O agendamento automático só existe no Windows.'
+    import re
+    if not re.fullmatch(r'([01]\d|2[0-3]):[0-5]\d', hhmm or ''):
+        return False, 'Horário inválido. Use o formato HH:MM.'
+
+    root = os.path.abspath(os.fspath(project_root))
+    if getattr(sys, 'frozen', False):
+        exe_path = os.path.abspath(sys.executable)
+        cli_candidate = os.path.join(os.path.dirname(exe_path), 'StoriesPessoal-CLI.exe')
+        exe = cli_candidate if os.path.isfile(cli_candidate) else exe_path
+        arg = 'run'
+    else:
+        pythonw = os.path.join(root, '.venv', 'Scripts', 'pythonw.exe')
+        exe = pythonw if os.path.isfile(pythonw) else os.path.abspath(sys.executable)
+        hidden_script = os.path.join(root, 'scripts', 'run_daily_hidden.pyw')
+        if os.path.isfile(hidden_script):
+            arg = f'"{hidden_script}"'
+        else:
+            arg = f'"{os.path.join(root, "stories.py")}" run'
+
+    q_name = _ps_quote(task_name)
+    q_exe = _ps_quote(exe)
+    q_arg = _ps_quote(arg)
+    q_dir = _ps_quote(root)
+    q_hhmm = _ps_quote(hhmm)
+    ps = (
+        f"$existing = Get-ScheduledTask -TaskName '{q_name}' -ErrorAction SilentlyContinue; "
+        "if ($existing) { "
+        f"Enable-ScheduledTask -TaskName '{q_name}' -ErrorAction SilentlyContinue | Out-Null; "
+        f"Set-ScheduledTask -TaskName '{q_name}' -Trigger (New-ScheduledTaskTrigger -Daily -At '{q_hhmm}') -ErrorAction Stop | Out-Null; "
+        "} else { "
+        f"$action = New-ScheduledTaskAction -Execute '{q_exe}' -Argument '{q_arg}' -WorkingDirectory '{q_dir}'; "
+        f"$trigger = New-ScheduledTaskTrigger -Daily -At '{q_hhmm}'; "
+        "$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew "
+        "-ExecutionTimeLimit (New-TimeSpan -Hours 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries; "
+        "$principal = New-ScheduledTaskPrincipal -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) "
+        "-LogonType Interactive -RunLevel Limited; "
+        f"Register-ScheduledTask -TaskName '{q_name}' -Action $action -Trigger $trigger -Settings $settings "
+        "-Principal $principal -Description '1 Story/dia: Drive > SQLite > instagrapi (somente usuario logado)' "
+        "-ErrorAction Stop | Out-Null; "
+        "}"
+    )
+    run_fn = runner or subprocess.run
+    try:
+        res = run_fn(
+            ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', ps],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
+    except Exception as exc:
+        return False, sanitize_text(str(exc))
+    if res.returncode != 0:
+        return False, sanitize_text(res.stderr or 'Não foi possível registrar a tarefa no Agendador do Windows.')
+    return True, f'Agendamento diário ativado às {hhmm}.'
+
+
 def _inspect_timezone(expected_timezone: str = 'America/Sao_Paulo') -> dict:
     try:
         now_local = datetime.now().astimezone()

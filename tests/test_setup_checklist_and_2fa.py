@@ -1,0 +1,341 @@
+"""Testes da checklist inline de configuração inicial, 2FA no app e registro de tarefa no Windows."""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from PySide6.QtCore import QThread
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QPushButton
+
+import stories
+from stories_app import health, scheduler_info
+from stories_app.engine import Clock
+from stories_app.ui.app import AppBackend, MainWindow
+from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
+from stories_app.ui.theme import APP_QSS
+from stories_app.ui.widgets import TwoFactorBridge, TwoFactorDialog
+
+TZ = ZoneInfo('America/Sao_Paulo')
+
+
+def _probe_vertical_ok() -> dict:
+    return {
+        'format': {'duration': '10.0', 'size': '1048576'},
+        'streams': [
+            {'codec_type': 'video', 'codec_name': 'h264', 'width': 1080, 'height': 1920},
+            {'codec_type': 'audio', 'codec_name': 'aac'},
+        ],
+    }
+
+
+class AuthClientTwoFactorTests(unittest.TestCase):
+    def _run_with_fake_instagrapi(self, tmp: Path, *, code_provider=None, interactive: bool = False):
+        class FakeTwoFactorRequired(Exception):
+            pass
+
+        calls: list[tuple[str, str, str | None]] = []
+
+        class FakeClient:
+            def load_settings(self, path):
+                pass
+
+            def login(self, username, password, verification_code=None):
+                calls.append((username, password, verification_code))
+                if not verification_code:
+                    raise FakeTwoFactorRequired('2fa required')
+                return True
+
+            def dump_settings(self, path: Path):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('{"sessionid": "ok"}', encoding='utf-8')
+
+        fake_instagrapi = types.ModuleType('instagrapi')
+        fake_instagrapi.Client = FakeClient  # type: ignore[attr-defined]
+        fake_exc = types.ModuleType('instagrapi.exceptions')
+        fake_exc.TwoFactorRequired = FakeTwoFactorRequired  # type: ignore[attr-defined]
+        fake_keyring = types.ModuleType('keyring')
+        fake_keyring.get_password = lambda svc, usr: 'segredo-teste'  # type: ignore[attr-defined]
+
+        session_path = tmp / 'session.json'
+        with (
+            patch.dict(sys.modules, {
+                'instagrapi': fake_instagrapi,
+                'instagrapi.exceptions': fake_exc,
+                'keyring': fake_keyring,
+            }),
+            patch.dict(os.environ, {'IG_USERNAME': 'minha_conta'}),
+            patch.object(stories, 'SESSION_PATH', session_path),
+        ):
+            cl = stories.auth_client(interactive=interactive, code_provider=code_provider)
+        return cl, calls, session_path
+
+    def test_auth_client_uses_code_provider_for_2fa_and_saves_session(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            _cl, calls, sess = self._run_with_fake_instagrapi(Path(d), code_provider=lambda: ' 123456 ')
+            self.assertEqual(len(calls), 2)
+            self.assertIsNone(calls[0][2])
+            self.assertEqual(calls[1][2], '123456')
+            self.assertTrue(sess.is_file())
+
+    def test_auth_client_raises_when_code_provider_returns_empty(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(RuntimeError) as ctx:
+                self._run_with_fake_instagrapi(Path(d), code_provider=lambda: '')
+            self.assertIn('2FA', str(ctx.exception))
+
+    def test_auth_client_without_code_provider_preserves_non_interactive_raise(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(Exception) as ctx:
+                self._run_with_fake_instagrapi(Path(d), code_provider=None, interactive=False)
+            self.assertIn('2fa', str(ctx.exception).lower())
+
+
+class RegisterWindowsTaskTests(unittest.TestCase):
+    def test_non_windows_returns_clear_portuguese_message(self) -> None:
+        with patch.object(scheduler_info.os, 'name', 'posix'):
+            ok, msg = scheduler_info.register_windows_task('09:00', Path('/tmp'))
+        self.assertFalse(ok)
+        self.assertIn('Windows', msg)
+
+    def test_invalid_time_is_rejected(self) -> None:
+        with patch.object(scheduler_info.os, 'name', 'nt'):
+            ok, msg = scheduler_info.register_windows_task('25:99', Path('/tmp'))
+        self.assertFalse(ok)
+        self.assertIn('Horário inválido', msg)
+
+    def test_builds_limited_interactive_task_matching_register_script(self) -> None:
+        captured: list[list[str]] = []
+
+        def fake_run(cmd, **kw):
+            captured.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, '', '')
+
+        with tempfile.TemporaryDirectory() as d, patch.object(scheduler_info.os, 'name', 'nt'):
+            ok, msg = scheduler_info.register_windows_task('09:30', Path(d), runner=fake_run)
+        self.assertTrue(ok, msg)
+        self.assertIn('09:30', msg)
+        self.assertEqual(len(captured), 1)
+        ps_cmd = captured[0][-1]
+        self.assertIn('InstagramStoriesPessoal', ps_cmd)
+        self.assertIn('-LogonType Interactive', ps_cmd)
+        self.assertIn('-RunLevel Limited', ps_cmd)
+        self.assertIn("-At '09:30'", ps_cmd)
+
+
+class SetupChecklistAndUiFlowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setStyleSheet(APP_QSS)
+
+    def _pump_until(self, cond, timeout_ms: int = 5000) -> None:
+        elapsed = 0
+        while elapsed < timeout_ms:
+            self.app.processEvents()
+            if cond():
+                return
+            QTest.qWait(25)
+            elapsed += 25
+        self.fail('Timeout aguardando atualização assíncrona da UI')
+
+    def test_config_tab_saves_username_and_password_together_without_modal(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            vault: dict[tuple[str, str], str] = {}
+            svc = health.HealthService(
+                env_path=tmp / '.env',
+                video_dir=tmp / 'cache',
+                state_dir=tmp / 'state',
+                session_path=tmp / 'state' / 'session.json',
+                db_path=tmp / 'state' / 'db.sqlite3',
+                password_get=lambda s, u: vault.get((s, u)),
+                password_set=lambda s, u, p: vault.__setitem__((s, u), p),
+                schedule_inspector=lambda: {'supported': True, 'exists': False, 'enabled': False},
+            )
+            cfg = ConfigTab(svc)
+            # Campo de senha já está habilitado desde o início
+            self.assertTrue(cfg.ed_pwd.isEnabled())
+            cfg.ed_user.setText('minha_conta')
+            cfg.ed_pwd.setText('senha-super-secreta')
+            cfg.chk_drive.setChecked(False)
+            self.assertTrue(cfg.btn_pwd.isEnabled())
+
+            with patch.object(QMessageBox, 'information') as info_mock:
+                cfg._save()
+
+            info_mock.assert_not_called()
+            self.assertEqual(svc.settings()['IG_USERNAME'], 'minha_conta')
+            self.assertTrue(svc.has_password())
+            self.assertEqual(vault[('InstagramStoriesPessoal', 'minha_conta')], 'senha-super-secreta')
+            self.assertNotIn('senha-super-secreta', (tmp / '.env').read_text(encoding='utf-8'))
+            self.assertEqual(cfg.ed_pwd.text(), '')
+            self.assertFalse(cfg.lbl_feedback.isHidden())
+            self.assertIn('salvas', cfg.lbl_feedback.text().lower())
+
+    def test_two_factor_bridge_marshals_from_worker_thread_to_main_thread(self) -> None:
+        dialog_threads: list[object] = []
+
+        class FakeTwoFactorDialog(TwoFactorDialog):
+            def exec(self):
+                dialog_threads.append(QThread.currentThread())
+                self.ed_code.setText('654321')
+                return int(QDialog.DialogCode.Accepted)
+
+        bridge = TwoFactorBridge(dialog_factory=lambda p: FakeTwoFactorDialog(parent=p))
+        results: list[str | None] = []
+
+        class Worker(QThread):
+            def run(self):
+                results.append(bridge.request_code())
+
+        w = Worker()
+        w.start()
+        self._pump_until(lambda: len(results) == 1)
+        w.wait()
+
+        self.assertEqual(results, ['654321'])
+        self.assertEqual(dialog_threads, [self.app.thread()])
+
+    def test_fresh_install_checklist_banner_footer_diag_and_auto_transition(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            vdir = tmp / 'cache'
+            vdir.mkdir()
+            state_dir = tmp / 'state'
+            state_dir.mkdir()
+            db_path = state_dir / 'stories.sqlite3'
+            session_path = state_dir / 'session.json'
+            env_path = tmp / '.env'
+            vault: dict[tuple[str, str], str] = {}
+            task_state = {'exists': False, 'enabled': False}
+
+            def schedule_inspector():
+                return {
+                    'supported': True,
+                    'task_name': 'InstagramStoriesPessoal',
+                    'exists': task_state['exists'],
+                    'enabled': task_state['enabled'],
+                    'state': 'Ready' if task_state['exists'] else 'not_registered',
+                    'last_run_at': None,
+                    'next_run_at': '09:00' if task_state['exists'] else None,
+                    'last_result': 0 if task_state['exists'] else None,
+                    'timezone_mismatch': False,
+                    'stale': False,
+                    'error': None,
+                }
+
+            def fake_login():
+                session_path.write_text('{"ok": true}', encoding='utf-8')
+                return object()
+
+            def fake_register_task(hhmm: str):
+                task_state['exists'] = True
+                task_state['enabled'] = True
+                return True, f'Agendamento diário ativado às {hhmm}.'
+
+            def fake_sync():
+                (vdir / 'video_boas_vindas.mp4').write_bytes(b'fake-mp4-video')
+
+            svc = health.HealthService(
+                env_path=env_path,
+                video_dir=vdir,
+                state_dir=state_dir,
+                session_path=session_path,
+                db_path=db_path,
+                which=lambda t: f'/bin/{t}',
+                password_get=lambda s, u: vault.get((s, u)),
+                password_set=lambda s, u, p: vault.__setitem__((s, u), p),
+                schedule_inspector=schedule_inspector,
+                register_task_fn=fake_register_task,
+                login_fn=fake_login,
+                enable_active=True,
+                app_root=tmp,
+            )
+            backend = AppBackend(
+                db_path=db_path,
+                video_dir=vdir,
+                work_dir=tmp / 'work',
+                thumb_dir=tmp / 'thumbs',
+                lock_path=state_dir / 'process.lock',
+                session_path=session_path,
+                clock=Clock(lambda: datetime(2026, 12, 2, 10, 0, tzinfo=TZ)),
+                drive_sync_fn=fake_sync,
+                schedule_inspector=schedule_inspector,
+                health_service=svc,
+                is_demo=False,
+            )
+
+            with (
+                patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+                patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+            ):
+                win = MainWindow(backend, tray_available=True)
+                self.addCleanup(win.shutdown_workers)
+                win.show()
+                self._pump_until(lambda: bool(win.snapshot))
+
+                # 1. Fresh install abre na checklist inline (página 0) em vez de botões desabilitados
+                self.assertEqual(win.next_stack.currentIndex(), 0)
+                self.assertIn('0 de 4', win.lbl_subtitle.text())
+                self.assertTrue(win.banner.isVisible())
+                self.assertTrue(win.btn_banner_action.isVisible())
+                self.assertEqual(win.btn_banner_action.text(), 'Entrar no Instagram')
+                self.assertNotIn('CLI', win.lbl_banner.text())
+                self.assertTrue(win.btn_register_task.isVisible())
+                self.assertEqual(win.btn_register_task.text(), 'Ativar agendamento')
+                self.assertNotIn('leitura apenas', win.lbl_schedule.text())
+
+                # DiagnosticsTab mostra botão 'Ativar agendamento' para tarefa ausente
+                win.diag_tab._show_results(svc.offline(include_schedule=True))
+                diag_btns = [b.text() for b in win.diag_tab.body.findChildren(QPushButton)]
+                self.assertIn('Ativar agendamento', diag_btns)
+
+                # 2. Passo 1: salvar usuário + senha juntos na ConfigTab
+                win.config_tab.ed_user.setText('minha_conta')
+                win.config_tab.ed_pwd.setText('senha123')
+                win.config_tab.chk_drive.setChecked(False)
+                win.config_tab._save()
+                self._pump_until(lambda: '1 de 4' in win.lbl_subtitle.text())
+                self.assertTrue(win._setup_rows['account']['badge'].isVisible())
+
+                # 3. Passo 2: login pelo botão do banner (limpa banner ao concluir)
+                win.btn_banner_action.click()
+                self._pump_until(lambda: bool(win.snapshot.get('session_ready')) and not win._busy)
+                self.assertFalse(win.banner.isVisible())
+                self.assertTrue(win._setup_rows['session']['badge'].isVisible())
+
+                # 4. Passo 3: sincronizar vídeos pelo botão do passo 3
+                win._setup_rows['videos']['button'].click()
+                self._pump_until(lambda: '3 de 4' in win.lbl_subtitle.text() and not win._busy)
+                self.assertTrue(win._setup_rows['videos']['badge'].isVisible())
+
+                # Cria rodada para haver candidato elegível na prévia
+                conn = stories.database(db_path)
+                with conn:
+                    stories.ensure_cycle(conn)
+                conn.close()
+
+                # 5. Passo 4: ativar agendamento pelo rodapé -> atualiza rodapé, Diagnóstico e transiciona para prévia
+                win.btn_register_task.click()
+                self._pump_until(lambda: win.next_stack.currentIndex() == 1 and not win._busy)
+                self.assertFalse(win.btn_register_task.isVisible())
+                self.assertIn('Ativo', win.lbl_schedule.text())
+                self.assertEqual(win.lbl_next_title.text(), 'video_boas_vindas.mp4')
+                self.assertTrue(win.btn_publish.isEnabled())
+                win.close()
+
+
+if __name__ == '__main__':
+    unittest.main()
