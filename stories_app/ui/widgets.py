@@ -146,7 +146,7 @@ class ActionBanner(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName('CardAlt')
-        self._on_action: Callable[[], None] | None = None
+        self._on_action: Callable[[], object] | None = None
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(14, 10, 14, 10)
@@ -171,7 +171,7 @@ class ActionBanner(QFrame):
         *,
         tone: str = 'attention',
         action_text: str | None = None,
-        on_action: Callable[[], None] | None = None,
+        on_action: Callable[[], object] | None = None,
     ) -> None:
         color_map = {
             'attention': PALETTE['attention'],
