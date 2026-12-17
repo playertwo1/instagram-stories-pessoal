@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from .. import health, tools
 from .theme import PALETTE
+from .widgets import make_badge
 
 _BADGES = {
     health.OK: ('Ok', PALETTE['success'], PALETTE['success_bg']),
