@@ -723,15 +723,17 @@ class UiSmokeTests(unittest.TestCase):
         self.assertEqual(len(queue_cards), 1)
         self.assertEqual([b.text() for b in queue_cards[0].buttons], ['Atualizar fila', 'Abrir pasta de vídeos'])
 
-        # 3) Aviso de sessão mostra botão "Abrir Diagnóstico" e navega até a aba Diagnóstico
+        # 3) Aviso de sessão mostra botão "Entrar no Instagram" e aciona o fluxo de login no app
         session_snap = dict(win.snapshot)
         session_snap['blocking_reason'] = None
         session_snap['session_warning'] = 'Sessão do Instagram ainda não validada neste computador.'
         win._update_banner(session_snap)
         self.assertTrue(win.banner.isVisible())
-        self.assertEqual(win.btn_banner_action.text(), 'Abrir Diagnóstico')
-        win.btn_banner_action.click()
-        self.assertIs(win.tabs.currentWidget(), win.diag_tab)
+        self.assertEqual(win.btn_banner_action.text(), 'Entrar no Instagram')
+        with patch.object(win, 'trigger_login') as login_mock:
+            win._update_banner(session_snap)
+            win.btn_banner_action.click()
+        login_mock.assert_called_once()
 
         # 4) Validação de data AAAA-MM-DD no Histórico e botão Limpar filtros
         win.tabs.setCurrentIndex(2)
