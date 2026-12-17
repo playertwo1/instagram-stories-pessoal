@@ -68,6 +68,182 @@ def make_badge(text: str, fg: str, bg: str) -> QLabel:
     return lbl
 
 
+class AsyncProgressBar(QFrame):
+    """Barra de progresso indeterminada reutilizável com mensagem e cancelamento opcional."""
+
+    canceled = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName('CardAlt')
+        self._on_cancel: Callable[[], None] | None = None
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(6)
+
+        top = QHBoxLayout()
+        top.setSpacing(10)
+        self.lbl_status = QLabel('')
+        self.lbl_status.setObjectName('Muted')
+        self.lbl_status.setWordWrap(True)
+        self.btn_cancel = QPushButton('Cancelar')
+        self.btn_cancel.setAccessibleName('Cancelar operação em andamento')
+        self.btn_cancel.setVisible(False)
+        top.addWidget(self.lbl_status, 1)
+        top.addWidget(self.btn_cancel)
+        lay.addLayout(top)
+
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.progress.setTextVisible(False)
+        lay.addWidget(self.progress)
+
+        self.btn_cancel.clicked.connect(self._handle_cancel)
+        self.setVisible(False)
+
+    def start(
+        self,
+        message: str = 'Processando…',
+        *,
+        cancellable: bool = False,
+        on_cancel: Callable[[], None] | None = None,
+    ) -> None:
+        self._on_cancel = on_cancel
+        self.lbl_status.setText(message)
+        self.progress.setRange(0, 0)
+        show_cancel = bool(cancellable or on_cancel is not None)
+        self.btn_cancel.setVisible(show_cancel)
+        self.btn_cancel.setEnabled(True)
+        self.setVisible(True)
+
+    def set_canceling(self, message: str = 'Cancelando…') -> None:
+        self.lbl_status.setText(message)
+        self.btn_cancel.setEnabled(False)
+
+    def stop(self) -> None:
+        self._on_cancel = None
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.btn_cancel.setVisible(False)
+        self.btn_cancel.setEnabled(True)
+        self.lbl_status.setText('')
+        self.setVisible(False)
+
+    def _handle_cancel(self) -> None:
+        cb = self._on_cancel
+        self.canceled.emit()
+        if cb is not None:
+            cb()
+
+
+class ActionBanner(QFrame):
+    """Faixa inline de aviso, erro recuperável ou confirmação com botão de ação opcional."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName('CardAlt')
+        self._on_action: Callable[[], None] | None = None
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 10, 14, 10)
+        lay.setSpacing(12)
+
+        self.lbl_message = QLabel('')
+        self.lbl_message.setWordWrap(True)
+        self.lbl_message.setStyleSheet(f'color: {PALETTE["attention"]}; font-weight: 600;')
+        self.btn_action = QPushButton('')
+        self.btn_action.setObjectName('PrimaryButton')
+        self.btn_action.setVisible(False)
+
+        lay.addWidget(self.lbl_message, 1)
+        lay.addWidget(self.btn_action)
+
+        self.btn_action.clicked.connect(self._handle_action)
+        self.setVisible(False)
+
+    def show_message(
+        self,
+        text: str,
+        *,
+        tone: str = 'attention',
+        action_text: str | None = None,
+        on_action: Callable[[], None] | None = None,
+    ) -> None:
+        color_map = {
+            'attention': PALETTE['attention'],
+            'success': PALETTE['success'],
+            'info': PALETTE['primary'],
+        }
+        fg = color_map.get(tone, PALETTE['attention'])
+        self.lbl_message.setStyleSheet(f'color: {fg}; font-weight: 600;')
+        self.lbl_message.setText(text)
+        self._on_action = on_action
+        if action_text and on_action is not None:
+            self.btn_action.setText(action_text)
+            self.btn_action.setVisible(True)
+        else:
+            self.btn_action.setVisible(False)
+        self.setVisible(True)
+
+    def hide_banner(self) -> None:
+        self._on_action = None
+        self.lbl_message.setText('')
+        self.btn_action.setVisible(False)
+        self.setVisible(False)
+
+    def _handle_action(self) -> None:
+        if self._on_action is not None:
+            self._on_action()
+
+
+class EmptyStateCard(QFrame):
+    """Cartão neutro de estado vazio com explicação e ações diretas de recuperação."""
+
+    def __init__(
+        self,
+        title: str,
+        description: str,
+        actions: list[tuple[str, Callable[[], None], bool]] | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName('CardAlt')
+        self.buttons: list[QPushButton] = []
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(8)
+
+        self.lbl_title = QLabel(title)
+        self.lbl_title.setStyleSheet(f'font-weight: 700; color: {PALETTE["text"]};')
+        self.lbl_title.setWordWrap(True)
+        lay.addWidget(self.lbl_title)
+
+        self.lbl_description = QLabel(description)
+        self.lbl_description.setObjectName('Muted')
+        self.lbl_description.setWordWrap(True)
+        lay.addWidget(self.lbl_description)
+
+        if actions:
+            btn_row = QHBoxLayout()
+            btn_row.setSpacing(8)
+            for label, callback, is_primary in actions:
+                btn = QPushButton(label)
+                if is_primary:
+                    btn.setObjectName('PrimaryButton')
+                btn.clicked.connect(lambda _=False, cb=callback: cb())
+                btn_row.addWidget(btn)
+                self.buttons.append(btn)
+            btn_row.addStretch(1)
+            lay.addLayout(btn_row)
+
+    def set_content(self, title: str, description: str) -> None:
+        self.lbl_title.setText(title)
+        self.lbl_description.setText(description)
+
+
 class FramingPreviewWidget(QWidget):
     """Canvas de prévia 9:16 que desenha Encaixar ou Preencher com limites de recorte."""
 

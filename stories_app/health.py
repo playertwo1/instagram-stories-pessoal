@@ -9,6 +9,7 @@ from __future__ import annotations
 import shutil
 import sqlite3
 import subprocess
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -352,17 +353,27 @@ class HealthService:
         return run_active_checks(settings=self.settings(), video_dir=self.video_dir, run=self.runner, which=self.which) + [
             _db_check(self.db_path, deep=True)]
 
-    def install_tool(self, tool: str) -> tuple[bool, str]:
+    def install_tool(self, tool: str, *, cancel_event: threading.Event | None = None) -> tuple[bool, str]:
         if not self.enable_active:
             return False, 'Indisponível no modo de demonstração.'
-        return tools.install(tool, run=self.runner, which=self.which, app_root=self.app_root)
+        return tools.install(
+            tool,
+            run=self.runner,
+            which=self.which,
+            app_root=self.app_root,
+            cancel_event=cancel_event,
+        )
 
-    def connect_drive(self) -> tuple[bool, str]:
+    def connect_drive(self, *, cancel_event: threading.Event | None = None) -> tuple[bool, str]:
         if not self.enable_active:
             return False, 'Indisponível no modo de demonstração.'
         if not self.which('rclone'):
             return False, 'Instale o rclone primeiro.'
-        return tools.connect_drive(self.settings()['DRIVE_REMOTE'], run=self.runner)
+        return tools.connect_drive(
+            self.settings()['DRIVE_REMOTE'],
+            run=self.runner,
+            cancel_event=cancel_event,
+        )
 
     def login(self) -> CheckResult:
         if self.login_fn is None:
