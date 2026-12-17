@@ -1,7 +1,7 @@
 """Abas Configuração e Diagnóstico do painel."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 from PySide6.QtCore import QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
@@ -21,7 +21,6 @@ from PySide6.QtWidgets import (
 
 from .. import health, tools
 from .theme import PALETTE
-from .widgets import make_badge
 
 _BADGES = {
     health.OK: ('Ok', PALETTE['success'], PALETTE['success_bg']),
@@ -45,7 +44,7 @@ class _Worker(QThread):
     def run(self) -> None:
         try:
             self.done.emit(self._fn())
-        except Exception as exc:  # a UI só mostra mensagem curta
+        except Exception as exc:  # noqa: BLE001  # UI boundary: a UI só mostra mensagem curta
             self.failed.emit(str(exc))
 
 
@@ -211,7 +210,7 @@ class ConfigTab(QWidget):
     def _save_password(self) -> None:
         try:
             self.service.save_password(self.ed_pwd.text())
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001  # UI boundary: warn user on keyring save failure
             QMessageBox.warning(self, 'Senha', f'Não foi possível guardar a senha: {exc}')
             return
         self.ed_pwd.clear()
@@ -249,15 +248,15 @@ class DiagnosticsTab(QWidget):
         self.summary.setStyleSheet('font-size: 12pt; font-weight: 600; padding: 4px 2px;')
         outer.addWidget(self.summary)
 
-        self.scroll = QScrollArea()
-        self.scroll.setWidgetResizable(True)
+        self.scroll_area = QScrollArea()
+        self.scroll_area.setWidgetResizable(True)
         self.body = QWidget()
         self.body_lay = QVBoxLayout(self.body)
         self.body_lay.setContentsMargins(0, 0, 0, 0)
         self.body_lay.setSpacing(8)
         self.body_lay.addStretch(1)
-        self.scroll.setWidget(self.body)
-        outer.addWidget(self.scroll, 1)
+        self.scroll_area.setWidget(self.body)
+        outer.addWidget(self.scroll_area, 1)
 
         hint = QLabel('Testar tudo só lê: confere arquivos, ferramentas e a pasta do Drive. '
                       'Não publica, não baixa vídeos e não mexe na conta.')
@@ -328,7 +327,10 @@ class DiagnosticsTab(QWidget):
         self._start(self.service.connect_drive, lambda r: self._after_fix(r, 'drive'))
 
     def _after_fix(self, result: object, what: str) -> None:
-        ok, message = result  # type: ignore[misc]
+        if not isinstance(result, tuple) or len(result) != 2:
+            raise TypeError(f'Resultado inesperado: {result!r}')
+        ok = bool(result[0])
+        message = str(result[1])
         if ok:
             QMessageBox.information(self, 'Pronto', message)
             self.run_all()
@@ -345,7 +347,7 @@ class DiagnosticsTab(QWidget):
         box = QMessageBox(self)
         box.setWindowTitle(title)
         box.setIcon(QMessageBox.Icon.Warning if failure else QMessageBox.Icon.Information)
-        box.setText((f'Não deu para fazer sozinho: {failure}\n\nFaça assim:' if failure else 'Faça assim:'))
+        box.setText(f'Não deu para fazer sozinho: {failure}\n\nFaça assim:' if failure else 'Faça assim:')
         box.setInformativeText(steps)
         btn_open = box.addButton('Abrir página de download' if what != 'drive' else 'Abrir instruções',
                                  QMessageBox.ButtonRole.ActionRole)
@@ -391,11 +393,14 @@ class DiagnosticsTab(QWidget):
 
     # -- apresentação ---------------------------------------------------------------------
     def _show_results(self, results: object) -> None:
-        self.results = list(results)  # type: ignore[arg-type]
+        if not isinstance(results, Iterable):
+            raise TypeError(f'Resultados inesperados: {results!r}')
+        self.results = [r for r in results if isinstance(r, health.CheckResult)]
         while self.body_lay.count() > 1:
             item = self.body_lay.takeAt(0)
-            if item.widget() is not None:
-                item.widget().deleteLater()
+            w = item.widget() if item is not None else None
+            if w is not None:
+                w.deleteLater()
         group = QFrame()
         group.setObjectName('Card')
         glay = QVBoxLayout(group)

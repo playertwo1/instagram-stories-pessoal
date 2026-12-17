@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from stories import database, sync_files, claim_one, mark_result, current_cycle
+from stories import claim_one, database, mark_result, sync_files
 
 
 class CycleTests(unittest.TestCase):

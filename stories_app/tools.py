@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import os
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from collections.abc import Callable
 
 from .sanitizer import sanitize_text
 
@@ -64,7 +64,7 @@ def hide_child_consoles() -> bool:
         return True
     keep = getattr(subprocess, 'CREATE_NEW_CONSOLE', 0x10) | getattr(subprocess, 'DETACHED_PROCESS', 0x8)
 
-    def __init__(self, *args, creationflags=0, **kwargs):  # noqa: N807
+    def __init__(self, *args, creationflags=0, **kwargs):
         if not creationflags & keep:
             creationflags |= _NO_WINDOW
         original(self, *args, creationflags=creationflags, **kwargs)
