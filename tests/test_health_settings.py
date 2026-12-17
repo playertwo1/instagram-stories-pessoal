@@ -9,7 +9,8 @@ from pathlib import Path
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from stories_app import health, settings_store as ss
+from stories_app import health
+from stories_app import settings_store as ss
 
 
 def _svc(tmp: Path, *, which=None, runner=None, vault=None, schedule=None, login=None, stories_module=None):
@@ -168,8 +169,10 @@ class SettingsUiTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def test_tabs_save_validate_and_diagnose(self):
-        from PySide6.QtWidgets import QMessageBox
         from unittest.mock import patch
+
+        from PySide6.QtWidgets import QMessageBox
+
         from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
         with tempfile.TemporaryDirectory() as d:
             svc = _svc(Path(d))
@@ -204,13 +207,17 @@ if __name__ == '__main__':
 
 class FrozenDefaultCommandTests(unittest.TestCase):
     def _run(self, argv):
-        import stories
         from unittest.mock import patch
+
+        import stories
         calls = []
-        with patch.object(sys, 'argv', argv), patch.object(sys, 'frozen', True, create=True), \
-                patch('stories_app.ui.app.run_gui', lambda **kw: calls.append(kw) or 0):
-            with self.assertRaises(SystemExit) as ctx:
-                stories.main()
+        with (
+            patch.object(sys, 'argv', argv),
+            patch.object(sys, 'frozen', True, create=True),
+            patch('stories_app.ui.app.run_gui', lambda **kw: calls.append(kw) or 0),
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            stories.main()
         return ctx.exception.code, calls
 
     def test_demo_and_minimized_open_gui_without_subcommand(self):
@@ -291,6 +298,7 @@ class ScheduledResultNotificationTests(unittest.TestCase):
     def _tracker(self, d):
         from datetime import datetime
         from zoneinfo import ZoneInfo
+
         import stories
         from stories_app.engine import Clock, IncidentTracker
         conn = stories.database(Path(d) / 'db.sqlite3')

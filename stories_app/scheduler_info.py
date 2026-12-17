@@ -20,7 +20,7 @@ def _to_iso_or_none(value: object) -> str | None:
     if not value:
         return None
     text = str(value).strip()
-    if not text or text.startswith('0001-') or text.startswith('1999-') or text == 'N/A':
+    if not text or text.startswith(('0001-', '1999-')) or text == 'N/A':
         return None
     return text
 
@@ -63,6 +63,7 @@ def inspect_windows_task(
     try:
         res = subprocess.run(
             ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', ps_script],
+            check=False,
             capture_output=True,
             text=True,
             timeout=10,
@@ -103,7 +104,7 @@ def inspect_windows_task(
             'stale': False,
             'error': None,
         }
-    except Exception as exc:
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
         return {
             'supported': True,
             'task_name': task_name,
@@ -133,9 +134,9 @@ def update_task_time(hhmm: str, task_name: str = TASK_NAME) -> tuple[bool, str]:
           "-ErrorAction Stop | Out-Null")
     try:
         res = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', ps],
-                             capture_output=True, text=True, timeout=30,
+                             check=False, capture_output=True, text=True, timeout=30,
                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-    except Exception as exc:
+    except (OSError, subprocess.SubprocessError) as exc:
         return False, sanitize_text(str(exc))
     if res.returncode != 0:
         return False, sanitize_text(res.stderr or 'O Agendador recusou a alteração.')
@@ -206,7 +207,7 @@ def register_windows_task(
             timeout=30,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001  # subprocess boundary: return sanitized error to UI
         return False, sanitize_text(str(exc))
     if res.returncode != 0:
         return False, sanitize_text(res.stderr or 'Não foi possível registrar a tarefa no Agendador do Windows.')
@@ -222,7 +223,7 @@ def _inspect_timezone(expected_timezone: str = 'America/Sao_Paulo') -> dict:
         tz_name = str(now_local.tzname() or 'Local')
         mismatch = local_offset != target_offset
         return {'system_timezone': tz_name, 'mismatch': mismatch}
-    except Exception:
+    except (ValueError, KeyError, OSError):
         return {'system_timezone': 'Desconhecido', 'mismatch': False}
 
 

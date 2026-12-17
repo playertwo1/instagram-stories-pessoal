@@ -23,7 +23,7 @@ import stories
 from stories_app import health, scheduler_info
 from stories_app.engine import Clock
 from stories_app.ui.app import AppBackend, MainWindow
-from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
+from stories_app.ui.settings_tabs import ConfigTab
 from stories_app.ui.theme import APP_QSS
 from stories_app.ui.widgets import TwoFactorBridge, TwoFactorDialog
 
