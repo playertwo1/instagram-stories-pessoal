@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 

@@ -1,5 +1,4 @@
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -20,7 +19,6 @@ from stories_app.engine import (
     resolve_attempt,
     sync_queue,
 )
-from stories_app.sanitizer import sanitize_text
 
 TZ = ZoneInfo('America/Sao_Paulo')
 FIXTURES_PATH = Path(__file__).resolve().parent / 'fixtures' / 'cenarios.json'
@@ -291,7 +289,7 @@ class V1ContractTests(unittest.TestCase):
                     thumb_dir=self.tdir,
                     lock_path=self.lock_path,
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001  # test thread captures any error for assertion
                 errors.append(exc)
             finally:
                 conn_m.close()
@@ -303,7 +301,7 @@ class V1ContractTests(unittest.TestCase):
                 from filelock import FileLock
                 with FileLock(str(self.lock_path), timeout=5):
                     stories.publish(conn_s, scheduled=True, cl_factory=lambda: FakeCl())
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001  # test thread captures any error for assertion
                 errors.append(exc)
             finally:
                 conn_s.close()
@@ -319,8 +317,10 @@ class V1ContractTests(unittest.TestCase):
         ):
             t1 = threading.Thread(target=run_manual)
             t2 = threading.Thread(target=run_scheduled)
-            t1.start(); t2.start()
-            t1.join(timeout=10); t2.join(timeout=10)
+            t1.start()
+            t2.start()
+            t1.join(timeout=10)
+            t2.join(timeout=10)
 
         self.assertLessEqual(len(uploads), 1)
         self.assertEqual(len(uploads), 1)
@@ -393,6 +393,7 @@ class V1ContractTests(unittest.TestCase):
         # Verifica CLI dashboard --json sem importar PySide6
         proc = subprocess.run(
             [sys.executable, 'stories.py', 'dashboard', '--json'],
+            check=False,
             cwd=str(Path(__file__).resolve().parents[1]),
             capture_output=True,
             text=True,

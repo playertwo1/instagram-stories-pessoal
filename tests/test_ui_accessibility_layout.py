@@ -1,5 +1,4 @@
 import os
-import re
 import sys
 import tempfile
 import unittest
@@ -16,11 +15,8 @@ from PySide6.QtGui import QKeySequence, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
-    QCheckBox,
     QLabel,
-    QMessageBox,
     QPushButton,
-    QRadioButton,
     QScrollArea,
     QSizePolicy,
 )
