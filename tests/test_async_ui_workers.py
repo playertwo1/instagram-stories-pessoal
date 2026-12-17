@@ -1,0 +1,468 @@
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from PySide6.QtGui import QImage
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+
+import stories
+from stories_app import health
+from stories_app.engine import Clock
+from stories_app.framing import FramedCopyResult
+from stories_app.ui.app import AppBackend, MainWindow
+from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
+from stories_app.ui.theme import APP_QSS
+from stories_app.ui.widgets import PauseDialog, ResolveAttemptDialog
+
+TZ = ZoneInfo('America/Sao_Paulo')
+
+
+def _probe_vertical_ok() -> dict:
+    return {
+        'format': {'duration': '10.0', 'size': '1048576'},
+        'streams': [
+            {'codec_type': 'video', 'codec_name': 'h264', 'width': 1080, 'height': 1920},
+            {'codec_type': 'audio', 'codec_name': 'aac'},
+        ],
+    }
+
+
+def _make_health_service(tmp: Path) -> health.HealthService:
+    vault: dict[tuple[str, str], str] = {}
+    return health.HealthService(
+        env_path=tmp / '.env',
+        video_dir=tmp / 'cache',
+        state_dir=tmp / 'state',
+        session_path=tmp / 'state' / 'session.json',
+        db_path=tmp / 'state' / 'db.sqlite3',
+        stories_module=None,
+        which=lambda t: None if t == 'rclone' else f'/bin/{t}',
+        runner=lambda *a, **k: subprocess.CompletedProcess(a, 0, 'ok\n', ''),
+        password_get=lambda s, u: vault.get((s, u)),
+        password_set=lambda s, u, p: vault.__setitem__((s, u), p),
+        schedule_inspector=lambda: {'supported': True, 'exists': True, 'enabled': True, 'last_result': 0},
+        login_fn=None,
+    )
+
+
+class AsyncUiWorkersTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setStyleSheet(APP_QSS)
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.vdir = self.base / 'cache'
+        self.wdir = self.base / 'work'
+        self.tdir = self.base / 'thumbs'
+        self.vdir.mkdir()
+        self.db_path = self.base / 'stories.sqlite3'
+        self.session_path = self.base / 'session.json'
+        self.session_path.write_text('{"ok": true}', encoding='utf-8')
+        (self.vdir / 'video_a.mp4').write_bytes(b'video-bytes-a')
+        conn = stories.database(self.db_path)
+        stories.sync_files(conn, self.vdir)
+        with conn:
+            stories.ensure_cycle(conn)
+        conn.close()
+        self.now = datetime(2026, 12, 2, 10, 0, tzinfo=TZ)
+        self.clock = Clock(lambda: self.now)
+
+    def _pump_until(self, cond, timeout_ms: int = 5000) -> None:
+        elapsed = 0
+        while elapsed < timeout_ms:
+            self.app.processEvents()
+            if cond():
+                return
+            QTest.qWait(20)
+            elapsed += 20
+        self.fail('Timeout aguardando atualização assíncrona da UI')
+
+    def _make_backend(self, *, drive_sync_fn=None) -> AppBackend:
+        return AppBackend(
+            db_path=self.db_path,
+            video_dir=self.vdir,
+            work_dir=self.wdir,
+            thumb_dir=self.tdir,
+            lock_path=self.base / 'process.lock',
+            session_path=self.session_path,
+            clock=self.clock,
+            drive_sync_fn=drive_sync_fn or (lambda: None),
+            uploader=lambda s, t, m: type('S', (), {'pk': 'pk-1'})(),
+            schedule_inspector=lambda: {
+                'supported': True,
+                'task_name': 'InstagramStoriesPessoal',
+                'exists': True,
+                'enabled': True,
+                'state': 'Ready',
+                'last_run_at': None,
+                'next_run_at': '2026-12-03T09:00:00-03:00',
+                'last_result': 0,
+                'timezone_mismatch': False,
+                'stale': False,
+                'error': None,
+            },
+            startup_toggle_fn=lambda enabled: enabled,
+            health_service=_make_health_service(self.base),
+            is_demo=True,
+        )
+
+    def test_config_tab_save_runs_task_time_fn_in_worker_with_progress_bar(self) -> None:
+        svc = _make_health_service(self.base)
+        svc.save({
+            'IG_USERNAME': 'conta_demo',
+            'POST_TIME': '09:00',
+            'TIMEZONE': 'America/Sao_Paulo',
+            'DRIVE_ENABLED': 'false',
+            'DRIVE_REMOTE': '',
+        })
+        main_tid = threading.get_ident()
+        worker_tids: list[int] = []
+        entered = threading.Event()
+        release = threading.Event()
+
+        def slow_task_time(hhmm: str) -> tuple[bool, str]:
+            worker_tids.append(threading.get_ident())
+            entered.set()
+            release.wait(timeout=5)
+            return True, f'Tarefa agendada passou a rodar às {hhmm}.'
+
+        cfg = ConfigTab(svc, task_time_fn=slow_task_time)
+        self.addCleanup(cfg.wait)
+        cfg.show()
+        cfg.ed_time.setText('11:30')
+
+        infos: list[str] = []
+        with patch.object(QMessageBox, 'information', side_effect=lambda *args: infos.append(str(args[2]))):
+            cfg._save()
+            self.assertTrue(entered.wait(timeout=3))
+            self.app.processEvents()
+            self.assertTrue(cfg.save_progress_box.isVisible())
+            self.assertEqual(cfg.save_progress.minimum(), 0)
+            self.assertEqual(cfg.save_progress.maximum(), 0)
+            self.assertFalse(cfg.btn_save.isEnabled())
+            self.assertFalse(cfg.btn_revert.isEnabled())
+            self.assertIn('11:30', cfg.lbl_save_status.text())
+            release.set()
+            self._pump_until(lambda: len(infos) == 1)
+
+        self.assertEqual(len(worker_tids), 1)
+        self.assertNotEqual(worker_tids[0], main_tid)
+        self.assertFalse(cfg.save_progress_box.isVisible())
+        self.assertTrue(cfg.btn_save.isEnabled())
+        self.assertTrue(cfg.btn_revert.isEnabled())
+        self.assertIn('11:30', infos[0])
+        cfg.close()
+
+    def test_diagnostics_run_offline_runs_in_worker_and_keeps_body_enabled(self) -> None:
+        svc = _make_health_service(self.base)
+        svc.save({
+            'IG_USERNAME': 'conta_demo',
+            'POST_TIME': '09:00',
+            'TIMEZONE': 'America/Sao_Paulo',
+            'DRIVE_ENABLED': 'true',
+            'DRIVE_REMOTE': 'gdrive:Pasta/Entrada',
+        })
+        diag = DiagnosticsTab(svc)
+        self.addCleanup(diag.wait)
+        diag.show()
+
+        # First populate cards so we can verify action buttons are disabled while body stays enabled
+        diag.run_offline()
+        diag.wait()
+        self.app.processEvents()
+        self.assertTrue(diag.results)
+        self.assertTrue(diag._action_buttons)
+
+        main_tid = threading.get_ident()
+        worker_tids: list[int] = []
+        entered = threading.Event()
+        release = threading.Event()
+        orig_offline = svc.offline
+
+        def slow_offline(**kw):
+            worker_tids.append(threading.get_ident())
+            entered.set()
+            release.wait(timeout=5)
+            return orig_offline(**kw)
+
+        with patch.object(svc, 'offline', side_effect=slow_offline):
+            diag.run_offline()
+            self.assertTrue(entered.wait(timeout=3))
+            self.app.processEvents()
+            self.assertTrue(diag.progress.isVisible())
+            self.assertEqual(diag.progress.minimum(), 0)
+            self.assertEqual(diag.progress.maximum(), 0)
+            self.assertFalse(diag.btn_run.isEnabled())
+            self.assertFalse(diag.btn_login.isEnabled())
+            self.assertTrue(diag.body.isEnabled())
+            self.assertTrue(all(not b.isEnabled() for b in diag._action_buttons))
+            release.set()
+            self._pump_until(lambda: not diag.progress.isVisible())
+
+        self.assertEqual(len(worker_tids), 1)
+        self.assertNotEqual(worker_tids[0], main_tid)
+        self.assertTrue(diag.btn_run.isEnabled())
+        self.assertTrue(diag.btn_login.isEnabled())
+        self.assertTrue(diag.body.isEnabled())
+        self.assertTrue(all(b.isEnabled() for b in diag._action_buttons))
+        diag.close()
+
+    def test_mainwindow_busy_progress_bar_during_sync_pause_resume_and_resolve(self) -> None:
+        main_tid = threading.get_ident()
+        sync_tids: list[int] = []
+        sync_entered = threading.Event()
+        sync_release = threading.Event()
+
+        def slow_sync() -> None:
+            sync_tids.append(threading.get_ident())
+            sync_entered.set()
+            sync_release.wait(timeout=5)
+
+        backend = self._make_backend(drive_sync_fn=slow_sync)
+
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+            patch.object(QMessageBox, 'information'),
+        ):
+            win = MainWindow(backend, tray_available=False)
+            self.addCleanup(win.shutdown_workers)
+            win.show()
+            self._pump_until(lambda: bool(win.snapshot))
+
+            # 1. Sync shows busy progress card and keeps Ver vídeo enabled
+            win.trigger_sync()
+            self.assertTrue(sync_entered.wait(timeout=3))
+            self.app.processEvents()
+            self.assertTrue(win.busy_bar_card.isVisible())
+            self.assertEqual(win.busy_progress.minimum(), 0)
+            self.assertEqual(win.busy_progress.maximum(), 0)
+            self.assertEqual(win.lbl_status_pill.text(), 'Sincronizando')
+            self.assertFalse(win.btn_sync.isEnabled())
+            self.assertFalse(win.btn_pause.isEnabled())
+            self.assertFalse(win.btn_publish.isEnabled())
+            self.assertFalse(win.btn_frame.isEnabled())
+            self.assertTrue(win.btn_watch.isEnabled())
+            sync_release.set()
+            self._pump_until(lambda: not win._busy)
+            self.assertFalse(win.busy_bar_card.isVisible())
+            self.assertNotEqual(sync_tids[0], main_tid)
+
+            # 2. Pause runs off main thread with busy bar
+            pause_tids: list[int] = []
+            pause_entered = threading.Event()
+            pause_release = threading.Event()
+            orig_pause = backend.pause_until
+
+            def slow_pause(day_iso: str) -> dict:
+                pause_tids.append(threading.get_ident())
+                pause_entered.set()
+                pause_release.wait(timeout=5)
+                return orig_pause(day_iso)
+
+            with (
+                patch.object(backend, 'pause_until', side_effect=slow_pause),
+                patch.object(PauseDialog, 'exec', return_value=QDialog.DialogCode.Accepted),
+                patch.object(PauseDialog, 'selected_iso_day', return_value='2026-12-06'),
+            ):
+                win.trigger_pause_or_resume()
+                self.assertTrue(pause_entered.wait(timeout=3))
+                self.app.processEvents()
+                self.assertTrue(win.busy_bar_card.isVisible())
+                pause_release.set()
+                self._pump_until(lambda: not win._busy and bool((win.snapshot.get('pause') or {}).get('active')))
+            self.assertNotEqual(pause_tids[0], main_tid)
+
+            # 3. Resume runs off main thread with busy bar
+            resume_tids: list[int] = []
+            resume_entered = threading.Event()
+            resume_release = threading.Event()
+            orig_resume = backend.resume
+
+            def slow_resume() -> dict:
+                resume_tids.append(threading.get_ident())
+                resume_entered.set()
+                resume_release.wait(timeout=5)
+                return orig_resume()
+
+            with patch.object(backend, 'resume', side_effect=slow_resume):
+                win.trigger_pause_or_resume()
+                self.assertTrue(resume_entered.wait(timeout=3))
+                self.app.processEvents()
+                self.assertTrue(win.busy_bar_card.isVisible())
+                resume_release.set()
+                self._pump_until(lambda: not win._busy and not bool((win.snapshot.get('pause') or {}).get('active')))
+            self.assertNotEqual(resume_tids[0], main_tid)
+
+            # 4. Resolve runs off main thread with busy bar
+            resolve_tids: list[int] = []
+            resolve_entered = threading.Event()
+            resolve_release = threading.Event()
+
+            def slow_resolve(attempt_id: int, resolution: str) -> dict:
+                resolve_tids.append(threading.get_ident())
+                resolve_entered.set()
+                resolve_release.wait(timeout=5)
+                return {'ok': True, 'message': 'Resolvido'}
+
+            with (
+                patch.object(backend, 'resolve', side_effect=slow_resolve),
+                patch.object(ResolveAttemptDialog, 'exec', return_value=QDialog.DialogCode.Accepted),
+                patch.object(
+                    ResolveAttemptDialog,
+                    '__init__',
+                    lambda dlg, att, parent=None: (
+                        QDialog.__init__(dlg, parent),
+                        setattr(dlg, 'chosen_resolution', 'not-posted'),
+                    )[0],
+                ),
+            ):
+                win._open_resolve_dialog({'id': 42, 'filename': 'video_a.mp4'})
+                self.assertTrue(resolve_entered.wait(timeout=3))
+                self.app.processEvents()
+                self.assertTrue(win.busy_bar_card.isVisible())
+                resolve_release.set()
+                self._pump_until(lambda: not win._busy)
+            self.assertNotEqual(resolve_tids[0], main_tid)
+            win.close()
+
+    def test_open_framing_dialog_postprocesses_in_worker_with_loading_bar(self) -> None:
+        backend = self._make_backend()
+        main_tid = threading.get_ident()
+        worker_tids: list[int] = []
+        entered = threading.Event()
+        release = threading.Event()
+
+        framed_dir = self.wdir / 'framed'
+        framed_dir.mkdir(parents=True, exist_ok=True)
+        copy_path = framed_dir / 'framed_copy.mp4'
+        copy_path.write_bytes(b'framed-copy-bytes')
+        thumb_path = self.tdir / 'framed_thumb.png'
+        self.tdir.mkdir(parents=True, exist_ok=True)
+        img = QImage(90, 160, QImage.Format.Format_RGB32)
+        img.fill(0x224466)
+        img.save(str(thumb_path))
+
+        fake_copy = FramedCopyResult(
+            original_sha256='a' * 64,
+            copy_path=copy_path,
+            copy_sha256='b' * 64,
+            mode='fill',
+            offset=0.0,
+            width=1080,
+            height=1920,
+            duration=10.0,
+            has_audio=True,
+        )
+
+        def slow_load_thumb(fc: FramedCopyResult) -> str:
+            worker_tids.append(threading.get_ident())
+            entered.set()
+            release.wait(timeout=5)
+            return str(thumb_path)
+
+        def tracked_protected_hashes() -> set[str]:
+            worker_tids.append(threading.get_ident())
+            return set()
+
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+            patch.object(backend, 'load_framed_thumb', side_effect=slow_load_thumb),
+            patch.object(backend, 'protected_framed_hashes', side_effect=tracked_protected_hashes),
+        ):
+            win = MainWindow(backend, tray_available=False)
+            self.addCleanup(win.shutdown_workers)
+            win.show()
+            self._pump_until(lambda: bool(win.snapshot))
+
+            fake_dlg = type('FakeDlg', (), {
+                'exec': lambda self: QDialog.DialogCode.Accepted,
+                'result_copy': fake_copy,
+            })()
+            with patch('stories_app.ui.app.FramingDialog', return_value=fake_dlg) as mock_cls:
+                mock_cls.DialogCode = QDialog.DialogCode
+                win._open_framing_dialog()
+
+            self.assertTrue(entered.wait(timeout=3))
+            self.app.processEvents()
+            self.assertTrue(win.framing_progress_box.isVisible())
+            self.assertFalse(win.btn_frame.isEnabled())
+            self.assertFalse(win.btn_publish.isEnabled())
+            release.set()
+            self._pump_until(lambda: not win._framing_busy)
+
+            self.assertFalse(win.framing_progress_box.isVisible())
+            self.assertIsNotNone(win.framed_thumb)
+            self.assertFalse(win.framed_thumb.isNull())
+            self.assertEqual(len(worker_tids), 2)
+            self.assertTrue(all(tid != main_tid for tid in worker_tids))
+            win.close()
+
+    def test_snapshot_worker_coalescing_and_stale_request_id_dropped(self) -> None:
+        backend = self._make_backend()
+        calls: list[tuple[int, str]] = []
+        first_entered = threading.Event()
+        first_release = threading.Event()
+        orig_load = backend.load_snapshot
+
+        def gated_load(*, page=1, page_size=20, status_filter=None, date_filter=None):
+            calls.append((page, str(status_filter or 'all')))
+            if len(calls) == 1:
+                first_entered.set()
+                first_release.wait(timeout=5)
+            return orig_load(page=page, page_size=page_size, status_filter=status_filter, date_filter=date_filter)
+
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+            patch.object(backend, 'load_snapshot', side_effect=gated_load),
+        ):
+            win = MainWindow(backend, tray_available=False)
+            self.addCleanup(win.shutdown_workers)
+            win.show()
+            self.assertTrue(first_entered.wait(timeout=3))
+
+            # Trigger multiple overlapping filter/page changes while worker 1 is still in flight
+            win.history_page = 2
+            req2 = win.refresh_snapshot()
+            win.cmb_status.setCurrentIndex(win.cmb_status.findData('posted'))
+            req3 = win._snapshot_seq
+            self.assertGreater(req3, req2)
+            self.assertTrue(win._snapshot_pending)
+
+            first_release.set()
+            self._pump_until(lambda: win._applied_snapshot_seq == req3)
+
+            # Overlapping requests coalesced into just 2 load_snapshot calls total (initial + latest)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[1], (1, 'posted'))
+            self.assertEqual(win.snapshot['history']['status_filter'], 'posted')
+
+            # Directly simulate an out-of-order completion with a lower request ID: must NOT overwrite newer state
+            stale_snap = dict(win.snapshot)
+            stale_snap['headline'] = 'STALE_HEADLINE'
+            stale_snap['history'] = dict(win.snapshot['history'], status_filter='failed', page=99)
+            win._apply_snapshot(stale_snap, None, None, request_id=req2)
+            self.assertNotEqual(win.snapshot.get('headline'), 'STALE_HEADLINE')
+            self.assertEqual(win.snapshot['history']['status_filter'], 'posted')
+            win.close()
+
+
+if __name__ == '__main__':
+    unittest.main()
