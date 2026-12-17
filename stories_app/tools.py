@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import os
 import subprocess
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -126,8 +128,90 @@ def has_winget(which: Callable[[str], str | None]) -> bool:
     return bool(which('winget'))
 
 
-def install(tool: str, *, run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
-            which: Callable[[str], str | None], app_root: Path | None = None) -> tuple[bool, str]:
+class OperationCancelledError(RuntimeError):
+    """Indica cancelamento cooperativo solicitado pelo usuário."""
+
+
+def _terminate_child(proc: subprocess.Popen) -> None:
+    """Encerra somente o processo filho iniciado por nós e coleta saída/descritores."""
+    try:
+        proc.terminate()
+    except OSError:
+        return
+    try:
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+    try:
+        proc.communicate(timeout=1)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        pass
+
+
+def _run_cancellable(
+    cmd: list[str],
+    *,
+    timeout: float,
+    cancel_event: threading.Event | None = None,
+    run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+    popen: Callable[..., subprocess.Popen] = subprocess.Popen,
+    encoding: str | None = None,
+    errors: str | None = None,
+) -> subprocess.CompletedProcess:
+    if cancel_event is not None and cancel_event.is_set():
+        raise OperationCancelledError('Operação cancelada pelo usuário.')
+
+    extra: dict[str, object] = {}
+    if encoding is not None:
+        extra['encoding'] = encoding
+    if errors is not None:
+        extra['errors'] = errors
+    if _NO_WINDOW:
+        extra['creationflags'] = _NO_WINDOW
+
+    if run is not subprocess.run:
+        res = run(cmd, capture_output=True, text=True, timeout=timeout, creationflags=_NO_WINDOW,
+                  **({k: v for k, v in extra.items() if k != 'creationflags'}))
+        if cancel_event is not None and cancel_event.is_set():
+            raise OperationCancelledError('Operação cancelada pelo usuário.')
+        return res
+
+    proc = popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **extra)
+    deadline = time.monotonic() + timeout
+    while True:
+        if cancel_event is not None and cancel_event.is_set():
+            _terminate_child(proc)
+            raise OperationCancelledError('Operação cancelada pelo usuário.')
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            _terminate_child(proc)
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        slice_timeout = min(0.2, remaining)
+        try:
+            stdout, stderr = proc.communicate(timeout=slice_timeout)
+            if cancel_event is not None and cancel_event.is_set():
+                raise OperationCancelledError('Operação cancelada pelo usuário.')
+            return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def install(
+    tool: str,
+    *,
+    run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+    popen: Callable[..., subprocess.Popen] = subprocess.Popen,
+    which: Callable[[str], str | None],
+    app_root: Path | None = None,
+    cancel_event: threading.Event | None = None,
+) -> tuple[bool, str]:
     """Baixa e instala pelo winget (fonte oficial da Microsoft). Devolve (ok, mensagem)."""
     pkg = PACKAGES[tool]
     if not has_winget(which):
@@ -135,8 +219,17 @@ def install(tool: str, *, run: Callable[..., subprocess.CompletedProcess] = subp
     cmd = ['winget', 'install', '--id', pkg.winget_id, '--exact', '--source', 'winget',
            '--accept-package-agreements', '--accept-source-agreements', '--silent', '--disable-interactivity']
     try:
-        p = run(cmd, capture_output=True, text=True, timeout=900, creationflags=_NO_WINDOW,
-                encoding='utf-8', errors='replace')
+        p = _run_cancellable(
+            cmd,
+            timeout=900,
+            cancel_event=cancel_event,
+            run=run,
+            popen=popen,
+            encoding='utf-8',
+            errors='replace',
+        )
+    except OperationCancelledError:
+        return False, 'Instalação cancelada pelo usuário.'
     except subprocess.TimeoutExpired:
         return False, 'A instalação passou de 15 minutos e foi interrompida.'
     except OSError as exc:
@@ -153,19 +246,39 @@ def remote_name(drive_remote: str) -> str:
     return drive_remote.split(':', 1)[0].split(',', 1)[0].strip()
 
 
-def connect_drive(drive_remote: str, *, run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> tuple[bool, str]:
+def connect_drive(
+    drive_remote: str,
+    *,
+    run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+    popen: Callable[..., subprocess.Popen] = subprocess.Popen,
+    cancel_event: threading.Event | None = None,
+) -> tuple[bool, str]:
     """Cria (ou renova) o remoto do rclone para o Google Drive, somente leitura. Abre o navegador para autorizar."""
     name = remote_name(drive_remote)
     if not name:
         return False, 'Informe a pasta do Drive na aba Configuração (ex.: gdrive:InstagramStories/Entrada).'
     try:
-        lr = run(['rclone', 'listremotes'], capture_output=True, text=True, timeout=20, creationflags=_NO_WINDOW)
+        lr = _run_cancellable(
+            ['rclone', 'listremotes'],
+            timeout=20,
+            cancel_event=cancel_event,
+            run=run,
+            popen=popen,
+        )
         exists = f'{name}:' in (lr.stdout or '').split()
         if exists:
             cmd = ['rclone', 'config', 'reconnect', f'{name}:', '--auto-confirm']
         else:
             cmd = ['rclone', 'config', 'create', name, 'drive', 'scope=drive.readonly']
-        p = run(cmd, capture_output=True, text=True, timeout=300, creationflags=_NO_WINDOW)
+        p = _run_cancellable(
+            cmd,
+            timeout=300,
+            cancel_event=cancel_event,
+            run=run,
+            popen=popen,
+        )
+    except OperationCancelledError:
+        return False, 'Conexão com o Google Drive cancelada pelo usuário.'
     except subprocess.TimeoutExpired:
         return False, 'A autorização no navegador não terminou em 5 minutos.'
     except OSError as exc:

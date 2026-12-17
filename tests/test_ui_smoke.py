@@ -1,7 +1,9 @@
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -13,15 +15,24 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PySide6.QtGui import QAction, QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QLabel, QSystemTrayIcon
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QLabel,
+    QMessageBox,
+    QSystemTrayIcon,
+)
 
 import stories
+from stories_app import health, tools
 from stories_app.engine import Clock, set_pause_until
 from stories_app.ui.app import AppBackend, MainWindow
+from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
 from stories_app.ui.single_instance import SingleInstanceGuard
-from stories_app.ui.theme import APP_QSS
+from stories_app.ui.theme import APP_QSS, PALETTE
 from stories_app.ui.widgets import (
     ConfirmPublishDialog,
+    EmptyStateCard,
     FramingDialog,
     PauseDialog,
     ResolveAttemptDialog,
@@ -339,6 +350,431 @@ class UiSmokeTests(unittest.TestCase):
         win2 = MainWindow(backend, tray_available=False)
         self.addCleanup(win2.shutdown_workers)
         self.assertIsNone(win2.active_framed_copy)
+        win.close()
+
+    def test_snapshot_failure_recovery_and_retry_banner(self) -> None:
+        fail_flag = {'fail': True}
+        orig_load = self.backend.load_snapshot
+
+        def flaky_load(**kwargs):
+            if fail_flag['fail']:
+                raise sqlite3.OperationalError('database is locked')
+            return orig_load(**kwargs)
+
+        with patch.object(self.backend, 'load_snapshot', side_effect=flaky_load):
+            win = MainWindow(self.backend, tray_available=True)
+            self.addCleanup(win.shutdown_workers)
+            win.show()
+            self._pump_until(lambda: win.banner.isVisible() and win.btn_banner_action.isVisible())
+
+            self.assertEqual(win.lbl_status_pill.text(), 'Erro ao atualizar')
+            self.assertIn(PALETTE['attention'], win.lbl_status_pill.styleSheet())
+            self.assertEqual(win.btn_banner_action.text(), 'Tentar novamente')
+            self.assertIn('database is locked', win.lbl_banner.text())
+
+            # Ao recuperar o banco e clicar em Tentar novamente, o painel volta ao estado normal
+            fail_flag['fail'] = False
+            win.btn_banner_action.click()
+            self._pump_until(lambda: bool(win.snapshot) and win.lbl_status_pill.text() != 'Erro ao atualizar')
+            self.assertFalse(win.banner.isVisible())
+            win.close()
+
+    def test_busy_state_reset_after_failed_post_publish_refresh_and_sync_confirmation(self) -> None:
+        # Banco com um vídeo vertical pronto para envio
+        vdir = self.base / 'vert_only'
+        vdir.mkdir()
+        _gen_mp4(vdir / 'vert.mp4', 1080, 1920, '#2a3d4c')
+        db_path = self.base / 'busy_reset.sqlite3'
+        conn = stories.database(db_path)
+        stories.sync_files(conn, vdir)
+        with conn:
+            stories.ensure_cycle(conn)
+        conn.close()
+
+        sync_gate = threading.Event()
+        sync_entered = threading.Event()
+
+        def gated_sync() -> None:
+            sync_entered.set()
+            sync_gate.wait(timeout=5)
+
+        backend = AppBackend(
+            db_path=db_path,
+            video_dir=vdir,
+            work_dir=self.base / 'work_busy',
+            thumb_dir=self.base / 'thumbs_busy',
+            lock_path=self.base / 'busy.lock',
+            session_path=self.session_path,
+            clock=Clock(lambda: self.fixed_now),
+            drive_sync_fn=gated_sync,
+            uploader=lambda s, t, m: type('S', (), {'pk': 'pk-busy-1'})(),
+            schedule_inspector=lambda: {'supported': True, 'exists': False, 'enabled': False, 'task_name': 'T'},
+            startup_toggle_fn=lambda enabled: enabled,
+            is_demo=True,
+        )
+
+        win = MainWindow(backend, tray_available=True)
+        self.addCleanup(win.shutdown_workers)
+        win.show()
+        self._pump_until(lambda: bool(win.snapshot))
+
+        # 1) Sincronização mostra barra de progresso indeterminada e confirmação ao concluir
+        win.trigger_sync()
+        self.assertTrue(sync_entered.wait(timeout=3))
+        self.app.processEvents()
+        self.assertTrue(win.progress_bar.isVisible())
+        self.assertEqual(win.progress_bar.progress.maximum(), 0)
+        sync_gate.set()
+        self._pump_until(lambda: not win._busy and win.feedback_banner.isVisible())
+        self._pump_until(lambda: not win._workers)
+        self.assertFalse(win.progress_bar.isVisible())
+        self.assertIn('Fila atualizada', win.feedback_banner.lbl_message.text())
+
+        # 2) Publicação seguida de falha no refresh pós-envio não deixa pílula presa em "Em envio"
+        orig_load = backend.load_snapshot
+        fail_next = {'fail': False}
+
+        def maybe_fail_load(**kwargs):
+            if fail_next['fail']:
+                raise sqlite3.OperationalError('post-publish lock')
+            return orig_load(**kwargs)
+
+        with (
+            patch.object(backend, 'load_snapshot', side_effect=maybe_fail_load),
+            patch.object(ConfirmPublishDialog, 'exec', return_value=int(QDialog.DialogCode.Accepted)),
+            patch.object(QMessageBox, 'information'),
+        ):
+            fail_next['fail'] = True
+            win._open_publish_confirmation()
+            self._pump_until(lambda: not win._busy and win.banner.isVisible() and not win._workers)
+            self.assertNotEqual(win.lbl_status_pill.text(), 'Em envio')
+            self.assertEqual(win.lbl_status_pill.text(), 'Erro ao atualizar')
+            self.assertEqual(win.btn_banner_action.text(), 'Tentar novamente')
+        win.close()
+
+    def test_async_config_save_and_password_update_confirmation(self) -> None:
+        vault: dict[tuple[str, str], str] = {}
+        svc = health.HealthService(
+            env_path=self.base / 'cfg.env',
+            video_dir=self.vdir,
+            state_dir=self.base / 'cfg_state',
+            session_path=self.session_path,
+            db_path=self.db_path,
+            which=lambda t: f'/bin/{t}',
+            password_get=lambda s, u: vault.get((s, u)),
+            password_set=lambda s, u, p: vault.__setitem__((s, u), p),
+            schedule_inspector=lambda: {'supported': True, 'exists': True, 'enabled': True, 'last_result': 0},
+        )
+        svc.save({
+            'IG_USERNAME': 'conta_demo',
+            'POST_TIME': '09:00',
+            'TIMEZONE': 'America/Sao_Paulo',
+            'DRIVE_ENABLED': 'false',
+            'DRIVE_REMOTE': '',
+        })
+
+        entered = threading.Event()
+        gate = threading.Event()
+        seen_times: list[str] = []
+
+        def slow_task_time(hhmm: str) -> tuple[bool, str]:
+            seen_times.append(hhmm)
+            entered.set()
+            gate.wait(timeout=5)
+            return True, f'Tarefa agendada passou a rodar às {hhmm}.'
+
+        cfg = ConfigTab(svc, task_time_fn=slow_task_time)
+        self.addCleanup(cfg.wait)
+        cfg.show()
+        cfg.ed_time.setText('11:30')
+
+        info_msgs: list[str] = []
+        with patch.object(QMessageBox, 'information', side_effect=lambda *args: info_msgs.append(str(args[2]))):
+            cfg._save()
+            # _save retorna imediatamente sem travar a thread principal enquanto task_time_fn roda
+            self.assertTrue(entered.wait(timeout=3))
+            self.app.processEvents()
+            self.assertTrue(cfg.progress_bar.isVisible())
+            self.assertFalse(cfg.btn_save.isEnabled())
+            gate.set()
+            self._pump_until(lambda: not cfg.progress_bar.isVisible() and len(info_msgs) == 1)
+
+        self.assertEqual(seen_times, ['11:30'])
+        self.assertTrue(cfg.btn_save.isEnabled())
+        self.assertIn('11:30', info_msgs[0])
+
+        # Guardar senha pela primeira vez e depois atualizar mostram confirmação explícita
+        cfg.ed_pwd.setText('senha-inicial')
+        cfg._save_password()
+        self.assertEqual(cfg.ed_pwd.text(), '')
+        self.assertTrue(cfg.lbl_pwd_feedback.isVisible())
+        self.assertIn('guardada', cfg.lbl_pwd_feedback.text().lower())
+
+        cfg.ed_pwd.setText('senha-nova')
+        cfg._save_password()
+        self.assertEqual(cfg.ed_pwd.text(), '')
+        self.assertTrue(cfg.lbl_pwd_feedback.isVisible())
+        self.assertIn('atualizada', cfg.lbl_pwd_feedback.text().lower())
+        cfg.close()
+
+    def test_diagnostics_progress_bar_and_cooperative_cancellation(self) -> None:
+        svc = health.HealthService(
+            env_path=self.base / 'diag.env',
+            video_dir=self.vdir,
+            state_dir=self.base / 'diag_state',
+            session_path=self.session_path,
+            db_path=self.db_path,
+            which=lambda t: f'/bin/{t}',
+            schedule_inspector=lambda: {'supported': True, 'exists': True, 'enabled': True, 'last_result': 0},
+        )
+        diag = DiagnosticsTab(svc)
+        self.addCleanup(diag.wait)
+        diag.show()
+
+        started = threading.Event()
+        seen_cancel: list[bool] = []
+
+        def slow_install(tool: str, *, cancel_event: threading.Event | None = None) -> tuple[bool, str]:
+            started.set()
+            assert cancel_event is not None
+            while not cancel_event.is_set():
+                cancel_event.wait(0.05)
+            seen_cancel.append(True)
+            return False, 'Instalação cancelada pelo usuário.'
+
+        with (
+            patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes),
+            patch.object(svc, 'install_tool', side_effect=slow_install),
+            patch.object(diag, 'show_help') as help_mock,
+        ):
+            diag.install('rclone')
+            self.assertTrue(started.wait(timeout=3))
+            self.app.processEvents()
+            self.assertTrue(diag.progress_bar.isVisible())
+            self.assertTrue(diag.progress_bar.btn_cancel.isVisible())
+            self.assertFalse(diag.btn_run.isEnabled())
+
+            diag.progress_bar.btn_cancel.click()
+            self._pump_until(lambda: not diag.progress_bar.isVisible() and diag.btn_run.isEnabled())
+
+        self.assertEqual(seen_cancel, [True])
+        self.assertIn('cancelada', diag.summary.text().lower())
+        self.assertFalse(help_mock.called)
+        diag.close()
+
+        # Verifica encerramento cooperativo real de processo filho via subprocess.Popen em tools.install e connect_drive
+        cancel_ev = threading.Event()
+        spawned: list[subprocess.Popen] = []
+
+        def fake_popen(_cmd, **kwargs):
+            p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], **kwargs)
+            spawned.append(p)
+            return p
+
+        timer = threading.Timer(0.25, cancel_ev.set)
+        timer.start()
+        try:
+            ok, msg = tools.install(
+                'rclone',
+                popen=fake_popen,
+                which=lambda t: '/bin/winget' if t == 'winget' else None,
+                cancel_event=cancel_ev,
+            )
+        finally:
+            timer.cancel()
+        self.assertFalse(ok)
+        self.assertIn('cancelada', msg.lower())
+        self.assertEqual(len(spawned), 1)
+        self.assertIsNotNone(spawned[0].poll())
+
+        cancel_ev2 = threading.Event()
+        spawned2: list[subprocess.Popen] = []
+
+        def fake_popen_drive(_cmd, **kwargs):
+            p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], **kwargs)
+            spawned2.append(p)
+            return p
+
+        timer2 = threading.Timer(0.25, cancel_ev2.set)
+        timer2.start()
+        try:
+            ok2, msg2 = tools.connect_drive('gdrive:Pasta', popen=fake_popen_drive, cancel_event=cancel_ev2)
+        finally:
+            timer2.cancel()
+        self.assertFalse(ok2)
+        self.assertIn('cancelada', msg2.lower())
+        self.assertEqual(len(spawned2), 1)
+        self.assertIsNotNone(spawned2[0].poll())
+
+    def test_startup_checkbox_reverts_on_error(self) -> None:
+        calls: list[bool] = []
+
+        def failing_toggle(enabled: bool) -> bool:
+            calls.append(enabled)
+            raise PermissionError('acesso negado ao registro')
+
+        self.backend.startup_toggle_fn = failing_toggle
+        with patch('stories_app.engine.get_start_with_windows', return_value=False):
+            win = MainWindow(self.backend, tray_available=True)
+            self.addCleanup(win.shutdown_workers)
+            win.show()
+            self._pump_until(lambda: bool(win.snapshot))
+
+            self.assertFalse(win.chk_startup.isChecked())
+            warnings: list[str] = []
+            with patch.object(QMessageBox, 'warning', side_effect=lambda *args: warnings.append(str(args[2]))):
+                win.chk_startup.setChecked(True)
+                self.app.processEvents()
+
+            self.assertEqual(calls, [True])
+            self.assertFalse(win.chk_startup.isChecked())
+            self.assertEqual(len(warnings), 1)
+            self.assertIn('acesso negado', warnings[0])
+            win.close()
+
+    def test_async_pause_resume_and_resolve_sqlite_errors(self) -> None:
+        win = MainWindow(self.backend, tray_available=True)
+        self.addCleanup(win.shutdown_workers)
+        win.show()
+        self._pump_until(lambda: bool(win.snapshot))
+
+        warnings: list[str] = []
+        with (
+            patch.object(QMessageBox, 'warning', side_effect=lambda *args: warnings.append(str(args[2]))),
+            patch.object(self.backend, 'pause_until', side_effect=sqlite3.OperationalError('db locked pause')),
+            patch.object(PauseDialog, 'exec', return_value=int(QDialog.DialogCode.Accepted)),
+        ):
+            win.trigger_pause_or_resume()
+            self._pump_until(lambda: not win._busy and len(warnings) == 1)
+        self.assertIn('db locked pause', warnings[0])
+        self.assertFalse(win.progress_bar.isVisible())
+
+        # Simula estado pausado e falha em resume()
+        win.snapshot['pause'] = {'active': True, 'pause_until_display': '06/12/2026'}
+        with (
+            patch.object(QMessageBox, 'warning', side_effect=lambda *args: warnings.append(str(args[2]))),
+            patch.object(self.backend, 'resume', side_effect=sqlite3.OperationalError('db locked resume')),
+        ):
+            win.trigger_pause_or_resume()
+            self._pump_until(lambda: not win._busy and len(warnings) == 2)
+        self.assertIn('db locked resume', warnings[1])
+
+        # Falha em resolve()
+        with (
+            patch.object(QMessageBox, 'warning', side_effect=lambda *args: warnings.append(str(args[2]))),
+            patch.object(self.backend, 'resolve', side_effect=sqlite3.OperationalError('db locked resolve')),
+            patch.object(ResolveAttemptDialog, 'exec', return_value=int(QDialog.DialogCode.Accepted)),
+            patch.object(ResolveAttemptDialog, '__init__', lambda dlg, att, parent=None: (
+                QDialog.__init__(dlg, parent),
+                setattr(dlg, 'chosen_resolution', 'not-posted'),
+            )[0]),
+        ):
+            win._open_resolve_dialog({'id': 42, 'filename': 'x.mp4', 'local_day': '2026-12-01', 'origin_label': 'Manual'})
+            self._pump_until(lambda: not win._busy and len(warnings) == 3)
+        self.assertIn('db locked resolve', warnings[2])
+        self.assertFalse(win._busy)
+        win.close()
+
+    def test_empty_disabled_session_warning_and_history_validation_states(self) -> None:
+        empty_vdir = self.base / 'empty_cache'
+        empty_vdir.mkdir()
+        empty_db = self.base / 'empty.sqlite3'
+        conn = stories.database(empty_db)
+        conn.close()
+        missing_session = self.base / 'missing_session.json'
+        opened_paths: list[Path] = []
+
+        backend = AppBackend(
+            db_path=empty_db,
+            video_dir=empty_vdir,
+            work_dir=self.base / 'empty_work',
+            thumb_dir=self.base / 'empty_thumbs',
+            lock_path=self.base / 'empty.lock',
+            session_path=missing_session,
+            clock=Clock(lambda: self.fixed_now),
+            drive_sync_fn=lambda: None,
+            open_video_fn=lambda p: opened_paths.append(p),
+            schedule_inspector=lambda: {'supported': True, 'exists': False, 'enabled': False, 'task_name': 'T'},
+            startup_toggle_fn=lambda enabled: enabled,
+            is_demo=True,
+        )
+
+        win = MainWindow(backend, tray_available=True)
+        self.addCleanup(win.shutdown_workers)
+        win.show()
+        self._pump_until(lambda: bool(win.snapshot))
+
+        # 1) Estado vazio em Próximo: lbl_media_status neutro (não verde), cartão vazio com ações e hint explícito
+        self.assertNotIn(PALETTE['success'], win.lbl_media_status.styleSheet())
+        self.assertIn(PALETTE['text_secondary'], win.lbl_media_status.styleSheet())
+        self.assertTrue(win.next_empty_card.isVisible())
+        next_btn_texts = [b.text() for b in win.next_empty_card.buttons]
+        self.assertEqual(next_btn_texts, ['Atualizar fila', 'Abrir pasta de vídeos'])
+        win.next_empty_card.buttons[1].click()
+        self.assertEqual(opened_paths, [empty_vdir])
+        self.assertFalse(win.btn_publish.isEnabled())
+        self.assertIn('não há vídeo', win.lbl_confirm_hint.text().lower())
+
+        # 2) Estado vazio em Fila renderiza EmptyStateCard com ações inline
+        queue_cards = [
+            win.queue_list_container.itemAt(i).widget()
+            for i in range(win.queue_list_container.count())
+            if isinstance(win.queue_list_container.itemAt(i).widget(), EmptyStateCard)
+        ]
+        self.assertEqual(len(queue_cards), 1)
+        self.assertEqual([b.text() for b in queue_cards[0].buttons], ['Atualizar fila', 'Abrir pasta de vídeos'])
+
+        # 3) Aviso de sessão mostra botão "Entrar no Instagram" e aciona o fluxo de login no app
+        session_snap = dict(win.snapshot)
+        session_snap['blocking_reason'] = None
+        session_snap['session_warning'] = 'Sessão do Instagram ainda não validada neste computador.'
+        win._update_banner(session_snap)
+        self.assertTrue(win.banner.isVisible())
+        self.assertEqual(win.btn_banner_action.text(), 'Entrar no Instagram')
+        with patch.object(win, 'trigger_login') as login_mock:
+            win._update_banner(session_snap)
+            win.btn_banner_action.click()
+        login_mock.assert_called_once()
+
+        # 4) Validação de data AAAA-MM-DD no Histórico e botão Limpar filtros
+        win.tabs.setCurrentIndex(2)
+        win.txt_date.setText('2026-99-99')
+        win.btn_filter.click()
+        self.app.processEvents()
+        self.assertTrue(win.lbl_history_filter_error.isVisible())
+        self.assertIn('AAAA-MM-DD', win.lbl_history_filter_error.text())
+
+        win.btn_clear_filters.click()
+        self.app.processEvents()
+        self.assertEqual(win.txt_date.text(), '')
+        self.assertFalse(win.lbl_history_filter_error.isVisible())
+
+        # 5) Motivo exato de btn_publish desabilitado quando vídeo horizontal precisa de enquadramento
+        horiz_snap = dict(win.snapshot)
+        horiz_path = self.vdir / 'praia_horiz.mp4'
+        horiz_snap['next_candidate'] = {
+            'filename': 'praia_horiz.mp4',
+            'path': str(horiz_path),
+            'sha256': 'b' * 64,
+            'account': 'demo_user',
+            'position': 1,
+            'total_in_cycle': 1,
+            'cycle_id': 1,
+            'media_check': {'ok': False, 'status': 'warning', 'duration': 2.0, 'summary': 'Proporção fora de 9:16.'},
+        }
+        horiz_snap['today_status'] = None
+        horiz_snap['blocking_reason'] = None
+        win._update_next_tab(horiz_snap)
+        self.assertFalse(win.btn_publish.isEnabled())
+        self.assertIn('Enquadrar 9:16', win.lbl_confirm_hint.text())
+
+        # 6) Motivo exato quando já existe Story publicado hoje
+        posted_snap = dict(horiz_snap)
+        posted_snap['next_candidate'] = dict(horiz_snap['next_candidate'], media_check={'ok': True, 'status': 'ok', 'duration': 2.0, 'summary': 'OK'})
+        posted_snap['today_status'] = 'posted'
+        win._update_next_tab(posted_snap)
+        self.assertFalse(win.btn_publish.isEnabled())
+        self.assertIn('publicado hoje', win.lbl_confirm_hint.text().lower())
         win.close()
 
 
