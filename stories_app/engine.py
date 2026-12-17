@@ -5,9 +5,9 @@ import os
 import shutil
 import sqlite3
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
-from typing import Callable
+from collections.abc import Callable
 from zoneinfo import ZoneInfo
 
 from filelock import FileLock
@@ -31,7 +31,7 @@ class Clock:
         return dt
 
     def utc_now_iso(self) -> str:
-        return self.local_now().astimezone(timezone.utc).isoformat(timespec='seconds')
+        return self.local_now().astimezone(UTC).isoformat(timespec='seconds')
 
 
 def _format_local_dt(iso_utc: str | None, tz_name: str) -> str | None:
@@ -40,7 +40,7 @@ def _format_local_dt(iso_utc: str | None, tz_name: str) -> str | None:
     try:
         dt = datetime.fromisoformat(iso_utc.replace('Z', '+00:00'))
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
+            dt = dt.replace(tzinfo=UTC)
         return dt.astimezone(ZoneInfo(tz_name)).strftime('%d/%m/%Y %H:%M')
     except Exception:
         return None
@@ -52,7 +52,7 @@ def _format_local_hhmm(iso_utc: str | None, tz_name: str) -> str | None:
     try:
         dt = datetime.fromisoformat(iso_utc.replace('Z', '+00:00'))
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
+            dt = dt.replace(tzinfo=UTC)
         return dt.astimezone(ZoneInfo(tz_name)).strftime('%H:%M')
     except Exception:
         return None
@@ -844,7 +844,7 @@ def publish_confirmed(
                 'unknown',
                 error=msg,
                 plausible_end_day=plausible_end,
-                finished_at=end_loc.astimezone(timezone.utc).isoformat(timespec='seconds'),
+                finished_at=end_loc.astimezone(UTC).isoformat(timespec='seconds'),
             )
             return {
                 'ok': False,
@@ -856,7 +856,7 @@ def publish_confirmed(
             }
 
         obs_loc = clk.local_now()
-        obs_utc = obs_loc.astimezone(timezone.utc).isoformat(timespec='seconds')
+        obs_utc = obs_loc.astimezone(UTC).isoformat(timespec='seconds')
         stories.mark_result(
             conn,
             attempt_id,

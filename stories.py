@@ -18,7 +18,7 @@ import json
 import sqlite3
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -47,7 +47,7 @@ POST_TIME = os.getenv('POST_TIME', '09:00')
 
 
 def now_utc() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec='seconds')
+    return datetime.now(UTC).isoformat(timespec='seconds')
 
 
 def local_now() -> datetime:
@@ -57,7 +57,7 @@ def local_now() -> datetime:
 def utc_to_local_day(iso_utc: str, tz_name: str | None = None) -> str:
     dt = datetime.fromisoformat(iso_utc.replace('Z', '+00:00'))
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.replace(tzinfo=UTC)
     return dt.astimezone(ZoneInfo(tz_name or TIMEZONE)).date().isoformat()
 
 
@@ -471,7 +471,7 @@ def publish(conn: sqlite3.Connection, scheduled: bool, *, cl_factory=None) -> No
     except Exception as exc:
         record_sync_status(conn, False, str(exc))
         raise
-    start_utc = moment.astimezone(timezone.utc).isoformat(timespec='seconds')
+    start_utc = moment.astimezone(UTC).isoformat(timespec='seconds')
     claim = claim_one(conn, moment.date().isoformat(), scheduled=scheduled, started_at=start_utc)
     if claim is None:
         print('Sem publicação pendente hoje (ou rodada sem vídeos).')
@@ -512,13 +512,13 @@ def publish(conn: sqlite3.Connection, scheduled: bool, *, cl_factory=None) -> No
             'unknown',
             error=str(exc),
             plausible_end_day=plausible_end,
-            finished_at=end_moment.astimezone(timezone.utc).isoformat(timespec='seconds'),
+            finished_at=end_moment.astimezone(UTC).isoformat(timespec='seconds'),
         )
         print('RESULTADO INCERTO: confira o Story no aplicativo e execute resolve.', file=sys.stderr)
         print(str(exc), file=sys.stderr)
         return
     obs_moment = local_now()
-    obs_utc = obs_moment.astimezone(timezone.utc).isoformat(timespec='seconds')
+    obs_utc = obs_moment.astimezone(UTC).isoformat(timespec='seconds')
     mark_result(
         conn,
         attempt_id,
