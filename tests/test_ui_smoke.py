@@ -284,7 +284,7 @@ class UiSmokeTests(unittest.TestCase):
                 win._open_framing_dialog()
 
         self.assertIsNotNone(win.active_framed_copy)
-        self.assertIsNotNone(win.framed_thumb)
+        self._pump_until(lambda: not win._framing_busy and win.framed_thumb is not None, timeout_ms=10000)
         self.assertFalse(win.framed_thumb.isNull())
         self.assertTrue(win.btn_publish.isEnabled())
         self.assertEqual(uploads, [])  # Aplicar prévia nunca publica

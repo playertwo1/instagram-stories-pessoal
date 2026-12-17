@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSystemTrayIcon,
@@ -239,15 +240,23 @@ class AppBackend:
 
 
 class _SnapshotWorker(QThread):
-    loaded = Signal(dict, object, object)
-    failed = Signal(str)
+    loaded = Signal(int, dict, object, object)
+    failed = Signal(int, str)
 
-    def __init__(self, backend: AppBackend, page: int, status_filter: str, date_filter: str) -> None:
+    def __init__(
+        self,
+        backend: AppBackend,
+        page: int,
+        status_filter: str,
+        date_filter: str,
+        request_id: int = 0,
+    ) -> None:
         super().__init__()
         self.backend = backend
         self.page = page
         self.status_filter = status_filter
         self.date_filter = date_filter
+        self.request_id = request_id
 
     def run(self) -> None:
         try:
@@ -257,9 +266,9 @@ class _SnapshotWorker(QThread):
                 status_filter=self.status_filter,
                 date_filter=self.date_filter or None,
             )
-            self.loaded.emit(snap, thumb_file, notif)
+            self.loaded.emit(self.request_id, snap, thumb_file, notif)
         except Exception as exc:
-            self.failed.emit(str(exc))
+            self.failed.emit(self.request_id, str(exc))
 
 
 class _ActionWorker(QThread):
@@ -291,6 +300,12 @@ class MainWindow(QMainWindow):
         self.active_framed_copy: FramedCopyResult | None = None
         self.history_page = 1
         self._busy = False
+        self._framing_busy = False
+        self._shutting_down = False
+        self._snapshot_seq = 0
+        self._applied_snapshot_seq = 0
+        self._snapshot_worker: _SnapshotWorker | None = None
+        self._snapshot_pending = False
         self._tray: QSystemTrayIcon | None = None
         self._tray_pause_status_action: QAction | None = None
         self._tray_pause_action: QAction | None = None
@@ -328,6 +343,23 @@ class MainWindow(QMainWindow):
         header.addWidget(self.btn_pause)
         header.addWidget(self.btn_sync)
         root.addLayout(header)
+
+        # Barra de progresso em linha para operações em segundo plano
+        self.busy_bar_card = QFrame()
+        self.busy_bar_card.setObjectName('CardAlt')
+        busy_lay = QVBoxLayout(self.busy_bar_card)
+        busy_lay.setContentsMargins(14, 10, 14, 10)
+        busy_lay.setSpacing(6)
+        self.lbl_busy_detail = QLabel('')
+        self.lbl_busy_detail.setObjectName('Muted')
+        self.lbl_busy_detail.setWordWrap(True)
+        self.busy_progress = QProgressBar()
+        self.busy_progress.setRange(0, 0)
+        self.busy_progress.setTextVisible(False)
+        busy_lay.addWidget(self.lbl_busy_detail)
+        busy_lay.addWidget(self.busy_progress)
+        self.busy_bar_card.setVisible(False)
+        root.addWidget(self.busy_bar_card)
 
         # Banner de aviso (incidente incerto / sem bandeja / demo)
         self.banner = QFrame()
@@ -473,6 +505,22 @@ class MainWindow(QMainWindow):
         self.lbl_framed_active.setVisible(False)
         right.addWidget(self.lbl_framed_active)
 
+        self.framing_progress_box = QWidget()
+        self.framing_progress_box.setStyleSheet('background: transparent;')
+        fp_lay = QVBoxLayout(self.framing_progress_box)
+        fp_lay.setContentsMargins(0, 2, 0, 2)
+        fp_lay.setSpacing(6)
+        self.lbl_framing_progress = QLabel('Atualizando prévia do vídeo enquadrado…')
+        self.lbl_framing_progress.setObjectName('Muted')
+        self.lbl_framing_progress.setWordWrap(True)
+        self.framing_progress = QProgressBar()
+        self.framing_progress.setRange(0, 0)
+        self.framing_progress.setTextVisible(False)
+        fp_lay.addWidget(self.lbl_framing_progress)
+        fp_lay.addWidget(self.framing_progress)
+        self.framing_progress_box.setVisible(False)
+        right.addWidget(self.framing_progress_box)
+
         actions = QHBoxLayout()
         actions.setSpacing(8)
         self.btn_watch = QPushButton('Ver vídeo')
@@ -603,8 +651,11 @@ class MainWindow(QMainWindow):
         self.activateWindow()
 
     def shutdown_workers(self, *, wait_for_completion: bool = False) -> None:
+        self._shutting_down = True
+        self._snapshot_pending = False
         self.poll_timer.stop()
         self._startup_diag_timer.stop()
+        self.config_tab.wait()
         self.diag_tab.wait()
         for w in list(self._workers):
             if wait_for_completion:
@@ -633,21 +684,57 @@ class MainWindow(QMainWindow):
                 w.wait()
                 self._workers.remove(w)
 
-    def refresh_snapshot(self) -> None:
+    def refresh_snapshot(self) -> int:
+        self._snapshot_seq += 1
+        req_id = self._snapshot_seq
+        if self._snapshot_worker is not None and self._snapshot_worker.isRunning():
+            self._snapshot_pending = True
+            return req_id
+        self._start_snapshot_worker(req_id)
+        return req_id
+
+    def _start_snapshot_worker(self, req_id: int) -> None:
+        self._snapshot_pending = False
         worker = _SnapshotWorker(
             self.backend,
             self.history_page,
             str(self.cmb_status.currentData() or 'all'),
             self.txt_date.text().strip(),
+            request_id=req_id,
         )
-        worker.loaded.connect(self._apply_snapshot)
+        worker.loaded.connect(self._on_snapshot_loaded)
         worker.failed.connect(self._on_snapshot_failed)
+        worker.finished.connect(self._on_snapshot_worker_finished)
+        self._snapshot_worker = worker
         self._track_worker(worker)
 
-    def _on_snapshot_failed(self, msg: str) -> None:
-        self.lbl_subtitle.setText(f'Erro ao ler painel: {msg}')
+    def _on_snapshot_loaded(self, request_id: int, snap: dict, thumb_file: object, notif: object) -> None:
+        self._apply_snapshot(snap, thumb_file, notif, request_id=request_id)
 
-    def _apply_snapshot(self, snap: dict, thumb_file: object, notif: object) -> None:
+    def _on_snapshot_worker_finished(self) -> None:
+        if self._snapshot_worker is not None and not self._snapshot_worker.isRunning():
+            self._snapshot_worker = None
+        if self._snapshot_pending and not self._shutting_down and self._snapshot_worker is None:
+            self._start_snapshot_worker(self._snapshot_seq)
+
+    def _on_snapshot_failed(self, request_id: int, msg: str) -> None:
+        if request_id < self._snapshot_seq:
+            return
+        if not self._busy:
+            self.lbl_subtitle.setText(f'Erro ao ler painel: {msg}')
+
+    def _apply_snapshot(
+        self,
+        snap: dict,
+        thumb_file: object,
+        notif: object,
+        *,
+        request_id: int | None = None,
+    ) -> None:
+        if request_id is not None and (request_id < self._snapshot_seq or request_id < self._applied_snapshot_seq):
+            return
+        if request_id is not None:
+            self._applied_snapshot_seq = request_id
         self.snapshot = snap
         self.current_thumb = QPixmap(str(thumb_file)) if thumb_file and Path(str(thumb_file)).is_file() else None
 
@@ -658,8 +745,9 @@ class MainWindow(QMainWindow):
                 self.active_framed_copy = None
                 self.framed_thumb = None
 
-        self.lbl_subtitle.setText(snap.get('headline') or '')
-        self._update_status_badge(snap)
+        if not self._busy:
+            self.lbl_subtitle.setText(snap.get('headline') or '')
+            self._update_status_badge(snap)
         self._update_banner(snap)
         self._update_next_tab(snap)
         self._update_queue_tab(snap)
@@ -792,9 +880,16 @@ class MainWindow(QMainWindow):
 
         file_ok = Path(cand['path']).is_file()
         self.btn_watch.setEnabled(file_ok)
-        self.btn_frame.setEnabled(file_ok and mc.get('duration', 0) >= 1 and mc.get('duration', 0) <= 60)
+        self.btn_frame.setEnabled(
+            not self._busy
+            and not self._framing_busy
+            and file_ok
+            and mc.get('duration', 0) >= 1
+            and mc.get('duration', 0) <= 60
+        )
         can_publish = (
             not self._busy
+            and not self._framing_busy
             and file_ok
             and media_ready
             and not today_posted
@@ -969,6 +1064,8 @@ class MainWindow(QMainWindow):
             self.backend.open_video_fn(target)
 
     def _open_framing_dialog(self) -> None:
+        if self._busy or self._framing_busy:
+            return
         cand = self.snapshot.get('next_candidate')
         if not cand:
             return
@@ -984,15 +1081,44 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         if dlg.exec() == FramingDialog.DialogCode.Accepted and dlg.result_copy is not None:
-            self.active_framed_copy = dlg.result_copy
-            thumb_file = self.backend.load_framed_thumb(dlg.result_copy)
-            self.framed_thumb = QPixmap(thumb_file) if thumb_file and Path(thumb_file).is_file() else None
-            cleanup_abandoned_copies(
-                framed_dir,
-                protected_paths={dlg.result_copy.copy_path},
-                protected_hashes=self.backend.protected_framed_hashes(),
-            )
+            framed_copy = dlg.result_copy
+            self.active_framed_copy = framed_copy
+            self.framed_thumb = None
+            self._framing_busy = True
+            self.framing_progress.setRange(0, 0)
+            self.framing_progress_box.setVisible(True)
             self._update_next_tab(self.snapshot)
+
+            def _postprocess() -> dict:
+                thumb_file = self.backend.load_framed_thumb(framed_copy)
+                cleanup_abandoned_copies(
+                    framed_dir,
+                    protected_paths={framed_copy.copy_path},
+                    protected_hashes=self.backend.protected_framed_hashes(),
+                )
+                return {'thumb_file': thumb_file, 'framed_copy': framed_copy}
+
+            worker = _ActionWorker(_postprocess)
+            worker.completed.connect(self._on_framing_postprocess_done)
+            worker.failed.connect(self._on_framing_postprocess_failed)
+            self._track_worker(worker)
+
+    def _on_framing_postprocess_done(self, res: dict) -> None:
+        self._framing_busy = False
+        self.framing_progress_box.setVisible(False)
+        framed_copy = res.get('framed_copy')
+        thumb_file = res.get('thumb_file')
+        if self.active_framed_copy == framed_copy:
+            self.framed_thumb = QPixmap(str(thumb_file)) if thumb_file and Path(str(thumb_file)).is_file() else None
+        if self.snapshot:
+            self._update_next_tab(self.snapshot)
+
+    def _on_framing_postprocess_failed(self, msg: str) -> None:
+        self._framing_busy = False
+        self.framing_progress_box.setVisible(False)
+        if self.snapshot:
+            self._update_next_tab(self.snapshot)
+        QMessageBox.warning(self, 'Prévia enquadrada', f'Não foi possível atualizar a prévia local: {msg}')
 
     def _open_publish_confirmation(self) -> None:
         if self._busy:
@@ -1056,7 +1182,7 @@ class MainWindow(QMainWindow):
     def trigger_sync(self) -> None:
         if self._busy:
             return
-        self._set_busy(True, 'Atualizando fila…')
+        self._set_busy(True, 'Atualizando fila…', syncing=True)
         worker = _ActionWorker(self.backend.sync_now)
         worker.completed.connect(self._on_sync_done)
         worker.failed.connect(self._on_action_failed)
@@ -1069,16 +1195,35 @@ class MainWindow(QMainWindow):
         self.refresh_snapshot()
 
     def trigger_pause_or_resume(self) -> None:
+        if self._busy:
+            return
         pause = self.snapshot.get('pause') or {}
         if pause.get('active'):
-            res = self.backend.resume()
-            QMessageBox.information(self, 'Agendamento retomado', 'A pausa foi encerrada. Nenhum vídeo foi publicado agora.')
-            self.refresh_snapshot()
+            self._set_busy(True, 'Retomando agendamento…')
+            worker = _ActionWorker(self.backend.resume)
+            worker.completed.connect(self._on_resume_done)
+            worker.failed.connect(self._on_action_failed)
+            self._track_worker(worker)
             return
         dlg = PauseDialog(self.backend.clock.local_now(), stories.POST_TIME, parent=self)
         if dlg.exec() == PauseDialog.DialogCode.Accepted:
-            self.backend.pause_until(dlg.selected_iso_day())
-            self.refresh_snapshot()
+            if self._busy:
+                return
+            day_iso = dlg.selected_iso_day()
+            self._set_busy(True, 'Salvando pausa do agendamento…')
+            worker = _ActionWorker(lambda: self.backend.pause_until(day_iso))
+            worker.completed.connect(self._on_pause_done)
+            worker.failed.connect(self._on_action_failed)
+            self._track_worker(worker)
+
+    def _on_resume_done(self, _res: dict) -> None:
+        self._set_busy(False)
+        QMessageBox.information(self, 'Agendamento retomado', 'A pausa foi encerrada. Nenhum vídeo foi publicado agora.')
+        self.refresh_snapshot()
+
+    def _on_pause_done(self, _res: dict) -> None:
+        self._set_busy(False)
+        self.refresh_snapshot()
 
     def _open_blocking_resolution(self) -> None:
         block = self.snapshot.get('blocking_reason') or {}
@@ -1099,19 +1244,49 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentIndex(2)
 
     def _open_resolve_dialog(self, attempt: dict) -> None:
+        if self._busy:
+            return
         dlg = ResolveAttemptDialog(attempt, parent=self)
         if dlg.exec() == ResolveAttemptDialog.DialogCode.Accepted and dlg.chosen_resolution:
-            res = self.backend.resolve(attempt['id'], dlg.chosen_resolution)
-            QMessageBox.information(self, 'Verificação registrada', res.get('message') or '')
-            self.refresh_snapshot()
+            if self._busy:
+                return
+            attempt_id = attempt['id']
+            resolution = dlg.chosen_resolution
+            self._set_busy(True, 'Registrando verificação…')
+            worker = _ActionWorker(lambda: self.backend.resolve(attempt_id, resolution))
+            worker.completed.connect(self._on_resolve_done)
+            worker.failed.connect(self._on_action_failed)
+            self._track_worker(worker)
 
-    def _set_busy(self, busy: bool, status_text: str | None = None, *, publishing: bool = False) -> None:
+    def _on_resolve_done(self, res: dict) -> None:
+        self._set_busy(False)
+        QMessageBox.information(self, 'Verificação registrada', res.get('message') or '')
+        self.refresh_snapshot()
+
+    def _set_busy(
+        self,
+        busy: bool,
+        status_text: str | None = None,
+        *,
+        publishing: bool = False,
+        syncing: bool = False,
+    ) -> None:
         self._busy = busy
         self.btn_sync.setEnabled(not busy)
         self.btn_pause.setEnabled(not busy)
+        self.btn_banner_action.setEnabled(not busy)
         if busy:
             self.btn_publish.setEnabled(False)
             self.btn_frame.setEnabled(False)
+            self.lbl_busy_detail.setText(status_text or 'Processando em segundo plano…')
+            self.busy_progress.setRange(0, 0)
+            self.busy_bar_card.setVisible(True)
+        else:
+            self.busy_bar_card.setVisible(False)
+            if self.snapshot:
+                self.lbl_subtitle.setText(self.snapshot.get('headline') or '')
+                self._update_status_badge(self.snapshot)
+                self._update_next_tab(self.snapshot)
         if status_text:
             self.lbl_subtitle.setText(status_text)
         if busy and publishing:
@@ -1123,6 +1298,12 @@ class MainWindow(QMainWindow):
             if self._tray is not None:
                 self._tray.setIcon(create_tray_icon('publishing'))
                 self._tray.setToolTip('Stories Pessoal — Em envio')
+        elif busy and syncing:
+            self.lbl_status_pill.setText('Sincronizando')
+            self.lbl_status_pill.setStyleSheet(
+                f'background-color: {PALETTE["scheduled_bg"]}; color: {PALETTE["scheduled"]}; '
+                'border-radius: 7px; padding: 4px 10px; font-weight: 700;'
+            )
 
     def _on_action_failed(self, msg: str) -> None:
         self._set_busy(False)
