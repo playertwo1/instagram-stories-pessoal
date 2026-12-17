@@ -110,8 +110,9 @@ class RegisterWindowsTaskTests(unittest.TestCase):
         self.assertIn('Windows', msg)
 
     def test_invalid_time_is_rejected(self) -> None:
+        root = Path('/tmp')
         with patch.object(scheduler_info.os, 'name', 'nt'):
-            ok, msg = scheduler_info.register_windows_task('25:99', Path('/tmp'))
+            ok, msg = scheduler_info.register_windows_task('25:99', root)
         self.assertFalse(ok)
         self.assertIn('Horário inválido', msg)
 
@@ -122,8 +123,10 @@ class RegisterWindowsTaskTests(unittest.TestCase):
             captured.append(cmd)
             return subprocess.CompletedProcess(cmd, 0, '', '')
 
-        with tempfile.TemporaryDirectory() as d, patch.object(scheduler_info.os, 'name', 'nt'):
-            ok, msg = scheduler_info.register_windows_task('09:30', Path(d), runner=fake_run)
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            with patch.object(scheduler_info.os, 'name', 'nt'):
+                ok, msg = scheduler_info.register_windows_task('09:30', root, runner=fake_run)
         self.assertTrue(ok, msg)
         self.assertIn('09:30', msg)
         self.assertEqual(len(captured), 1)
