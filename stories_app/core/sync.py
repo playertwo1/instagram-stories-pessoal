@@ -1,6 +1,7 @@
 """Sincronização do Google Drive, inventário local e registro de metadados de sync."""
 from __future__ import annotations
 
+import os
 import sqlite3
 import subprocess
 from collections.abc import Callable
@@ -65,6 +66,7 @@ def sync_files(
     folder: Path | None = None,
     *,
     config: RuntimeConfig | None = None,
+    sha256_fn: Callable[[Path], str] | None = None,
 ) -> int:
     """Inventaria arquivos MP4 e mantém o ciclo atual congelado.
 
@@ -73,18 +75,41 @@ def sync_files(
     cfg = config or get_runtime_config()
     target_folder = folder or cfg.video_dir
     target_folder.mkdir(parents=True, exist_ok=True)
+    hash_file = sha256_fn or sha256_file
     files = sorted(
         (p for p in target_folder.iterdir() if p.is_file() and p.suffix.lower() == '.mp4'),
         key=lambda p: p.name.lower(),
     )
+    existing_rows = conn.execute(
+        'SELECT filename, sha256, file_size, mtime_ns FROM videos ORDER BY active DESC, id DESC'
+    ).fetchall()
+    cached_hashes: dict[tuple[str, int, int], str] = {}
+    for row in existing_rows:
+        if row['file_size'] is not None and row['mtime_ns'] is not None:
+            cached_hashes.setdefault((row['filename'], row['file_size'], row['mtime_ns']), row['sha256'])
+
+    records: list[tuple[str, str, int, int]] = []
+    for path in files:
+        st = os.stat(path)
+        file_size = st.st_size
+        mtime_ns = st.st_mtime_ns
+        digest = cached_hashes.get((path.name, file_size, mtime_ns))
+        if digest is None:
+            digest = hash_file(path)
+        records.append((digest, path.name, file_size, mtime_ns))
+
     with conn:
         conn.execute('UPDATE videos SET active=0')
-        for path in files:
+        seen_at = now_utc()
+        for digest, filename, file_size, mtime_ns in records:
             conn.execute(
-                '''INSERT INTO videos(sha256, filename, active, first_seen_at)
-                   VALUES(?,?,1,?) ON CONFLICT(sha256) DO UPDATE
-                   SET filename=excluded.filename, active=1''',
-                (sha256_file(path), path.name, now_utc()),
+                '''INSERT INTO videos(sha256, filename, active, first_seen_at, file_size, mtime_ns)
+                   VALUES(?,?,1,?,?,?) ON CONFLICT(sha256) DO UPDATE
+                   SET filename=excluded.filename,
+                       active=1,
+                       file_size=excluded.file_size,
+                       mtime_ns=excluded.mtime_ns''',
+                (digest, filename, seen_at, file_size, mtime_ns),
             )
         cycle_id = current_cycle(conn)
         if cycle_id is not None:

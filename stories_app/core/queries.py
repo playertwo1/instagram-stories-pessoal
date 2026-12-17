@@ -77,7 +77,9 @@ def database(path: Path | None = None, *, config: RuntimeConfig | None = None) -
             sha256 TEXT NOT NULL UNIQUE,
             filename TEXT NOT NULL,
             active INTEGER NOT NULL DEFAULT 1,
-            first_seen_at TEXT NOT NULL
+            first_seen_at TEXT NOT NULL,
+            file_size INTEGER,
+            mtime_ns INTEGER
         );
         CREATE TABLE IF NOT EXISTS cycles (
             id INTEGER PRIMARY KEY,
@@ -124,6 +126,14 @@ def database(path: Path | None = None, *, config: RuntimeConfig | None = None) -
             stale INTEGER NOT NULL DEFAULT 0
         );
     ''')
+    existing_video_cols = {row['name'] for row in conn.execute('PRAGMA table_info(videos)').fetchall()}
+    video_migrations = [
+        ('file_size', 'INTEGER'),
+        ('mtime_ns', 'INTEGER'),
+    ]
+    for col_name, col_def in video_migrations:
+        if col_name not in existing_video_cols:
+            conn.execute(f'ALTER TABLE videos ADD COLUMN {col_name} {col_def}')
     existing_cols = {row['name'] for row in conn.execute('PRAGMA table_info(attempts)').fetchall()}
     migrations = [
         ('origin', "TEXT NOT NULL DEFAULT 'legacy'"),

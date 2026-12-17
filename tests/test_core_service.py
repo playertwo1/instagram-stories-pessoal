@@ -291,6 +291,7 @@ class CoreServiceLayerTests(unittest.TestCase):
             fixed = datetime(2026, 12, 4, 9, 10, tzinfo=TZ)
             try:
                 # Caso 1: SHA-256 divergente no arquivo staged impede upload.
+                stories.sync_files(conn, cfg.video_dir)
                 uploads = []
                 fake_cl = SimpleNamespace(video_upload_to_story=lambda *a, **k: uploads.append(1))
                 with (
