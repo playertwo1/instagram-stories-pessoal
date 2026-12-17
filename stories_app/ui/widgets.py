@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QRadioButton,
+    QScrollArea,
+    QSizePolicy,
     QSlider,
     QVBoxLayout,
     QWidget,
@@ -243,7 +245,12 @@ class FramingDialog(QDialog):
         )
         root.addWidget(self.preview, 0)
 
-        right = QVBoxLayout()
+        self.right_scroll = QScrollArea()
+        self.right_scroll.setWidgetResizable(True)
+        self.right_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        right_container = QWidget()
+        right = QVBoxLayout(right_container)
+        right.setContentsMargins(0, 0, 4, 0)
         right.setSpacing(10)
         title = QLabel('Ajustar para Story')
         title.setObjectName('SectionTitle')
@@ -252,21 +259,24 @@ class FramingDialog(QDialog):
         sub = QLabel(f'{filename} · original {media_check.get("orientation", "")} ({media_check.get("width", 0)}×{media_check.get("height", 0)})')
         sub.setObjectName('Muted')
         sub.setWordWrap(True)
+        sub.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         right.addWidget(sub)
 
-        mode_row = QHBoxLayout()
+        mode_col = QVBoxLayout()
+        mode_col.setSpacing(6)
         self.rb_fit = QRadioButton('Encaixar (vídeo inteiro)')
         self.rb_fill = QRadioButton('Preencher (cortar bordas)')
         self.rb_fit.setChecked(True)
         grp = QButtonGroup(self)
         grp.addButton(self.rb_fit)
         grp.addButton(self.rb_fill)
-        mode_row.addWidget(self.rb_fit)
-        mode_row.addWidget(self.rb_fill)
-        right.addLayout(mode_row)
+        mode_col.addWidget(self.rb_fit)
+        mode_col.addWidget(self.rb_fill)
+        right.addLayout(mode_col)
 
         self.offset_label = QLabel('Posição do recorte: centralizado')
         self.offset_label.setObjectName('Muted')
+        self.offset_label.setWordWrap(True)
         right.addWidget(self.offset_label)
 
         self.offset_slider = QSlider(Qt.Orientation.Horizontal)
@@ -316,7 +326,8 @@ class FramingDialog(QDialog):
         btn_row2.addWidget(self.btn_apply)
         btn_row2.addWidget(self.btn_close)
         right.addLayout(btn_row2)
-        root.addLayout(right, 1)
+        self.right_scroll.setWidget(right_container)
+        root.addWidget(self.right_scroll, 1)
 
         self.rb_fit.toggled.connect(self._on_controls_changed)
         self.rb_fill.toggled.connect(self._on_controls_changed)
@@ -446,13 +457,20 @@ class ConfirmPublishDialog(QDialog):
             img.setPixmap(thumb_pixmap.scaled(90, 160, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
             card_lay.addWidget(img)
         info = QVBoxLayout()
-        info.addWidget(QLabel(f'Vídeo: {candidate["filename"]}'))
-        info.addWidget(QLabel(f'Conta de destino: @{candidate["account"]}'))
-        info.addWidget(QLabel(f'Posição: {candidate["position"]} de {candidate.get("total_in_cycle", "?")} · Rodada {candidate["cycle_id"]}'))
-        info.addWidget(QLabel(f'SHA-256 original: {candidate["sha256"][:12]}…'))
+        meta_texts = [
+            f'Vídeo: {candidate["filename"]}',
+            f'Conta de destino: @{candidate["account"]}',
+            f'Posição: {candidate["position"]} de {candidate.get("total_in_cycle", "?")} · Rodada {candidate["cycle_id"]}',
+            f'SHA-256 original: {candidate["sha256"][:12]}…',
+        ]
         if framed_copy is not None:
             mode_pt = 'Encaixar' if framed_copy.mode == 'fit' else 'Preencher'
-            info.addWidget(QLabel(f'Cópia local 9:16 ({mode_pt}): {framed_copy.copy_sha256[:12]}…'))
+            meta_texts.append(f'Cópia local 9:16 ({mode_pt}): {framed_copy.copy_sha256[:12]}…')
+        for text in meta_texts:
+            lbl = QLabel(text)
+            lbl.setWordWrap(True)
+            lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            info.addWidget(lbl)
         card_lay.addLayout(info, 1)
         layout.addWidget(card)
 
@@ -470,6 +488,7 @@ class ConfirmPublishDialog(QDialog):
 
         hint = QLabel('Cancelar não registra tentativa e não consome o vídeo.')
         hint.setObjectName('Muted')
+        hint.setWordWrap(True)
         layout.addWidget(hint)
 
         btns = QHBoxLayout()
