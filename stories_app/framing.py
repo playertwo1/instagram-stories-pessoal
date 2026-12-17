@@ -5,11 +5,12 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 import stories
+
 from .engine import inspect_media_file
 
 TARGET_WIDTH = 1080

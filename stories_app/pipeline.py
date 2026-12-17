@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 MANUAL_POSTED_STORY_PK = 'confirmado-manualmente'
 MANUAL_POSTED_NOTE = 'Confirmado manualmente após verificação no aplicativo'
@@ -166,7 +167,7 @@ def stage_and_upload_attempt(
                 cl = auth_client_fn()
             else:
                 raise RuntimeError('Nenhum cliente ou uploader configurado.')
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001  # boundary: pre-upload preparation/auth failure must mark attempt failed
         err_msg = error_formatter(exc)
         if utc_now_fn is not None:
             mark_result_fn(conn, attempt_id, 'failed', error=err_msg, finished_at=utc_now_fn())
@@ -178,12 +179,14 @@ def stage_and_upload_attempt(
     try:
         if uploader is not None:
             story = uploader(staged, thumbnail, resize_mode)
-        else:
+        elif cl is not None:
             story = cl.video_upload_to_story(staged, thumbnail=thumbnail, resize_mode=resize_mode)
+        else:
+            raise RuntimeError('Nenhum cliente ou uploader configurado.')
         pk = str(getattr(story, 'pk', '') or '')
         if not pk:
             raise RuntimeError('A biblioteca não confirmou o identificador do Story.')
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001  # boundary: uncertain upload result must never auto-retry
         # Não refazer upload automaticamente: o servidor pode ter publicado apesar do erro.
         end_moment = local_now_fn()
         end_day = end_moment.date().isoformat()
@@ -195,12 +198,12 @@ def stage_and_upload_attempt(
             'unknown',
             error=err_msg,
             plausible_end_day=plausible_end,
-            finished_at=end_moment.astimezone(timezone.utc).isoformat(timespec='seconds'),
+            finished_at=end_moment.astimezone(UTC).isoformat(timespec='seconds'),
         )
         return UploadResult(status='unknown', attempt_id=attempt_id, error_message=err_msg, exception=exc)
 
     obs_moment = local_now_fn()
-    obs_utc = obs_moment.astimezone(timezone.utc).isoformat(timespec='seconds')
+    obs_utc = obs_moment.astimezone(UTC).isoformat(timespec='seconds')
     mark_result_fn(
         conn,
         attempt_id,

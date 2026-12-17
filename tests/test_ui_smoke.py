@@ -11,7 +11,6 @@ from zoneinfo import ZoneInfo
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QSystemTrayIcon
@@ -39,7 +38,7 @@ def _gen_mp4(dest: Path, w: int = 1080, h: int = 1920, color: str = '#3a2d4c') -
         '-t', '2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac',
         str(dest),
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    res = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=30)
     if res.returncode != 0:
         dest.write_bytes(b'fake-mp4')
 
@@ -278,10 +277,12 @@ class UiSmokeTests(unittest.TestCase):
         fdlg._start_render()
         self._pump_until(lambda: fdlg.result_copy is not None, timeout_ms=15000)
 
-        with patch.object(FramingDialog, 'exec', return_value=int(QDialog.DialogCode.Accepted)):
-            with patch('stories_app.ui.app.FramingDialog', return_value=fdlg) as mock_fdlg_cls:
-                mock_fdlg_cls.DialogCode = QDialog.DialogCode
-                win._open_framing_dialog()
+        with (
+            patch.object(FramingDialog, 'exec', return_value=int(QDialog.DialogCode.Accepted)),
+            patch('stories_app.ui.app.FramingDialog', return_value=fdlg) as mock_fdlg_cls,
+        ):
+            mock_fdlg_cls.DialogCode = QDialog.DialogCode
+            win._open_framing_dialog()
 
         self.assertIsNotNone(win.active_framed_copy)
         self.assertIsNotNone(win.framed_thumb)

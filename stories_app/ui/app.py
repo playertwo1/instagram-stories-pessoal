@@ -1,13 +1,15 @@
 """Janela principal e ícone da bandeja do Windows (PySide6/Qt)."""
 from __future__ import annotations
 
+import contextlib
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Callable
 
 from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal, qInstallMessageHandler
 from PySide6.QtGui import QAction, QDesktopServices, QPixmap
@@ -43,7 +45,11 @@ from stories_app.engine import (
 )
 from stories_app.framing import FramedCopyResult, cleanup_abandoned_copies
 from stories_app.health import HealthService
-from stories_app.scheduler_info import inspect_windows_task, set_start_with_windows, update_task_time
+from stories_app.scheduler_info import (
+    inspect_windows_task,
+    set_start_with_windows,
+    update_task_time,
+)
 from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
 from stories_app.ui.single_instance import SingleInstanceGuard
 from stories_app.ui.theme import APP_QSS, PALETTE
@@ -144,11 +150,11 @@ class AppBackend:
             thumb_file: str | None = None
             cand = snap.get('next_candidate')
             if cand and Path(cand['path']).is_file():
-                target_thumb = self.thumb_dir / f'{cand["sha256"][:16]}.jpg'
-                if not target_thumb.is_file():
+                target_thumb: Path | None = self.thumb_dir / f'{cand["sha256"][:16]}.jpg'
+                if target_thumb is not None and not target_thumb.is_file():
                     try:
                         stories.make_thumbnail(Path(cand['path']), output_path=target_thumb)
-                    except Exception:
+                    except (OSError, RuntimeError, subprocess.SubprocessError):
                         target_thumb = None
                 if target_thumb and target_thumb.is_file():
                     thumb_file = str(target_thumb)
@@ -223,7 +229,7 @@ class AppBackend:
         if not target_thumb.is_file():
             try:
                 stories.make_thumbnail(framed_copy.copy_path, output_path=target_thumb)
-            except Exception:
+            except (OSError, RuntimeError, subprocess.SubprocessError):
                 return None
         return str(target_thumb) if target_thumb.is_file() else None
 
@@ -258,7 +264,7 @@ class _SnapshotWorker(QThread):
                 date_filter=self.date_filter or None,
             )
             self.loaded.emit(snap, thumb_file, notif)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001  # UI boundary: surface snapshot load error without crashing thread
             self.failed.emit(str(exc))
 
 
@@ -273,7 +279,7 @@ class _ActionWorker(QThread):
     def run(self) -> None:
         try:
             self.completed.emit(self._fn())
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001  # UI boundary: surface action error without crashing thread
             self.failed.emit(str(exc))
 
 
@@ -612,7 +618,7 @@ class MainWindow(QMainWindow):
             else:
                 w.wait(2000)
 
-    def closeEvent(self, event) -> None:  # noqa: N802
+    def closeEvent(self, event) -> None:
         if not self.allow_quit and self.tray_available and self._tray is not None and self._tray.isVisible():
             event.ignore()
             self.hide()
@@ -653,10 +659,9 @@ class MainWindow(QMainWindow):
 
         # Se o candidato mudou ou sumiu, invalidar eventual cópia enquadrada da V2.
         cand = snap.get('next_candidate')
-        if self.active_framed_copy is not None:
-            if not cand or cand['sha256'] != self.active_framed_copy.original_sha256:
-                self.active_framed_copy = None
-                self.framed_thumb = None
+        if self.active_framed_copy is not None and (not cand or cand['sha256'] != self.active_framed_copy.original_sha256):
+            self.active_framed_copy = None
+            self.framed_thumb = None
 
         self.lbl_subtitle.setText(snap.get('headline') or '')
         self._update_status_badge(snap)
@@ -805,7 +810,7 @@ class MainWindow(QMainWindow):
     def _clear_layout(self, lay: QVBoxLayout) -> None:
         while lay.count():
             item = lay.takeAt(0)
-            w = item.widget()
+            w = item.widget() if item is not None else None
             if w is not None:
                 w.deleteLater()
 
@@ -864,7 +869,7 @@ class MainWindow(QMainWindow):
         # Remove todos widgets exceto o stretch final
         while self.history_list_layout.count() > 1:
             item = self.history_list_layout.takeAt(0)
-            w = item.widget()
+            w = item.widget() if item is not None else None
             if w is not None:
                 w.deleteLater()
 
@@ -944,7 +949,7 @@ class MainWindow(QMainWindow):
     def _on_startup_toggled(self, checked: bool) -> None:
         try:
             self.backend.startup_toggle_fn(checked)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001  # UI boundary: warn user on startup preference error
             QMessageBox.warning(self, 'Inicialização', f'Não foi possível alterar a preferência: {exc}')
 
     def _reset_history_page_and_refresh(self) -> None:
@@ -1071,7 +1076,7 @@ class MainWindow(QMainWindow):
     def trigger_pause_or_resume(self) -> None:
         pause = self.snapshot.get('pause') or {}
         if pause.get('active'):
-            res = self.backend.resume()
+            self.backend.resume()
             QMessageBox.information(self, 'Agendamento retomado', 'A pausa foi encerrada. Nenhum vídeo foi publicado agora.')
             self.refresh_snapshot()
             return
@@ -1131,7 +1136,6 @@ class MainWindow(QMainWindow):
 
 
 def _make_synthetic_mp4(dest: Path, width: int, height: int, color: str) -> None:
-    import subprocess
     cmd = [
         'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y',
         '-f', 'lavfi', '-i', f'color=c={color}:s={width}x{height}:d=2:r=30',
@@ -1139,7 +1143,7 @@ def _make_synthetic_mp4(dest: Path, width: int, height: int, color: str) -> None
         '-t', '2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac',
         str(dest),
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    res = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=30)
     if res.returncode != 0:
         dest.write_bytes(f'synthetic-{dest.name}'.encode())
 
@@ -1154,7 +1158,7 @@ def _create_demo_backend(tmp_dir: Path) -> AppBackend:
         _make_synthetic_mp4(vdir / 'fim_de_tarde_demo.mp4', 1080, 1920, '#3a2d4c')
         _make_synthetic_mp4(vdir / 'praia_horizontal_demo.mp4', 1280, 720, '#26354a')
         _make_synthetic_mp4(vdir / 'depois_da_chuva_demo.mp4', 1080, 1920, '#1c332b')
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         (vdir / 'fim_de_tarde_demo.mp4').write_bytes(b'demo-video-1')
         (vdir / 'praia_horizontal_demo.mp4').write_bytes(b'demo-video-2')
         (vdir / 'depois_da_chuva_demo.mp4').write_bytes(b'demo-video-3')
@@ -1215,16 +1219,14 @@ def _install_crash_log(log_dir: Path) -> None:
 
     try:
         log_dir.mkdir(parents=True, exist_ok=True)
-        log = open(log_dir / 'painel_erros.log', 'a', encoding='utf-8', buffering=1)  # noqa: SIM115
+        log = open(log_dir / 'painel_erros.log', 'a', encoding='utf-8', buffering=1)
     except OSError:
         return
     faulthandler.enable(log)
 
     def _write(text: str) -> None:
-        try:
+        with contextlib.suppress(OSError):
             log.write(f'[{datetime.now().isoformat(timespec="seconds")}] {text}\n')
-        except Exception:
-            pass
 
     def _excepthook(exc_type, exc, tb) -> None:
         _write('Exceção não tratada:\n' +''.join(traceback.format_exception(exc_type, exc, tb)))
@@ -1240,7 +1242,8 @@ def _install_crash_log(log_dir: Path) -> None:
 def run_gui(*, minimized: bool = False, demo: bool = False) -> int:
     if not demo:
         _install_crash_log(stories.ROOT / 'logs')
-    app = QApplication.instance() or QApplication(sys.argv)
+    inst = QApplication.instance()
+    app = inst if isinstance(inst, QApplication) else QApplication(sys.argv)
     app.setApplicationName('Stories Pessoal')
     app.setStyleSheet(APP_QSS)
 
@@ -1283,8 +1286,12 @@ def run_gui(*, minimized: bool = False, demo: bool = False) -> int:
         act_open.triggered.connect(win.show_and_focus)
         act_sync.triggered.connect(win.trigger_sync)
         act_pause.triggered.connect(win.trigger_pause_or_resume)
+        def _open_diagnostics() -> None:
+            win.show_tab('diag')
+            win.diag_tab.run_all()
+
         act_config.triggered.connect(lambda: win.show_tab('config'))
-        act_test.triggered.connect(lambda: (win.show_tab('diag'), win.diag_tab.run_all()))
+        act_test.triggered.connect(_open_diagnostics)
 
         def _quit_app() -> None:
             win.allow_quit = True

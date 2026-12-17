@@ -1,22 +1,34 @@
 """Motor estruturado (contrato V1/V2) para leitura segura, publicação confirmada e pausa."""
 from __future__ import annotations
 
-import os
 import sqlite3
+import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
-from typing import Callable
+from typing import Protocol
 from zoneinfo import ZoneInfo
 
 from filelock import FileLock
 
 import stories
+
 from . import pipeline
 from .sanitizer import classify_error, sanitize_text
 from .scheduler_info import get_start_with_windows, inspect_windows_task
 
 CONTRACT_VERSION = 1
+
+
+class StoryUploadClient(Protocol):
+    def video_upload_to_story(
+        self,
+        path: Path,
+        *,
+        thumbnail: Path | None = None,
+        resize_mode: str = ...,
+    ) -> object: ...
 
 
 @dataclass
@@ -31,18 +43,18 @@ class Clock:
         return dt
 
     def utc_now_iso(self) -> str:
-        return self.local_now().astimezone(timezone.utc).isoformat(timespec='seconds')
+        return self.local_now().astimezone(UTC).isoformat(timespec='seconds')
 
 
 def _format_local_dt(iso_utc: str | None, tz_name: str) -> str | None:
     if not iso_utc:
         return None
     try:
-        dt = datetime.fromisoformat(iso_utc.replace('Z', '+00:00'))
+        dt = datetime.fromisoformat(iso_utc)
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
+            dt = dt.replace(tzinfo=UTC)
         return dt.astimezone(ZoneInfo(tz_name)).strftime('%d/%m/%Y %H:%M')
-    except Exception:
+    except (ValueError, TypeError, KeyError):
         return None
 
 
@@ -50,11 +62,11 @@ def _format_local_hhmm(iso_utc: str | None, tz_name: str) -> str | None:
     if not iso_utc:
         return None
     try:
-        dt = datetime.fromisoformat(iso_utc.replace('Z', '+00:00'))
+        dt = datetime.fromisoformat(iso_utc)
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
+            dt = dt.replace(tzinfo=UTC)
         return dt.astimezone(ZoneInfo(tz_name)).strftime('%H:%M')
-    except Exception:
+    except (ValueError, TypeError, KeyError):
         return None
 
 
@@ -135,7 +147,7 @@ def inspect_media_file(path: Path) -> dict:
             'summary': summary,
             'needs_framing': orientation != 'vertical',
         }
-    except Exception as exc:
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         msg = sanitize_text(str(exc))
         return {
             'checked': True,
@@ -169,8 +181,7 @@ def compute_next_scheduled_run(
         candidate_date = candidate_date + timedelta(days=1)
     if pause_until_day:
         resume_d = date.fromisoformat(pause_until_day)
-        if candidate_date < resume_d:
-            candidate_date = resume_d
+        candidate_date = max(candidate_date, resume_d)
     return datetime.combine(candidate_date, time(hour, minute), tzinfo=ZoneInfo(stories.TIMEZONE))
 
 
@@ -635,7 +646,7 @@ def sync_queue(
         )
         if sync_res.ok:
             return {'ok': True, 'count': sync_res.count, 'message': f'Fila atualizada: {sync_res.count} vídeo(s) no cache.'}
-        code, msg = classify_error(sync_res.exception)
+        code, msg = classify_error(sync_res.exception or sync_res.error_message or '')
         return {'ok': False, 'code': code, 'message': msg}
 
 
@@ -647,7 +658,7 @@ def publish_confirmed(
     do_sync: bool = False,
     drive_sync_fn: Callable[[], None] | None = None,
     uploader: Callable[[Path, Path, str], object] | None = None,
-    cl_factory: Callable[[], object] | None = None,
+    cl_factory: Callable[[], StoryUploadClient] | None = None,
     clock: Clock | None = None,
     video_dir: Path | None = None,
     work_dir: Path | None = None,
@@ -673,7 +684,7 @@ def publish_confirmed(
                 error_formatter=lambda exc: classify_error(exc)[1],
             )
             if not sync_res.ok:
-                code, msg = classify_error(sync_res.exception)
+                code, msg = classify_error(sync_res.exception or sync_res.error_message or '')
                 return {'ok': False, 'code': code, 'message': msg}
 
         now_loc = clk.local_now()
@@ -817,10 +828,10 @@ def publish_confirmed(
             error_formatter=lambda exc: classify_error(exc)[1],
         )
         if result.status == 'failed':
-            code, msg = classify_error(result.exception)
+            code, msg = classify_error(result.exception or result.error_message or '')
             return {'ok': False, 'code': code, 'status': 'failed', 'attempt_id': attempt_id, 'message': msg}
         if result.status == 'unknown':
-            code, _ = classify_error(result.exception)
+            code, _ = classify_error(result.exception or result.error_message or '')
             return {
                 'ok': False,
                 'code': 'uncertain_result',
@@ -835,7 +846,7 @@ def publish_confirmed(
             'attempt_id': attempt_id,
             'story_pk': result.story_pk,
             'filename': item['filename'],
-            'observed_hhmm': result.observed_local.strftime('%H:%M'),
+            'observed_hhmm': result.observed_local.strftime('%H:%M') if result.observed_local is not None else '',
             'message': f'Publicado: {item["filename"]}',
         }
 
