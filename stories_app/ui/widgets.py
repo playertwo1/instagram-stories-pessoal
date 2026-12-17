@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Callable
 
-from PySide6.QtCore import Qt, QDate, QRectF, QThread, Signal
+from PySide6.QtCore import QDate, QRectF, Qt, QThread, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -93,7 +93,7 @@ class FramingPreviewWidget(QWidget):
             self._src_h = src_h
         self.update()
 
-    def paintEvent(self, event) -> None:  # noqa: N802
+    def paintEvent(self, event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
@@ -203,7 +203,7 @@ class _RenderWorker(QThread):
                 cancel_event=self.cancel_event,
             )
             self.render_done.emit(res)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001  # UI boundary: surface framing render error without crashing thread
             self.render_failed.emit(str(exc))
 
 
@@ -411,7 +411,7 @@ class FramingDialog(QDialog):
         self._stop_worker()
         super().reject()
 
-    def closeEvent(self, event) -> None:  # noqa: N802
+    def closeEvent(self, event) -> None:
         self._stop_worker()
         super().closeEvent(event)
 

@@ -124,7 +124,7 @@ def _make_check_icons() -> dict[str, str]:
 
 try:
     _ICONS = _make_check_icons()
-except Exception:  # sem ícones, o marcador cai no estilo padrão do Qt
+except Exception:  # noqa: BLE001  # fallback: sem ícones, o marcador cai no estilo padrão do Qt
     _ICONS = {}
 
 

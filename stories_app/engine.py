@@ -1,22 +1,34 @@
 """Motor estruturado (contrato V1/V2) para leitura segura, publicação confirmada e pausa."""
 from __future__ import annotations
 
-import os
 import shutil
 import sqlite3
+import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
-from typing import Callable
+from typing import Protocol
 from zoneinfo import ZoneInfo
 
 from filelock import FileLock
 
 import stories
+
 from .sanitizer import classify_error, sanitize_text
 from .scheduler_info import get_start_with_windows, inspect_windows_task
 
 CONTRACT_VERSION = 1
+
+
+class StoryUploadClient(Protocol):
+    def video_upload_to_story(
+        self,
+        path: Path,
+        *,
+        thumbnail: Path | None = None,
+        resize_mode: str = ...,
+    ) -> object: ...
 
 
 @dataclass
@@ -31,18 +43,18 @@ class Clock:
         return dt
 
     def utc_now_iso(self) -> str:
-        return self.local_now().astimezone(timezone.utc).isoformat(timespec='seconds')
+        return self.local_now().astimezone(UTC).isoformat(timespec='seconds')
 
 
 def _format_local_dt(iso_utc: str | None, tz_name: str) -> str | None:
     if not iso_utc:
         return None
     try:
-        dt = datetime.fromisoformat(iso_utc.replace('Z', '+00:00'))
+        dt = datetime.fromisoformat(iso_utc)
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
+            dt = dt.replace(tzinfo=UTC)
         return dt.astimezone(ZoneInfo(tz_name)).strftime('%d/%m/%Y %H:%M')
-    except Exception:
+    except (ValueError, TypeError, KeyError):
         return None
 
 
@@ -50,11 +62,11 @@ def _format_local_hhmm(iso_utc: str | None, tz_name: str) -> str | None:
     if not iso_utc:
         return None
     try:
-        dt = datetime.fromisoformat(iso_utc.replace('Z', '+00:00'))
+        dt = datetime.fromisoformat(iso_utc)
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
+            dt = dt.replace(tzinfo=UTC)
         return dt.astimezone(ZoneInfo(tz_name)).strftime('%H:%M')
-    except Exception:
+    except (ValueError, TypeError, KeyError):
         return None
 
 
@@ -135,7 +147,7 @@ def inspect_media_file(path: Path) -> dict:
             'summary': summary,
             'needs_framing': orientation != 'vertical',
         }
-    except Exception as exc:
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         msg = sanitize_text(str(exc))
         return {
             'checked': True,
@@ -169,8 +181,7 @@ def compute_next_scheduled_run(
         candidate_date = candidate_date + timedelta(days=1)
     if pause_until_day:
         resume_d = date.fromisoformat(pause_until_day)
-        if candidate_date < resume_d:
-            candidate_date = resume_d
+        candidate_date = max(candidate_date, resume_d)
     return datetime.combine(candidate_date, time(hour, minute), tzinfo=ZoneInfo(stories.TIMEZONE))
 
 
@@ -639,7 +650,7 @@ def sync_queue(
             count = stories.sync_files(conn, vdir)
             stories.record_sync_status(conn, True, when_utc=clk.utc_now_iso())
             return {'ok': True, 'count': count, 'message': f'Fila atualizada: {count} vídeo(s) no cache.'}
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001  # boundary: classify and record any sync failure
             code, msg = classify_error(exc)
             stories.record_sync_status(conn, False, msg, when_utc=clk.utc_now_iso())
             return {'ok': False, 'code': code, 'message': msg}
@@ -653,7 +664,7 @@ def publish_confirmed(
     do_sync: bool = False,
     drive_sync_fn: Callable[[], None] | None = None,
     uploader: Callable[[Path, Path, str], object] | None = None,
-    cl_factory: Callable[[], object] | None = None,
+    cl_factory: Callable[[], StoryUploadClient] | None = None,
     clock: Clock | None = None,
     video_dir: Path | None = None,
     work_dir: Path | None = None,
@@ -673,7 +684,7 @@ def publish_confirmed(
                 (drive_sync_fn or stories.sync_drive)()
                 stories.sync_files(conn, vdir)
                 stories.record_sync_status(conn, True, when_utc=clk.utc_now_iso())
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001  # boundary: classify and record any sync failure
                 code, msg = classify_error(exc)
                 stories.record_sync_status(conn, False, msg, when_utc=clk.utc_now_iso())
                 return {'ok': False, 'code': code, 'message': msg}
@@ -819,7 +830,7 @@ def publish_confirmed(
             thumbnail = stories.make_thumbnail(staged, output_path=thumb_out)
             if uploader is None:
                 cl = cl_factory() if cl_factory is not None else stories.auth_client()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001  # boundary: pre-upload preparation/auth failure must mark attempt failed
             code, msg = classify_error(exc)
             stories.mark_result(conn, attempt_id, 'failed', error=msg, finished_at=clk.utc_now_iso())
             staged.unlink(missing_ok=True)
@@ -833,7 +844,7 @@ def publish_confirmed(
             pk = str(getattr(story, 'pk', '') or '')
             if not pk:
                 raise RuntimeError('A biblioteca não confirmou o identificador do Story.')
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001  # boundary: uncertain upload result must never auto-retry
             end_loc = clk.local_now()
             end_day = end_loc.date().isoformat()
             plausible_end = end_day if end_day != today else None
@@ -844,7 +855,7 @@ def publish_confirmed(
                 'unknown',
                 error=msg,
                 plausible_end_day=plausible_end,
-                finished_at=end_loc.astimezone(timezone.utc).isoformat(timespec='seconds'),
+                finished_at=end_loc.astimezone(UTC).isoformat(timespec='seconds'),
             )
             return {
                 'ok': False,
@@ -856,7 +867,7 @@ def publish_confirmed(
             }
 
         obs_loc = clk.local_now()
-        obs_utc = obs_loc.astimezone(timezone.utc).isoformat(timespec='seconds')
+        obs_utc = obs_loc.astimezone(UTC).isoformat(timespec='seconds')
         stories.mark_result(
             conn,
             attempt_id,
