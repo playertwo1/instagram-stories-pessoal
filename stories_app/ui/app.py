@@ -178,6 +178,30 @@ class AppBackend:
                 if target_thumb and target_thumb.is_file():
                     thumb_file = str(target_thumb)
             notif = IncidentTracker(conn, clock=self.clock).pending_notification(snap)
+            if not self.is_demo:
+                service = self.health_service
+                cfg = service.settings()
+                errors = settings_store.validate(cfg)
+                username = cfg.get('IG_USERNAME', '').strip()
+                user_valid = bool(username) and 'IG_USERNAME' not in errors
+                pwd_ok = user_valid and service.has_password(username=username)
+                try:
+                    mp4_count = (
+                        sum(1 for p in self.video_dir.iterdir() if p.suffix.lower() == '.mp4')
+                        if self.video_dir.is_dir()
+                        else 0
+                    )
+                except OSError:
+                    mp4_count = 0
+                snap['setup_state'] = {
+                    'username': username,
+                    'user_valid': user_valid,
+                    'has_password': pwd_ok,
+                    'mp4_count': mp4_count,
+                    'post_time': cfg.get('POST_TIME') or '09:00',
+                }
+            else:
+                snap['setup_state'] = None
             return snap, thumb_file, notif
         finally:
             conn.close()
@@ -1024,12 +1048,10 @@ class MainWindow(QMainWindow):
             self.banner.hide_banner()
 
     def _compute_setup_steps(self, snap: dict) -> list[dict]:
-        service = self.backend.health_service
-        cfg = service.settings()
-        errors = settings_store.validate(cfg)
-        username = cfg.get('IG_USERNAME', '').strip()
-        user_valid = bool(username) and 'IG_USERNAME' not in errors
-        pwd_ok = user_valid and service.has_password()
+        setup = snap.get('setup_state') or {}
+        username = str(setup.get('username') or '').strip()
+        user_valid = bool(setup.get('user_valid'))
+        pwd_ok = user_valid and bool(setup.get('has_password'))
         account_done = user_valid and pwd_ok
         if account_done:
             account_detail = f'@{username} · Senha guardada no cofre do Windows'
@@ -1046,14 +1068,7 @@ class MainWindow(QMainWindow):
         )
 
         cand = snap.get('next_candidate')
-        try:
-            mp4_count = (
-                sum(1 for p in self.backend.video_dir.iterdir() if p.suffix.lower() == '.mp4')
-                if self.backend.video_dir.is_dir()
-                else 0
-            )
-        except OSError:
-            mp4_count = 0
+        mp4_count = int(setup.get('mp4_count') or 0)
         videos_done = cand is not None or mp4_count > 0
         if videos_done:
             videos_detail = f'{max(1, mp4_count)} vídeo(s) MP4 no cache local.'
@@ -1061,7 +1076,7 @@ class MainWindow(QMainWindow):
             videos_detail = 'Nenhum vídeo MP4 no cache local ainda.'
 
         sched = snap.get('schedule') or {}
-        post_time = cfg.get('POST_TIME') or '09:00'
+        post_time = str(setup.get('post_time') or '09:00')
         task_name = sched.get('task_name') or 'InstagramStoriesPessoal'
         if not sched.get('supported', True):
             sched_done = True
@@ -1137,16 +1152,15 @@ class MainWindow(QMainWindow):
             sync_txt += ' (em cache — última tentativa falhou)'
         self.lbl_next_sync.setText(sync_txt)
 
-        steps = self._compute_setup_steps(snap)
-        incomplete_steps = any(not s['done'] for s in steps)
-        show_checklist = not self.backend.is_demo and incomplete_steps
-        if show_checklist:
-            self._apply_setup_checklist(steps)
-            self.next_stack.setCurrentIndex(0)
-            self.btn_watch.setEnabled(False)
-            self.btn_frame.setEnabled(False)
-            self.btn_publish.setEnabled(False)
-            return
+        if not self.backend.is_demo:
+            steps = self._compute_setup_steps(snap)
+            if any(not s['done'] for s in steps):
+                self._apply_setup_checklist(steps)
+                self.next_stack.setCurrentIndex(0)
+                self.btn_watch.setEnabled(False)
+                self.btn_frame.setEnabled(False)
+                self.btn_publish.setEnabled(False)
+                return
 
         self.next_stack.setCurrentIndex(1)
 

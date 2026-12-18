@@ -177,6 +177,10 @@ class SettingsUiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             svc = _svc(Path(d))
             cfg, diag = ConfigTab(svc), DiagnosticsTab(svc)
+            self.addCleanup(cfg.wait)
+            self.addCleanup(diag.wait)
+            cfg.wait()
+            self.app.processEvents()
             cfg.ed_user.setText('conta_demo')
             cfg.ed_time.setText('99:99')
             cfg._save()
@@ -186,9 +190,13 @@ class SettingsUiTests(unittest.TestCase):
             cfg.chk_drive.setChecked(False)
             with patch.object(QMessageBox, 'information'):
                 cfg._save()
+                cfg.wait()
+                self.app.processEvents()
             self.assertEqual(svc.settings()['POST_TIME'], '07:45')
             cfg.ed_pwd.setText('senha-ficticia')
             cfg._save_password()
+            cfg.wait()
+            self.app.processEvents()
             self.assertTrue(svc.has_password())
             self.assertEqual(cfg.ed_pwd.text(), '')
             levels = []
