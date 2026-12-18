@@ -298,7 +298,7 @@ class UiControllerTests(unittest.TestCase):
             patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
         ):
             win, _ = self._make_window(drive_sync_fn=gated_sync, health_service=svc, is_demo=False)
-            self.assertEqual(win.next_stack.currentIndex(), 0)
+            self.assertFalse(win.setup_card.isHidden())  # faixa de configuração inicial (substitui next_stack)
             self.assertIn('Configuração inicial pendente', win.lbl_subtitle.text())
 
             win.trigger_sync()
@@ -393,6 +393,7 @@ class UiControllerTests(unittest.TestCase):
 
             win.config_tab.ed_pwd.setText('nova-senha')
             win.config_tab._save_password()
+            self._pump_until(lambda: not win._busy)
             self.assertTrue(win.feedback_banner.isVisible())
             self.assertFalse(win.config_tab.lbl_pwd_feedback.isVisible())
             self.assertFalse(win.config_tab.lbl_feedback.isVisible())

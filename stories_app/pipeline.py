@@ -6,8 +6,10 @@ sem dependência de PySide6 e sem imports circulares.
 """
 from __future__ import annotations
 
+import inspect
 import shutil
 import sqlite3
+import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -112,6 +114,20 @@ def find_posted_attempt_for_day(
     return conn.execute(sql, (local_day, local_day, local_day)).fetchone()
 
 
+def _supports_probe_data(fn: Callable[..., list[str]]) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    param = sig.parameters.get('probe_data')
+    if param is not None and param.kind in (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    ):
+        return True
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+
+
 def stage_and_upload_attempt(
     conn: sqlite3.Connection,
     attempt_id: int,
@@ -120,7 +136,7 @@ def stage_and_upload_attempt(
     *,
     work_dir: Path,
     local_now_fn: Callable[[], datetime],
-    media_validate_fn: Callable[[Path], list[str]],
+    media_validate_fn: Callable[..., list[str]],
     media_probe_fn: Callable[[Path], dict[str, Any]],
     video_display_dimensions_fn: Callable[[dict[str, Any]], tuple[int, int, int]],
     make_thumbnail_fn: Callable[..., Path],
@@ -133,6 +149,7 @@ def stage_and_upload_attempt(
     sha256_fn: Callable[[Path], str] | None = None,
     utc_now_fn: Callable[[], str] | None = None,
     error_formatter: Callable[[Exception], str] = str,
+    probe_data: dict[str, Any] | None = None,
 ) -> UploadResult:
     """Copia MP4 para área de trabalho, valida, envia Story, trata virada de dia e limpa arquivo."""
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -141,17 +158,30 @@ def stage_and_upload_attempt(
 
     try:
         shutil.copy2(source_path, staged)
+        sha_verified = False
         if expected_sha256 is not None:
             if sha256_fn is None:
                 raise ValueError('sha256_fn é obrigatório quando expected_sha256 é informado.')
             if sha256_fn(staged) != expected_sha256:
                 raise RuntimeError('Integridade da cópia de trabalho falhou (SHA-256 divergente).')
-        problems = media_validate_fn(staged)
+            sha_verified = True
+        probed: dict[str, Any] | None = probe_data if (probe_data is not None and sha_verified) else None
+        if _supports_probe_data(media_validate_fn):
+            if probed is None:
+                try:
+                    probed = media_probe_fn(staged)
+                except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+                    raise RuntimeError('Vídeo fora do perfil recomendado: ' + str(exc)) from exc
+            problems = media_validate_fn(staged, probe_data=probed)
+        else:
+            problems = media_validate_fn(staged)
         if problems:
             raise RuntimeError('Vídeo fora do perfil recomendado: ' + '; '.join(problems))
+        if probed is None:
+            probed = media_probe_fn(staged)
         video = next(
             stream
-            for stream in media_probe_fn(staged)['streams']
+            for stream in probed['streams']
             if stream.get('codec_type') == 'video'
         )
         w, h, _ = video_display_dimensions_fn(video)

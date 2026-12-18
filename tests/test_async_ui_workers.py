@@ -3,6 +3,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -12,7 +13,7 @@ from zoneinfo import ZoneInfo
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
@@ -22,8 +23,9 @@ from stories_app.engine import Clock
 from stories_app.framing import FramedCopyResult
 from stories_app.ui.app import AppBackend, MainWindow
 from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
-from stories_app.ui.theme import APP_QSS
-from stories_app.ui.widgets import PauseDialog, ResolveAttemptDialog
+from stories_app.ui.theme import APP_QSS, PALETTE
+from stories_app.ui.widgets import FramingDialog, PauseDialog, ResolveAttemptDialog
+from stories_app.ui.workers import CallableWorker, prune_finished_workers, track_worker
 
 TZ = ZoneInfo('America/Sao_Paulo')
 
@@ -144,6 +146,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
         cfg = ConfigTab(svc, task_time_fn=slow_task_time)
         self.addCleanup(cfg.wait)
         cfg.show()
+        self._pump_until(lambda: cfg.ed_user.text() == 'conta_demo')
         cfg.ed_time.setText('11:30')
 
         with patch.object(QMessageBox, 'information') as info_mock:
@@ -658,11 +661,14 @@ class AsyncUiWorkersTests(unittest.TestCase):
             win.show()
             self.assertTrue(first_entered.wait(timeout=3))
 
-            # Trigger multiple overlapping filter/page changes while worker 1 is still in flight
+            # Trigger multiple overlapping snapshot refreshes while worker 1 is still in flight
             win.history_page = 2
             req2 = win.refresh_snapshot()
+            win.cmb_status.blockSignals(True)
             win.cmb_status.setCurrentIndex(win.cmb_status.findData('posted'))
-            req3 = win._snapshot_seq
+            win.cmb_status.blockSignals(False)
+            win.history_page = 1
+            req3 = win.refresh_snapshot()
             self.assertGreater(req3, req2)
             self.assertTrue(win._snapshot_pending)
 
@@ -681,6 +687,736 @@ class AsyncUiWorkersTests(unittest.TestCase):
             win._apply_snapshot(stale_snap, None, None, request_id=req2)
             self.assertNotEqual(win.snapshot.get('headline'), 'STALE_HEADLINE')
             self.assertEqual(win.snapshot['history']['status_filter'], 'posted')
+            win.close()
+    def test_diagnostics_cancel_defaults_and_neutral_summary_reset(self) -> None:
+        svc = _make_health_service(self.base)
+        svc.save({
+            'IG_USERNAME': 'conta_demo',
+            'POST_TIME': '09:00',
+            'TIMEZONE': 'America/Sao_Paulo',
+            'DRIVE_ENABLED': 'false',
+            'DRIVE_REMOTE': '',
+        })
+        diag = DiagnosticsTab(svc)
+        self.addCleanup(diag.wait)
+        diag.show()
+
+        def _assert_neutral_summary() -> None:
+            ss = diag.summary.styleSheet()
+            self.assertNotIn(PALETTE['danger'], ss)
+            self.assertNotIn(PALETTE['success'], ss)
+            self.assertNotIn(PALETTE['attention'], ss)
+
+        def _seed_colored_summary() -> None:
+            diag.summary.setStyleSheet(
+                f'font-size: 12pt; font-weight: 600; padding: 4px 2px; color: {PALETTE["danger"]};'
+            )
+
+        # 1. Non-cancellable methods hide btn_cancel and reset summary color while running
+        non_cancellable_cases = [
+            ('run_all', 'offline', lambda: diag.run_all(), [health.CheckResult('ok', 'Ok', health.OK, 'ok')]),
+            ('run_offline', 'offline', lambda: diag.run_offline(), [health.CheckResult('ok', 'Ok', health.OK, 'ok')]),
+            ('register_task', 'register_task', lambda: diag.register_task(), (True, 'ok')),
+            ('_after_register_task', 'offline', lambda: diag._after_register_task((True, 'ok')), [health.CheckResult('ok', 'Ok', health.OK, 'ok')]),
+            ('run_login', 'login', lambda: diag.run_login(), health.CheckResult('ig_login', 'Login', health.OK, 'ok')),
+        ]
+        for name, target_attr, trigger, ret in non_cancellable_cases:
+            with self.subTest(method=name):
+                _seed_colored_summary()
+                entered = threading.Event()
+                release = threading.Event()
+
+                def _slow(*_a, _entered=entered, _release=release, _ret=ret, **_kw):
+                    _entered.set()
+                    _release.wait(timeout=5)
+                    return _ret
+
+                patch_ctx = [
+                    patch.object(svc, target_attr, side_effect=_slow),
+                    patch.object(svc, 'active', return_value=[]),
+                ]
+                if target_attr != 'offline':
+                    patch_ctx.append(
+                        patch.object(svc, 'offline', return_value=[health.CheckResult('ok', 'Ok', health.OK, 'ok')])
+                    )
+                with patch_ctx[0], patch_ctx[1]:
+                    if len(patch_ctx) == 3:
+                        patch_ctx[2].start()
+                    try:
+                        trigger()
+                        self.assertTrue(entered.wait(timeout=3))
+                        self.app.processEvents()
+                        self.assertTrue(diag.progress_bar.isVisible())
+                        self.assertFalse(diag.progress_bar.btn_cancel.isVisible())
+                        _assert_neutral_summary()
+                        release.set()
+                        self._pump_until(lambda: not diag.progress_bar.isVisible())
+                        diag.wait()
+                    finally:
+                        if len(patch_ctx) == 3:
+                            patch_ctx[2].stop()
+
+        # 2. Cancellable methods (install, connect_drive) show btn_cancel and set cancel_event
+        for name, target_attr, trigger in (
+            ('install', 'install_tool', lambda: diag.install('rclone')),
+            ('connect_drive', 'connect_drive', lambda: diag.connect_drive()),
+        ):
+            with self.subTest(cancellable_method=name):
+                _seed_colored_summary()
+                entered = threading.Event()
+                seen_events: list[threading.Event] = []
+
+                def _cancellable(*_a, cancel_event=None, _entered=entered, _seen=seen_events, **_kw):
+                    assert cancel_event is not None
+                    _seen.append(cancel_event)
+                    _entered.set()
+                    cancel_event.wait(timeout=5)
+                    return False, 'Cancelado'
+
+                with (
+                    patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes),
+                    patch.object(svc, target_attr, side_effect=_cancellable),
+                    patch.object(diag, 'show_help'),
+                ):
+                    trigger()
+                    self.assertTrue(entered.wait(timeout=3))
+                    self.app.processEvents()
+                    self.assertTrue(diag.progress_bar.isVisible())
+                    self.assertTrue(diag.progress_bar.btn_cancel.isVisible())
+                    _assert_neutral_summary()
+                    diag.progress_bar.btn_cancel.click()
+                    self._pump_until(lambda: not diag.progress_bar.isVisible())
+                    diag.wait()
+                    self.assertEqual(len(seen_events), 1)
+                    self.assertTrue(seen_events[0].is_set())
+
+        diag.close()
+
+    def test_config_tab_schedule_failures_route_to_danger_lbl_error(self) -> None:
+        svc = _make_health_service(self.base)
+        svc.save({
+            'IG_USERNAME': 'conta_demo',
+            'POST_TIME': '09:00',
+            'TIMEZONE': 'America/Sao_Paulo',
+            'DRIVE_ENABLED': 'false',
+            'DRIVE_REMOTE': '',
+        })
+        cfg = ConfigTab(svc, task_time_fn=lambda _t: (False, 'acesso negado'))
+        self.addCleanup(cfg.wait)
+        cfg.show()
+        # load() é assíncrono: espera o usuário carregado antes de salvar (senão a validação falha)
+        self._pump_until(lambda: cfg.ed_user.text() == 'conta_demo')
+
+        # 1. task_time_fn returns (False, detail)
+        cfg.ed_time.setText('10:15')
+        warnings: list[str] = []
+        with patch.object(QMessageBox, 'warning', side_effect=lambda *args: warnings.append(str(args[2]))):
+            cfg._save()
+            self._pump_until(lambda: len(warnings) == 1)
+        self.assertTrue(cfg.lbl_error.isVisible())
+        self.assertIn(PALETTE['danger'], cfg.lbl_error.styleSheet())
+        self.assertIn('acesso negado', cfg.lbl_error.text())
+        self.assertFalse(cfg.lbl_feedback.isVisible())
+
+        # 2. task_time_fn raises exception -> _on_task_time_failed
+        cfg.task_time_fn = lambda _t: (_ for _ in ()).throw(RuntimeError('schtasks falhou'))
+        cfg.ed_time.setText('11:45')
+        with patch.object(QMessageBox, 'warning', side_effect=lambda *args: warnings.append(str(args[2]))):
+            cfg._save()
+            self._pump_until(lambda: len(warnings) == 2)
+        self.assertTrue(cfg.lbl_error.isVisible())
+        self.assertIn(PALETTE['danger'], cfg.lbl_error.styleSheet())
+        self.assertIn('schtasks falhou', cfg.lbl_error.text())
+        self.assertFalse(cfg.lbl_feedback.isVisible())
+        cfg.close()
+
+    def test_framing_dialog_render_locks_primary_button_and_cancel_failure_states(self) -> None:
+        opened: list[Path] = []
+        dlg = FramingDialog(
+            self.vdir / 'video_a.mp4',
+            'video_a.mp4',
+            'a' * 64,
+            {'width': 1280, 'height': 720, 'orientation': 'horizontal'},
+            QPixmap(160, 90),
+            out_dir=self.wdir / 'framed',
+            open_video_fn=opened.append,
+        )
+        self.addCleanup(dlg._stop_worker)
+        self.addCleanup(dlg.close)
+        dlg.show()
+        self.app.processEvents()
+
+        def _assert_single_primary(expected_primary) -> None:
+            names = [dlg.btn_render.objectName(), dlg.btn_apply.objectName()]
+            self.assertEqual(names.count('PrimaryButton'), 1, f'Expected single PrimaryButton, got {names}')
+            self.assertEqual(expected_primary.objectName(), 'PrimaryButton')
+
+        # Initial: btn_render is the sole PrimaryButton
+        _assert_single_primary(dlg.btn_render)
+        dlg.rb_fill.setChecked(True)
+        self.app.processEvents()
+        self.assertTrue(dlg.offset_slider.isEnabled())
+
+        fake_copy = FramedCopyResult(
+            original_sha256='a' * 64,
+            copy_path=self.wdir / 'framed' / 'copy.mp4',
+            copy_sha256='c' * 64,
+            mode='fill',
+            offset=0.0,
+            width=1080,
+            height=1920,
+            duration=8.0,
+            has_audio=True,
+        )
+
+        # 1. During render: controls locked; on done: controls restored & btn_apply promoted
+        entered = threading.Event()
+        release = threading.Event()
+
+        def _slow_render(*_a, **_kw):
+            entered.set()
+            release.wait(timeout=5)
+            return fake_copy
+
+        with patch('stories_app.ui.widgets.render_framed_copy', side_effect=_slow_render):
+            dlg._start_render()
+            self.assertTrue(entered.wait(timeout=3))
+            self.app.processEvents()
+            self.assertFalse(dlg.rb_fit.isEnabled())
+            self.assertFalse(dlg.rb_fill.isEnabled())
+            self.assertFalse(dlg.offset_slider.isEnabled())
+            self.assertFalse(dlg.btn_preview_copy.isEnabled())
+            self.assertTrue(dlg.btn_cancel_render.isVisible())
+            self.assertTrue(dlg.btn_cancel_render.isEnabled())
+            self.assertEqual(dlg.status_label.styleSheet(), '')
+            _assert_single_primary(dlg.btn_render)
+
+            release.set()
+            self._pump_until(lambda: dlg.result_copy is not None)
+
+        self.assertTrue(dlg.rb_fit.isEnabled())
+        self.assertTrue(dlg.rb_fill.isEnabled())
+        self.assertTrue(dlg.offset_slider.isEnabled())
+        self.assertTrue(dlg.btn_preview_copy.isEnabled())
+        self.assertTrue(dlg.btn_preview_copy.isVisible())
+        self.assertTrue(dlg.btn_apply.isEnabled())
+        _assert_single_primary(dlg.btn_apply)
+        self.assertIn(PALETTE['success'], dlg.status_label.styleSheet())
+
+        # 2. Control change demotes btn_apply, restores btn_render as PrimaryButton, resets status style
+        dlg.offset_slider.setValue(25)
+        self.app.processEvents()
+        self.assertIsNone(dlg.result_copy)
+        self.assertFalse(dlg.btn_apply.isEnabled())
+        _assert_single_primary(dlg.btn_render)
+        self.assertEqual(dlg.status_label.styleSheet(), '')
+
+        # 3. Cancel disables btn_cancel_render immediately, hides progress, resets status style;
+        #    failure hides progress, restores controls, and shows red danger text
+        entered2 = threading.Event()
+        release2 = threading.Event()
+
+        def _failing_render(*_a, cancel_event=None, **_kw):
+            entered2.set()
+            release2.wait(timeout=5)
+            raise RuntimeError('ffmpeg cancelado')
+
+        with patch('stories_app.ui.widgets.render_framed_copy', side_effect=_failing_render):
+            dlg._start_render()
+            self.assertTrue(entered2.wait(timeout=3))
+            self.app.processEvents()
+            dlg.btn_cancel_render.click()
+            self.app.processEvents()
+            self.assertFalse(dlg.btn_cancel_render.isEnabled())
+            self.assertFalse(dlg.progress.isVisible())
+            self.assertEqual(dlg.status_label.styleSheet(), '')
+
+            release2.set()
+            self._pump_until(lambda: dlg.btn_render.isEnabled())
+
+        self.assertFalse(dlg.progress.isVisible())
+        self.assertTrue(dlg.rb_fit.isEnabled())
+        self.assertTrue(dlg.rb_fill.isEnabled())
+        self.assertTrue(dlg.offset_slider.isEnabled())
+        self.assertTrue(dlg.btn_preview_copy.isEnabled())
+        self.assertFalse(dlg.btn_preview_copy.isVisible())
+        self.assertIn(PALETTE['danger'], dlg.status_label.styleSheet())
+        _assert_single_primary(dlg.btn_render)
+
+    def test_mainwindow_status_pill_and_next_badge_use_update_badge_semantic_colors(self) -> None:
+        backend = self._make_backend()
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+        ):
+            win = MainWindow(backend, tray_available=False)
+            self.addCleanup(win.shutdown_workers)
+            win.show()
+            self._pump_until(lambda: bool(win.snapshot))
+
+            # _set_status_pill delegates to update_badge (11px pill radius)
+            win._set_status_pill('Sincronizando', PALETTE['scheduled'], PALETTE['scheduled_bg'])
+            self.assertIn('border-radius: 11px;', win.lbl_status_pill.styleSheet())
+            self.assertIn(PALETTE['scheduled'], win.lbl_status_pill.styleSheet())
+
+            base_snap = dict(win.snapshot)
+            cases = [
+                ('ready', 'Pronto', PALETTE['success'], PALETTE['success_bg']),
+                ('paused', 'Pausado', PALETTE['paused'], PALETTE['paused_bg']),
+                ('needs_attention', 'Atenção', PALETTE['attention'], PALETTE['attention_bg']),
+            ]
+            for state, label, fg, bg in cases:
+                with self.subTest(tray_state=state):
+                    snap = dict(base_snap, tray_state=state, tray_label=label)
+                    win._update_status_badge(snap)
+                    win._update_next_tab(snap)
+                    for badge in (win.lbl_status_pill, win.lbl_next_badge):
+                        ss = badge.styleSheet()
+                        self.assertIn('border-radius: 11px;', ss)
+                        self.assertIn(fg, ss)
+                        self.assertIn(bg, ss)
+
+            # Empty queue uses neutral semantic colors via update_badge
+            empty_snap = dict(base_snap, next_candidate=None, tray_state='no_videos', tray_label='Sem vídeos')
+            win._update_status_badge(empty_snap)
+            win._update_next_tab(empty_snap)
+            for badge in (win.lbl_status_pill, win.lbl_next_badge):
+                ss = badge.styleSheet()
+                self.assertIn('border-radius: 11px;', ss)
+                self.assertIn(PALETTE['text_secondary'], ss)
+                self.assertIn(PALETTE['surface_alt'], ss)
+
+            win.close()
+
+    def test_callable_worker_emits_completed_off_main_thread(self) -> None:
+        main_tid = threading.get_ident()
+        worker_tids: list[int] = []
+        results: list[object] = []
+        errors: list[str] = []
+
+        def work() -> dict[str, int]:
+            worker_tids.append(threading.get_ident())
+            return {'count': 42}
+
+        worker = CallableWorker(work)
+        worker.completed.connect(results.append)
+        worker.failed.connect(errors.append)
+        worker.start()
+        self.addCleanup(worker.wait)
+        self._pump_until(lambda: len(results) == 1)
+        worker.wait()
+
+        self.assertEqual(results, [{'count': 42}])
+        self.assertEqual(errors, [])
+        self.assertEqual(len(worker_tids), 1)
+        self.assertNotEqual(worker_tids[0], main_tid)
+
+    def test_callable_worker_emits_failed_on_exception(self) -> None:
+        results: list[object] = []
+        errors: list[str] = []
+
+        def boom() -> object:
+            raise RuntimeError('falha simulada no worker')
+
+        worker = CallableWorker(boom)
+        worker.completed.connect(results.append)
+        worker.failed.connect(errors.append)
+        worker.start()
+        self.addCleanup(worker.wait)
+        self._pump_until(lambda: len(errors) == 1)
+        worker.wait()
+
+        self.assertEqual(results, [])
+        self.assertEqual(errors, ['falha simulada no worker'])
+
+    def test_track_worker_retains_active_and_prunes_finished_threads(self) -> None:
+        pool: set = set()
+        first = CallableWorker(lambda: 'ok')
+        track_worker(first, pool=pool)
+        self.assertIn(first, pool)
+        first.start()
+        self.addCleanup(first.wait)
+        first.wait()
+
+        entered = threading.Event()
+        release = threading.Event()
+
+        def slow_work() -> str:
+            entered.set()
+            release.wait(timeout=5)
+            return 'done'
+
+        second = CallableWorker(slow_work)
+        track_worker(second, pool=pool)
+        second.start()
+        self.addCleanup(lambda: (release.set(), second.wait()))
+        self.assertTrue(entered.wait(timeout=3))
+
+        # Finished first worker was pruned when tracking second; active second stays retained
+        self.assertNotIn(first, pool)
+        self.assertIn(second, pool)
+        self.assertEqual(prune_finished_workers(pool), 0)
+        self.assertIn(second, pool)
+
+        release.set()
+        second.wait()
+        self.assertEqual(prune_finished_workers(pool), 1)
+        self.assertEqual(pool, set())
+
+    def test_health_service_has_password_with_username_skips_env_read(self) -> None:
+        svc = _make_health_service(self.base)
+        svc.save({
+            'IG_USERNAME': 'conta_demo',
+            'POST_TIME': '09:00',
+            'TIMEZONE': 'America/Sao_Paulo',
+            'DRIVE_ENABLED': 'false',
+            'DRIVE_REMOTE': '',
+        })
+        svc.save_password('segredo', username='conta_demo')
+
+        with patch.object(svc, 'settings', side_effect=AssertionError('settings() não deveria ser chamado')):
+            self.assertTrue(svc.has_password(username='conta_demo'))
+            self.assertTrue(svc.has_password('@conta_demo'))
+            self.assertFalse(svc.has_password(username='outro_usuario'))
+            self.assertFalse(svc.has_password(username=''))
+
+        self.assertTrue(svc.has_password())
+
+    def test_snapshot_apply_busy_toggle_and_framing_do_zero_main_thread_io(self) -> None:
+        svc = _make_health_service(self.base)
+        svc.save({
+            'IG_USERNAME': 'conta_demo',
+            'POST_TIME': '09:00',
+            'TIMEZONE': 'America/Sao_Paulo',
+            'DRIVE_ENABLED': 'false',
+            'DRIVE_REMOTE': '',
+        })
+        svc.save_password('segredo', username='conta_demo')
+
+        main_tid = threading.get_ident()
+        io_events: list[tuple[str, int]] = []
+        orig_settings = svc.settings
+        orig_has_pwd = svc.has_password
+        orig_iterdir = Path.iterdir
+
+        def tracked_settings():
+            io_events.append(('settings', threading.get_ident()))
+            return orig_settings()
+
+        def tracked_has_pwd(username=None):
+            io_events.append(('has_password', threading.get_ident()))
+            return orig_has_pwd(username=username)
+
+        def tracked_iterdir(path_self: Path):
+            if path_self == self.vdir:
+                io_events.append(('iterdir', threading.get_ident()))
+            return orig_iterdir(path_self)
+
+        backend = AppBackend(
+            db_path=self.db_path,
+            video_dir=self.vdir,
+            work_dir=self.wdir,
+            thumb_dir=self.tdir,
+            lock_path=self.base / 'process.lock',
+            session_path=self.session_path,
+            clock=self.clock,
+            drive_sync_fn=lambda: None,
+            uploader=lambda s, t, m: type('S', (), {'pk': 'pk-1'})(),
+            schedule_inspector=lambda: {
+                'supported': True,
+                'task_name': 'InstagramStoriesPessoal',
+                'exists': True,
+                'enabled': True,
+                'state': 'Ready',
+                'last_run_at': None,
+                'next_run_at': '2026-12-03T09:00:00-03:00',
+                'last_result': 0,
+                'timezone_mismatch': False,
+                'stale': False,
+                'error': None,
+            },
+            startup_toggle_fn=lambda enabled: enabled,
+            health_service=svc,
+            is_demo=False,
+        )
+
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+            patch.object(svc, 'settings', side_effect=tracked_settings),
+            patch.object(svc, 'has_password', side_effect=tracked_has_pwd),
+            patch.object(Path, 'iterdir', tracked_iterdir),
+        ):
+            win = MainWindow(backend, tray_available=False)
+            self.addCleanup(win.shutdown_workers)
+            win.show()
+            self._pump_until(lambda: bool(win.snapshot))
+            win.config_tab.wait()
+            self.app.processEvents()
+
+            # Initial load ran entirely off the main thread
+            main_thread_io = [ev for ev in io_events if ev[1] == main_tid]
+            self.assertEqual(main_thread_io, [], f'I/O síncrono na thread principal: {main_thread_io}')
+            self.assertIsNotNone(win.snapshot.get('setup_state'))
+            self.assertTrue(win.setup_card.isHidden())
+
+            # Subsequent UI refreshes, busy toggles, and framing callbacks must do ZERO I/O
+            io_events.clear()
+            win._apply_snapshot(win.snapshot, None, None)
+            win._set_busy(True, 'Teste')
+            win._set_busy(False)
+            win._on_framing_postprocess_done({'framed_copy': None, 'thumb_file': None})
+            self.assertEqual(io_events, [], f'UI callbacks executaram I/O inesperado: {io_events}')
+            win.close()
+
+        # Demo mode must skip setup_state I/O even in load_snapshot
+        demo_backend = self._make_backend()
+        demo_svc = demo_backend.health_service
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+            patch.object(demo_svc, 'settings', side_effect=AssertionError('demo não deve ler .env')),
+            patch.object(demo_svc, 'has_password', side_effect=AssertionError('demo não deve consultar cofre')),
+        ):
+            snap, _thumb, _notif = demo_backend.load_snapshot()
+            self.assertIsNone(snap.get('setup_state'))
+
+    def test_config_tab_offloads_load_save_password_and_zero_keystroke_io(self) -> None:
+        svc = _make_health_service(self.base)
+        svc.save({
+            'IG_USERNAME': 'conta_demo',
+            'POST_TIME': '09:00',
+            'TIMEZONE': 'America/Sao_Paulo',
+            'DRIVE_ENABLED': 'false',
+            'DRIVE_REMOTE': '',
+        })
+        svc.save_password('senha-inicial', username='conta_demo')
+
+        main_tid = threading.get_ident()
+        tids: dict[str, list[int]] = {'settings': [], 'has_password': [], 'save': [], 'save_password': []}
+        orig_settings = svc.settings
+        orig_has_pwd = svc.has_password
+        orig_save = svc.save
+        orig_save_pwd = svc.save_password
+
+        save_entered = threading.Event()
+        save_release = threading.Event()
+        pwd_entered = threading.Event()
+        pwd_release = threading.Event()
+
+        def tracked_settings():
+            tids['settings'].append(threading.get_ident())
+            return orig_settings()
+
+        def tracked_has_pwd(username=None):
+            tids['has_password'].append(threading.get_ident())
+            return orig_has_pwd(username=username)
+
+        def tracked_save(values):
+            tids['save'].append(threading.get_ident())
+            save_entered.set()
+            save_release.wait(timeout=5)
+            return orig_save(values)
+
+        def tracked_save_pwd(password, *, username=None):
+            tids['save_password'].append(threading.get_ident())
+            pwd_entered.set()
+            pwd_release.wait(timeout=5)
+            return orig_save_pwd(password, username=username)
+
+        with (
+            patch.object(svc, 'settings', side_effect=tracked_settings),
+            patch.object(svc, 'has_password', side_effect=tracked_has_pwd),
+            patch.object(svc, 'save', side_effect=tracked_save),
+            patch.object(svc, 'save_password', side_effect=tracked_save_pwd),
+        ):
+            cfg = ConfigTab(svc)
+            self.addCleanup(cfg.wait)
+            cfg.show()
+            self._pump_until(lambda: cfg.ed_user.text() == 'conta_demo')
+            self.assertEqual(cfg.lbl_pwd.text(), 'Guardada no cofre do Windows.')
+
+            # Reloading should update _refresh_password_label only once (signals blocked on ed_user)
+            refresh_calls = 0
+            orig_refresh = cfg._refresh_password_label
+
+            def count_refresh():
+                nonlocal refresh_calls
+                refresh_calls += 1
+                orig_refresh()
+
+            with patch.object(cfg, '_refresh_password_label', side_effect=count_refresh):
+                cfg.load()
+                cfg.wait()
+                self.app.processEvents()
+            self.assertEqual(refresh_calls, 1)
+
+            # All load I/O ran off the main thread
+            self.assertTrue(tids['settings'])
+            self.assertTrue(all(t != main_tid for t in tids['settings']))
+            self.assertTrue(all(t != main_tid for t in tids['has_password']))
+
+            # Typing in ed_user must perform ZERO .env or keyring I/O
+            before_settings = len(tids['settings'])
+            before_has_pwd = len(tids['has_password'])
+            for typed in ('conta_d', 'conta_de', 'conta_dem', 'conta_demo', 'outro_user', 'conta_demo'):
+                cfg.ed_user.setText(typed)
+            self.assertEqual(len(tids['settings']), before_settings)
+            self.assertEqual(len(tids['has_password']), before_has_pwd)
+            self.assertEqual(cfg.lbl_pwd.text(), 'Guardada no cofre do Windows.')
+
+            # _save runs in worker and disables save buttons while running
+            cfg.ed_time.setText('10:15')
+            cfg._save()
+            self.assertTrue(save_entered.wait(timeout=3))
+            self.app.processEvents()
+            self.assertFalse(cfg.btn_save.isEnabled())
+            self.assertFalse(cfg.btn_revert.isEnabled())
+            self.assertFalse(cfg.btn_pwd.isEnabled())
+            save_release.set()
+            self._pump_until(lambda: not cfg._saving)
+            # Após salvar o formulário fica limpo: save/revert seguem o dirty-tracking (desabilitados)
+            self.assertFalse(cfg._is_dirty())
+            self.assertFalse(cfg.btn_save.isEnabled())
+            self.assertFalse(cfg.btn_revert.isEnabled())
+            self.assertTrue(cfg.btn_pwd.isEnabled())
+            self.assertTrue(all(t != main_tid for t in tids['save']))
+
+            # _save_password runs in worker and disables save buttons while running
+            cfg.ed_pwd.setText('nova-senha')
+            cfg._save_password()
+            self.assertTrue(pwd_entered.wait(timeout=3))
+            self.app.processEvents()
+            self.assertFalse(cfg.btn_save.isEnabled())
+            self.assertFalse(cfg.btn_pwd.isEnabled())
+            pwd_release.set()
+            self._pump_until(lambda: not cfg._saving)
+            self.assertEqual(cfg.ed_pwd.text(), '')
+            self.assertIn('atualizada', cfg.lbl_pwd_feedback.text().lower())
+            self.assertTrue(all(t != main_tid for t in tids['save_password']))
+            cfg.close()
+
+    def test_config_tab_stale_load_guard_and_partial_save_error(self) -> None:
+        svc = _make_health_service(self.base)
+        svc.save({
+            'IG_USERNAME': 'usuario_antigo',
+            'POST_TIME': '09:00',
+            'TIMEZONE': 'America/Sao_Paulo',
+            'DRIVE_ENABLED': 'false',
+            'DRIVE_REMOTE': '',
+        })
+        load_entered = threading.Event()
+        load_release = threading.Event()
+        orig_settings = svc.settings
+
+        def gated_settings():
+            if not load_entered.is_set():
+                load_entered.set()
+                load_release.wait(timeout=5)
+            return orig_settings()
+
+        with patch.object(svc, 'settings', side_effect=gated_settings):
+            cfg = ConfigTab(svc)
+            self.addCleanup(cfg.wait)
+            self.assertTrue(load_entered.wait(timeout=3))
+            # User edits fields before initial async load finishes
+            cfg.ed_user.setText('usuario_novo')
+            cfg.ed_time.setText('14:15')
+            cfg.chk_drive.setChecked(False)
+            load_release.set()
+            cfg.wait()
+            self.app.processEvents()
+
+        # Stale load result must NOT overwrite user edits
+        self.assertEqual(cfg.ed_user.text(), 'usuario_novo')
+        self.assertEqual(cfg.ed_time.text(), '14:15')
+
+        # Partial save error: .env succeeds, keyring fails
+        cfg.ed_pwd.setText('senha-que-falha')
+        with patch.object(svc, 'save_password', side_effect=RuntimeError('cofre indisponível')):
+            cfg._save()
+            self._pump_until(lambda: not cfg._saving)
+
+        self.assertEqual(svc.settings()['IG_USERNAME'], 'usuario_novo')
+        self.assertEqual(svc.settings()['POST_TIME'], '14:15')
+        self.assertEqual(cfg.ed_pwd.text(), 'senha-que-falha')
+        self.assertFalse(cfg.lbl_error.isHidden())
+        self.assertIn('Configuração salva, mas não foi possível guardar a senha', cfg.lbl_error.text())
+        self.assertTrue(cfg.btn_save.isEnabled())
+        cfg.close()
+
+    def test_main_thread_wall_time_with_populated_cache_and_slow_keyring(self) -> None:
+        for idx in range(250):
+            (self.vdir / f'clip_{idx:03d}.mp4').write_bytes(b'0')
+
+        vault: dict[tuple[str, str], str] = {('InstagramStoriesPessoal', 'conta_demo'): 'segredo'}
+
+        def slow_password_get(service: str, username: str) -> str | None:
+            time.sleep(0.04)
+            return vault.get((service, username))
+
+        svc = health.HealthService(
+            env_path=self.base / '.env',
+            video_dir=self.vdir,
+            state_dir=self.base / 'state',
+            session_path=self.session_path,
+            db_path=self.db_path,
+            which=lambda t: f'/bin/{t}',
+            password_get=slow_password_get,
+            password_set=lambda s, u, p: vault.__setitem__((s, u), p),
+            schedule_inspector=lambda: {'supported': True, 'exists': True, 'enabled': True, 'last_result': 0},
+        )
+        svc.save({
+            'IG_USERNAME': 'conta_demo',
+            'POST_TIME': '09:00',
+            'TIMEZONE': 'America/Sao_Paulo',
+            'DRIVE_ENABLED': 'false',
+            'DRIVE_REMOTE': '',
+        })
+        backend = AppBackend(
+            db_path=self.db_path,
+            video_dir=self.vdir,
+            work_dir=self.wdir,
+            thumb_dir=self.tdir,
+            lock_path=self.base / 'process.lock',
+            session_path=self.session_path,
+            clock=self.clock,
+            drive_sync_fn=lambda: None,
+            schedule_inspector=lambda: {
+                'supported': True,
+                'task_name': 'InstagramStoriesPessoal',
+                'exists': True,
+                'enabled': True,
+                'state': 'Ready',
+                'last_run_at': None,
+                'next_run_at': '2026-12-03T09:00:00-03:00',
+                'last_result': 0,
+                'timezone_mismatch': False,
+                'stale': False,
+                'error': None,
+            },
+            health_service=svc,
+            is_demo=False,
+        )
+
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+        ):
+            win = MainWindow(backend, tray_available=False)
+            self.addCleanup(win.shutdown_workers)
+            win.show()
+            self._pump_until(lambda: bool(win.snapshot) and win.config_tab.ed_user.text() == 'conta_demo')
+
+            t0 = time.perf_counter()
+            win._apply_snapshot(win.snapshot, None, None)
+            win._set_busy(False)
+            for _ in range(10):
+                win.config_tab.ed_user.setText('conta_demo')
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+            # With 40ms keyring latency, 12 synchronous calls would take >480ms; cached/precomputed path stays fast.
+            self.assertLess(elapsed_ms, 200.0, f'Main thread blocked for {elapsed_ms:.1f}ms')
             win.close()
 
 

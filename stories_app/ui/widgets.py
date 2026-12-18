@@ -32,9 +32,19 @@ from stories_app.engine import compute_next_scheduled_run
 from stories_app.framing import FramedCopyResult, compute_crop_rect, render_framed_copy
 from stories_app.ui.theme import PALETTE
 
+_TRAY_ICON_CACHE: dict[str, QIcon] = {}
+
+
+def clear_tray_icon_cache() -> None:
+    """Limpa o cache em memória de ícones da bandeja."""
+    _TRAY_ICON_CACHE.clear()
+
 
 def create_tray_icon(state: str = 'ready') -> QIcon:
-    """Desenha ícone vetorial de bandeja sem depender de arquivos externos."""
+    """Desenha ícone vetorial de bandeja sem depender de arquivos externos (em cache por estado)."""
+    cached = _TRAY_ICON_CACHE.get(state)
+    if cached is not None:
+        return cached
     color_map = {
         'ready': PALETTE['success'],
         'paused': PALETTE['paused'],
@@ -60,7 +70,9 @@ def create_tray_icon(state: str = 'ready') -> QIcon:
     p.setPen(Qt.PenStyle.NoPen)
     p.drawEllipse(42, 42, 14, 14)
     p.end()
-    return QIcon(pm)
+    icon = QIcon(pm)
+    _TRAY_ICON_CACHE[state] = icon
+    return icon
 
 
 def update_badge(lbl: QLabel, text: str, fg: str, bg: str) -> None:
@@ -530,7 +542,6 @@ class FramingDialog(QDialog):
 
         btn_row2 = QHBoxLayout()
         self.btn_apply = QPushButton('Usar cópia na prévia')
-        self.btn_apply.setObjectName('PrimaryButton')
         self.btn_apply.setEnabled(False)
         self.btn_close = QPushButton('Fechar')
         btn_row2.addStretch(1)
@@ -555,6 +566,22 @@ class FramingDialog(QDialog):
     def _current_offset(self) -> float:
         return self.offset_slider.value() / 100.0
 
+    def _reset_status_style(self) -> None:
+        self.status_label.setStyleSheet('')
+
+    def _set_primary_action(self, apply_ready: bool) -> None:
+        self.btn_render.setObjectName('' if apply_ready else 'PrimaryButton')
+        self.btn_apply.setObjectName('PrimaryButton' if apply_ready else '')
+        for btn in (self.btn_render, self.btn_apply):
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def _set_controls_locked(self, locked: bool) -> None:
+        self.rb_fit.setEnabled(not locked)
+        self.rb_fill.setEnabled(not locked)
+        self.offset_slider.setEnabled((not locked) and self._current_mode() == 'fill')
+        self.btn_preview_copy.setEnabled(not locked)
+
     def _on_controls_changed(self) -> None:
         mode = self._current_mode()
         offset = self._current_offset()
@@ -564,10 +591,12 @@ class FramingDialog(QDialog):
         else:
             self.offset_label.setText(f'Posição do recorte: {int(offset * 100):+d}%')
         self.preview.set_framing(mode, offset)
+        self._reset_status_style()
         # Qualquer troca de modo/posição invalida uma cópia gerada antes.
         if self.result_copy is not None:
             self.result_copy = None
             self.btn_apply.setEnabled(False)
+            self._set_primary_action(False)
             self.btn_preview_copy.setVisible(False)
             self.status_label.setStyleSheet('')
             self.status_label.setText('Ajuste alterado; gere uma nova cópia local para confirmar.')
@@ -575,13 +604,18 @@ class FramingDialog(QDialog):
             self.status_label.setStyleSheet('')
 
     def _start_render(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
         self._cancel_event = threading.Event()
         self.progress.setValue(0)
         self.progress.setVisible(True)
+        self._set_controls_locked(True)
         self.btn_render.setEnabled(False)
         self.btn_apply.setEnabled(False)
+        self._set_primary_action(False)
+        self.btn_cancel_render.setEnabled(True)
         self.btn_cancel_render.setVisible(True)
-        self.status_label.setStyleSheet('')
+        self._reset_status_style()
         self.status_label.setText('Gerando cópia local 1080×1920 com FFmpeg…')
         self._worker = _RenderWorker(
             self.source_path,
@@ -597,6 +631,9 @@ class FramingDialog(QDialog):
         self._worker.start()
 
     def _cancel_render(self) -> None:
+        self.btn_cancel_render.setEnabled(False)
+        self.progress.setVisible(False)
+        self._reset_status_style()
         if self._cancel_event is not None:
             self._cancel_event.set()
             self.status_label.setStyleSheet('')
@@ -605,9 +642,12 @@ class FramingDialog(QDialog):
     def _on_render_done(self, res: FramedCopyResult) -> None:
         self.result_copy = res
         self.progress.setValue(100)
+        self._set_controls_locked(False)
         self.btn_render.setEnabled(True)
         self.btn_cancel_render.setVisible(False)
+        self.btn_cancel_render.setEnabled(True)
         self.btn_apply.setEnabled(True)
+        self._set_primary_action(True)
         self.btn_preview_copy.setVisible(self.open_video_fn is not None)
         audio_txt = 'com áudio' if res.has_audio else 'sem áudio'
         self.status_label.setText(
@@ -618,9 +658,15 @@ class FramingDialog(QDialog):
 
     def _on_render_failed(self, message: str) -> None:
         self.result_copy = None
+        self.progress.setVisible(False)
+        self.progress.setValue(0)
+        self._set_controls_locked(False)
         self.btn_render.setEnabled(True)
         self.btn_cancel_render.setVisible(False)
+        self.btn_cancel_render.setEnabled(True)
+        self.btn_preview_copy.setVisible(False)
         self.btn_apply.setEnabled(False)
+        self._set_primary_action(False)
         self.status_label.setText(message)
         self.status_label.setStyleSheet(f'color: {PALETTE["danger"]};')
 
