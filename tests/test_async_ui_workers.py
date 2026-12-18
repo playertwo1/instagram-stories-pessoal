@@ -3,6 +3,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -144,6 +145,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
         cfg = ConfigTab(svc, task_time_fn=slow_task_time)
         self.addCleanup(cfg.wait)
         cfg.show()
+        self._pump_until(lambda: cfg.ed_user.text() == 'conta_demo')
         cfg.ed_time.setText('11:30')
 
         infos: list[str] = []
@@ -676,6 +678,360 @@ class AsyncUiWorkersTests(unittest.TestCase):
             win._apply_snapshot(stale_snap, None, None, request_id=req2)
             self.assertNotEqual(win.snapshot.get('headline'), 'STALE_HEADLINE')
             self.assertEqual(win.snapshot['history']['status_filter'], 'posted')
+            win.close()
+
+    def test_health_service_has_password_with_username_skips_env_read(self) -> None:
+        svc = _make_health_service(self.base)
+        svc.save({
+            'IG_USERNAME': 'conta_demo',
+            'POST_TIME': '09:00',
+            'TIMEZONE': 'America/Sao_Paulo',
+            'DRIVE_ENABLED': 'false',
+            'DRIVE_REMOTE': '',
+        })
+        svc.save_password('segredo', username='conta_demo')
+
+        with patch.object(svc, 'settings', side_effect=AssertionError('settings() não deveria ser chamado')):
+            self.assertTrue(svc.has_password(username='conta_demo'))
+            self.assertTrue(svc.has_password('@conta_demo'))
+            self.assertFalse(svc.has_password(username='outro_usuario'))
+            self.assertFalse(svc.has_password(username=''))
+
+        self.assertTrue(svc.has_password())
+
+    def test_snapshot_apply_busy_toggle_and_framing_do_zero_main_thread_io(self) -> None:
+        svc = _make_health_service(self.base)
+        svc.save({
+            'IG_USERNAME': 'conta_demo',
+            'POST_TIME': '09:00',
+            'TIMEZONE': 'America/Sao_Paulo',
+            'DRIVE_ENABLED': 'false',
+            'DRIVE_REMOTE': '',
+        })
+        svc.save_password('segredo', username='conta_demo')
+
+        main_tid = threading.get_ident()
+        io_events: list[tuple[str, int]] = []
+        orig_settings = svc.settings
+        orig_has_pwd = svc.has_password
+        orig_iterdir = Path.iterdir
+
+        def tracked_settings():
+            io_events.append(('settings', threading.get_ident()))
+            return orig_settings()
+
+        def tracked_has_pwd(username=None):
+            io_events.append(('has_password', threading.get_ident()))
+            return orig_has_pwd(username=username)
+
+        def tracked_iterdir(path_self: Path):
+            if path_self == self.vdir:
+                io_events.append(('iterdir', threading.get_ident()))
+            return orig_iterdir(path_self)
+
+        backend = AppBackend(
+            db_path=self.db_path,
+            video_dir=self.vdir,
+            work_dir=self.wdir,
+            thumb_dir=self.tdir,
+            lock_path=self.base / 'process.lock',
+            session_path=self.session_path,
+            clock=self.clock,
+            drive_sync_fn=lambda: None,
+            uploader=lambda s, t, m: type('S', (), {'pk': 'pk-1'})(),
+            schedule_inspector=lambda: {
+                'supported': True,
+                'task_name': 'InstagramStoriesPessoal',
+                'exists': True,
+                'enabled': True,
+                'state': 'Ready',
+                'last_run_at': None,
+                'next_run_at': '2026-12-03T09:00:00-03:00',
+                'last_result': 0,
+                'timezone_mismatch': False,
+                'stale': False,
+                'error': None,
+            },
+            startup_toggle_fn=lambda enabled: enabled,
+            health_service=svc,
+            is_demo=False,
+        )
+
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+            patch.object(svc, 'settings', side_effect=tracked_settings),
+            patch.object(svc, 'has_password', side_effect=tracked_has_pwd),
+            patch.object(Path, 'iterdir', tracked_iterdir),
+        ):
+            win = MainWindow(backend, tray_available=False)
+            self.addCleanup(win.shutdown_workers)
+            win.show()
+            self._pump_until(lambda: bool(win.snapshot))
+            win.config_tab.wait()
+            self.app.processEvents()
+
+            # Initial load ran entirely off the main thread
+            main_thread_io = [ev for ev in io_events if ev[1] == main_tid]
+            self.assertEqual(main_thread_io, [], f'I/O síncrono na thread principal: {main_thread_io}')
+            self.assertIsNotNone(win.snapshot.get('setup_state'))
+            self.assertEqual(win.next_stack.currentIndex(), 1)
+
+            # Subsequent UI refreshes, busy toggles, and framing callbacks must do ZERO I/O
+            io_events.clear()
+            win._apply_snapshot(win.snapshot, None, None)
+            win._set_busy(True, 'Teste')
+            win._set_busy(False)
+            win._on_framing_postprocess_done({'framed_copy': None, 'thumb_file': None})
+            self.assertEqual(io_events, [], f'UI callbacks executaram I/O inesperado: {io_events}')
+            win.close()
+
+        # Demo mode must skip setup_state I/O even in load_snapshot
+        demo_backend = self._make_backend()
+        demo_svc = demo_backend.health_service
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+            patch.object(demo_svc, 'settings', side_effect=AssertionError('demo não deve ler .env')),
+            patch.object(demo_svc, 'has_password', side_effect=AssertionError('demo não deve consultar cofre')),
+        ):
+            snap, _thumb, _notif = demo_backend.load_snapshot()
+            self.assertIsNone(snap.get('setup_state'))
+
+    def test_config_tab_offloads_load_save_password_and_zero_keystroke_io(self) -> None:
+        svc = _make_health_service(self.base)
+        svc.save({
+            'IG_USERNAME': 'conta_demo',
+            'POST_TIME': '09:00',
+            'TIMEZONE': 'America/Sao_Paulo',
+            'DRIVE_ENABLED': 'false',
+            'DRIVE_REMOTE': '',
+        })
+        svc.save_password('senha-inicial', username='conta_demo')
+
+        main_tid = threading.get_ident()
+        tids: dict[str, list[int]] = {'settings': [], 'has_password': [], 'save': [], 'save_password': []}
+        orig_settings = svc.settings
+        orig_has_pwd = svc.has_password
+        orig_save = svc.save
+        orig_save_pwd = svc.save_password
+
+        save_entered = threading.Event()
+        save_release = threading.Event()
+        pwd_entered = threading.Event()
+        pwd_release = threading.Event()
+
+        def tracked_settings():
+            tids['settings'].append(threading.get_ident())
+            return orig_settings()
+
+        def tracked_has_pwd(username=None):
+            tids['has_password'].append(threading.get_ident())
+            return orig_has_pwd(username=username)
+
+        def tracked_save(values):
+            tids['save'].append(threading.get_ident())
+            save_entered.set()
+            save_release.wait(timeout=5)
+            return orig_save(values)
+
+        def tracked_save_pwd(password, *, username=None):
+            tids['save_password'].append(threading.get_ident())
+            pwd_entered.set()
+            pwd_release.wait(timeout=5)
+            return orig_save_pwd(password, username=username)
+
+        with (
+            patch.object(svc, 'settings', side_effect=tracked_settings),
+            patch.object(svc, 'has_password', side_effect=tracked_has_pwd),
+            patch.object(svc, 'save', side_effect=tracked_save),
+            patch.object(svc, 'save_password', side_effect=tracked_save_pwd),
+        ):
+            cfg = ConfigTab(svc)
+            self.addCleanup(cfg.wait)
+            cfg.show()
+            self._pump_until(lambda: cfg.ed_user.text() == 'conta_demo')
+            self.assertEqual(cfg.lbl_pwd.text(), 'Guardada no cofre do Windows.')
+
+            # Reloading should update _refresh_password_label only once (signals blocked on ed_user)
+            refresh_calls = 0
+            orig_refresh = cfg._refresh_password_label
+
+            def count_refresh():
+                nonlocal refresh_calls
+                refresh_calls += 1
+                orig_refresh()
+
+            with patch.object(cfg, '_refresh_password_label', side_effect=count_refresh):
+                cfg.load()
+                cfg.wait()
+                self.app.processEvents()
+            self.assertEqual(refresh_calls, 1)
+
+            # All load I/O ran off the main thread
+            self.assertTrue(tids['settings'])
+            self.assertTrue(all(t != main_tid for t in tids['settings']))
+            self.assertTrue(all(t != main_tid for t in tids['has_password']))
+
+            # Typing in ed_user must perform ZERO .env or keyring I/O
+            before_settings = len(tids['settings'])
+            before_has_pwd = len(tids['has_password'])
+            for typed in ('conta_d', 'conta_de', 'conta_dem', 'conta_demo', 'outro_user', 'conta_demo'):
+                cfg.ed_user.setText(typed)
+            self.assertEqual(len(tids['settings']), before_settings)
+            self.assertEqual(len(tids['has_password']), before_has_pwd)
+            self.assertEqual(cfg.lbl_pwd.text(), 'Guardada no cofre do Windows.')
+
+            # _save runs in worker and disables save buttons while running
+            cfg.ed_time.setText('10:15')
+            cfg._save()
+            self.assertTrue(save_entered.wait(timeout=3))
+            self.app.processEvents()
+            self.assertFalse(cfg.btn_save.isEnabled())
+            self.assertFalse(cfg.btn_revert.isEnabled())
+            self.assertFalse(cfg.btn_pwd.isEnabled())
+            save_release.set()
+            self._pump_until(lambda: not cfg._saving)
+            self.assertTrue(cfg.btn_save.isEnabled())
+            self.assertTrue(cfg.btn_revert.isEnabled())
+            self.assertTrue(cfg.btn_pwd.isEnabled())
+            self.assertTrue(all(t != main_tid for t in tids['save']))
+
+            # _save_password runs in worker and disables save buttons while running
+            cfg.ed_pwd.setText('nova-senha')
+            cfg._save_password()
+            self.assertTrue(pwd_entered.wait(timeout=3))
+            self.app.processEvents()
+            self.assertFalse(cfg.btn_save.isEnabled())
+            self.assertFalse(cfg.btn_pwd.isEnabled())
+            pwd_release.set()
+            self._pump_until(lambda: not cfg._saving)
+            self.assertEqual(cfg.ed_pwd.text(), '')
+            self.assertIn('atualizada', cfg.lbl_pwd_feedback.text().lower())
+            self.assertTrue(all(t != main_tid for t in tids['save_password']))
+            cfg.close()
+
+    def test_config_tab_stale_load_guard_and_partial_save_error(self) -> None:
+        svc = _make_health_service(self.base)
+        svc.save({
+            'IG_USERNAME': 'usuario_antigo',
+            'POST_TIME': '09:00',
+            'TIMEZONE': 'America/Sao_Paulo',
+            'DRIVE_ENABLED': 'false',
+            'DRIVE_REMOTE': '',
+        })
+        load_entered = threading.Event()
+        load_release = threading.Event()
+        orig_settings = svc.settings
+
+        def gated_settings():
+            if not load_entered.is_set():
+                load_entered.set()
+                load_release.wait(timeout=5)
+            return orig_settings()
+
+        with patch.object(svc, 'settings', side_effect=gated_settings):
+            cfg = ConfigTab(svc)
+            self.addCleanup(cfg.wait)
+            self.assertTrue(load_entered.wait(timeout=3))
+            # User edits fields before initial async load finishes
+            cfg.ed_user.setText('usuario_novo')
+            cfg.ed_time.setText('14:15')
+            cfg.chk_drive.setChecked(False)
+            load_release.set()
+            cfg.wait()
+            self.app.processEvents()
+
+        # Stale load result must NOT overwrite user edits
+        self.assertEqual(cfg.ed_user.text(), 'usuario_novo')
+        self.assertEqual(cfg.ed_time.text(), '14:15')
+
+        # Partial save error: .env succeeds, keyring fails
+        cfg.ed_pwd.setText('senha-que-falha')
+        with patch.object(svc, 'save_password', side_effect=RuntimeError('cofre indisponível')):
+            cfg._save()
+            self._pump_until(lambda: not cfg._saving)
+
+        self.assertEqual(svc.settings()['IG_USERNAME'], 'usuario_novo')
+        self.assertEqual(svc.settings()['POST_TIME'], '14:15')
+        self.assertEqual(cfg.ed_pwd.text(), 'senha-que-falha')
+        self.assertFalse(cfg.lbl_error.isHidden())
+        self.assertIn('Configuração salva, mas não foi possível guardar a senha', cfg.lbl_error.text())
+        self.assertTrue(cfg.btn_save.isEnabled())
+        cfg.close()
+
+    def test_main_thread_wall_time_with_populated_cache_and_slow_keyring(self) -> None:
+        for idx in range(250):
+            (self.vdir / f'clip_{idx:03d}.mp4').write_bytes(b'0')
+
+        vault: dict[tuple[str, str], str] = {('InstagramStoriesPessoal', 'conta_demo'): 'segredo'}
+
+        def slow_password_get(service: str, username: str) -> str | None:
+            time.sleep(0.04)
+            return vault.get((service, username))
+
+        svc = health.HealthService(
+            env_path=self.base / '.env',
+            video_dir=self.vdir,
+            state_dir=self.base / 'state',
+            session_path=self.session_path,
+            db_path=self.db_path,
+            which=lambda t: f'/bin/{t}',
+            password_get=slow_password_get,
+            password_set=lambda s, u, p: vault.__setitem__((s, u), p),
+            schedule_inspector=lambda: {'supported': True, 'exists': True, 'enabled': True, 'last_result': 0},
+        )
+        svc.save({
+            'IG_USERNAME': 'conta_demo',
+            'POST_TIME': '09:00',
+            'TIMEZONE': 'America/Sao_Paulo',
+            'DRIVE_ENABLED': 'false',
+            'DRIVE_REMOTE': '',
+        })
+        backend = AppBackend(
+            db_path=self.db_path,
+            video_dir=self.vdir,
+            work_dir=self.wdir,
+            thumb_dir=self.tdir,
+            lock_path=self.base / 'process.lock',
+            session_path=self.session_path,
+            clock=self.clock,
+            drive_sync_fn=lambda: None,
+            schedule_inspector=lambda: {
+                'supported': True,
+                'task_name': 'InstagramStoriesPessoal',
+                'exists': True,
+                'enabled': True,
+                'state': 'Ready',
+                'last_run_at': None,
+                'next_run_at': '2026-12-03T09:00:00-03:00',
+                'last_result': 0,
+                'timezone_mismatch': False,
+                'stale': False,
+                'error': None,
+            },
+            health_service=svc,
+            is_demo=False,
+        )
+
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+        ):
+            win = MainWindow(backend, tray_available=False)
+            self.addCleanup(win.shutdown_workers)
+            win.show()
+            self._pump_until(lambda: bool(win.snapshot) and win.config_tab.ed_user.text() == 'conta_demo')
+
+            t0 = time.perf_counter()
+            win._apply_snapshot(win.snapshot, None, None)
+            win._set_busy(False)
+            for _ in range(10):
+                win.config_tab.ed_user.setText('conta_demo')
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+            # With 40ms keyring latency, 12 synchronous calls would take >480ms; cached/precomputed path stays fast.
+            self.assertLess(elapsed_ms, 200.0, f'Main thread blocked for {elapsed_ms:.1f}ms')
             win.close()
 
 
