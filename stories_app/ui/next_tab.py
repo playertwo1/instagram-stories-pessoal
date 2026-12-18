@@ -1,0 +1,336 @@
+"""Aba Próximo: checklist inicial e prévia vertical local com ações de publicação."""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QPixmap
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from stories_app.framing import FramedCopyResult
+from stories_app.ui.onboarding import OnboardingChecklistWidget
+from stories_app.ui.theme import PALETTE
+from stories_app.ui.widgets import EmptyStateCard, make_badge
+
+if TYPE_CHECKING:
+    from stories_app.ui.backend import AppBackend
+
+
+class NextTab(QWidget):
+    """Aba Próximo contendo a checklist de setup inicial e a prévia do próximo vídeo."""
+
+    configure_account_requested = Signal()
+    login_requested = Signal()
+    sync_requested = Signal()
+    register_task_requested = Signal()
+    open_video_folder_requested = Signal()
+    watch_video_requested = Signal()
+    frame_video_requested = Signal()
+    publish_requested = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        self.stack = QStackedWidget()
+
+        # Página 0: Checklist inline de configuração inicial
+        self.onboarding = OnboardingChecklistWidget()
+        self.onboarding.configure_account_requested.connect(self.configure_account_requested.emit)
+        self.onboarding.login_requested.connect(self.login_requested.emit)
+        self.onboarding.sync_requested.connect(self.sync_requested.emit)
+        self.onboarding.register_task_requested.connect(self.register_task_requested.emit)
+
+        # Página 1: Prévia vertical local + ações de publicação
+        container = QWidget()
+        layout = QHBoxLayout(container)
+        layout.setSpacing(18)
+        layout.setContentsMargins(14, 14, 14, 14)
+
+        left_card = QFrame()
+        left_card.setObjectName('CardAlt')
+        left_lay = QVBoxLayout(left_card)
+        left_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_thumb = QLabel('Prévia local')
+        self.lbl_thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_thumb.setMinimumSize(216, 384)
+        self.lbl_thumb.setStyleSheet(
+            f'background-color: {PALETTE["bg"]}; border-radius: 10px; border: 1px solid {PALETTE["border"]};'
+        )
+        self.lbl_duration = QLabel('')
+        self.lbl_duration.setObjectName('Muted')
+        self.lbl_duration.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        left_lay.addWidget(self.lbl_thumb)
+        left_lay.addWidget(self.lbl_duration)
+        layout.addWidget(left_card, 0)
+
+        right = QVBoxLayout()
+        right.setSpacing(10)
+        self.lbl_next_badge = make_badge('PRÓXIMO PREVISTO', PALETTE['scheduled'], PALETTE['scheduled_bg'])
+        right.addWidget(self.lbl_next_badge, 0, Qt.AlignmentFlag.AlignLeft)
+
+        self.lbl_next_title = QLabel('Nenhum vídeo selecionado')
+        self.lbl_next_title.setObjectName('Title')
+        self.lbl_next_title.setWordWrap(True)
+        self.lbl_next_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        right.addWidget(self.lbl_next_title)
+
+        self.lbl_next_account = QLabel('')
+        self.lbl_next_account.setObjectName('Muted')
+        self.lbl_next_account.setWordWrap(True)
+        right.addWidget(self.lbl_next_account)
+
+        self.lbl_next_pos = QLabel('')
+        self.lbl_next_pos.setObjectName('Muted')
+        self.lbl_next_pos.setWordWrap(True)
+        right.addWidget(self.lbl_next_pos)
+
+        self.lbl_next_sync = QLabel('')
+        self.lbl_next_sync.setObjectName('Subtle')
+        self.lbl_next_sync.setWordWrap(True)
+        right.addWidget(self.lbl_next_sync)
+
+        self.media_box = QFrame()
+        self.media_box.setObjectName('CardAlt')
+        mbox_lay = QVBoxLayout(self.media_box)
+        self.lbl_media_status = QLabel('Verificando mídia local…')
+        self.lbl_media_status.setStyleSheet(f'font-weight: 700; color: {PALETTE["text_secondary"]};')
+        self.lbl_media_detail = QLabel('')
+        self.lbl_media_detail.setObjectName('Muted')
+        self.lbl_media_detail.setWordWrap(True)
+        mbox_lay.addWidget(self.lbl_media_status)
+        mbox_lay.addWidget(self.lbl_media_detail)
+        right.addWidget(self.media_box)
+
+        self.next_empty_card = EmptyStateCard(
+            'Nenhum vídeo elegível na fila',
+            'Adicione vídeos .mp4 na pasta local ou clique em Atualizar fila para carregar a rodada.',
+            actions=[
+                ('Atualizar fila', self.sync_requested.emit, True),
+                ('Abrir pasta de vídeos', self.open_video_folder_requested.emit, False),
+            ],
+        )
+        self.next_empty_card.setVisible(False)
+        right.addWidget(self.next_empty_card)
+
+        self.lbl_framed_active = QLabel('')
+        self.lbl_framed_active.setStyleSheet(f'color: {PALETTE["primary"]}; font-weight: 600;')
+        self.lbl_framed_active.setWordWrap(True)
+        self.lbl_framed_active.setVisible(False)
+        right.addWidget(self.lbl_framed_active)
+
+        self.framing_progress_box = QWidget()
+        self.framing_progress_box.setStyleSheet('background: transparent;')
+        fp_lay = QVBoxLayout(self.framing_progress_box)
+        fp_lay.setContentsMargins(0, 2, 0, 2)
+        fp_lay.setSpacing(6)
+        self.lbl_framing_progress = QLabel('Atualizando prévia do vídeo enquadrado…')
+        self.lbl_framing_progress.setObjectName('Muted')
+        self.lbl_framing_progress.setWordWrap(True)
+        self.framing_progress = QProgressBar()
+        self.framing_progress.setRange(0, 0)
+        self.framing_progress.setTextVisible(False)
+        fp_lay.addWidget(self.lbl_framing_progress)
+        fp_lay.addWidget(self.framing_progress)
+        self.framing_progress_box.setVisible(False)
+        right.addWidget(self.framing_progress_box)
+
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        self.btn_watch = QPushButton('Ver vídeo')
+        self.btn_watch.setAccessibleName('Abrir vídeo local no player padrão')
+        self.btn_frame = QPushButton('Enquadrar 9:16')
+        self.btn_frame.setAccessibleName('Abrir enquadramento 9 por 16 da V2')
+        self.btn_publish = QPushButton('Publicar agora')
+        self.btn_publish.setObjectName('PrimaryButton')
+        self.btn_publish.setAccessibleName('Publicar agora com confirmação')
+        actions.addWidget(self.btn_watch)
+        actions.addWidget(self.btn_frame)
+        actions.addWidget(self.btn_publish)
+        actions.addStretch(1)
+        right.addLayout(actions)
+
+        self.lbl_confirm_hint = QLabel('Você confirma o vídeo e a conta antes de enviar.')
+        self.lbl_confirm_hint.setObjectName('Subtle')
+        self.lbl_confirm_hint.setWordWrap(True)
+        right.addWidget(self.lbl_confirm_hint)
+        right.addStretch(1)
+
+        layout.addLayout(right, 1)
+        self.stack.addWidget(self.onboarding)
+        self.stack.addWidget(container)
+        self.stack.setCurrentIndex(1)
+
+        scroll.setWidget(self.stack)
+        root.addWidget(scroll)
+
+        self.btn_watch.clicked.connect(self.watch_video_requested.emit)
+        self.btn_frame.clicked.connect(self.frame_video_requested.emit)
+        self.btn_publish.clicked.connect(self.publish_requested.emit)
+
+    def set_busy(self, busy: bool) -> None:
+        self.onboarding.set_busy(busy)
+        if busy:
+            self.btn_publish.setEnabled(False)
+            self.btn_frame.setEnabled(False)
+
+    def set_framing_busy(self, busy: bool) -> None:
+        if busy:
+            self.framing_progress.setRange(0, 0)
+        self.framing_progress_box.setVisible(busy)
+
+    def update_view(
+        self,
+        snap: dict,
+        *,
+        backend: AppBackend,
+        current_thumb: QPixmap | None,
+        framed_thumb: QPixmap | None,
+        active_framed_copy: FramedCopyResult | None,
+        busy: bool,
+        framing_busy: bool,
+    ) -> str | None:
+        cand = snap.get('next_candidate')
+        block = snap.get('blocking_reason')
+        today_posted = snap.get('today_status') == 'posted'
+        sync_info = snap.get('last_sync') or {}
+        sync_txt = f'Última atualização: {sync_info.get("last_success_local") or "não registrada"}'
+        if sync_info.get('stale'):
+            sync_txt += ' (em cache — última tentativa falhou)'
+        self.lbl_next_sync.setText(sync_txt)
+
+        steps = self.onboarding.compute_steps(backend, snap)
+        incomplete_steps = any(not s['done'] for s in steps)
+        if not backend.is_demo and incomplete_steps:
+            subtitle = self.onboarding.apply_steps(steps, busy=busy)
+            self.stack.setCurrentIndex(0)
+            self.btn_watch.setEnabled(False)
+            self.btn_frame.setEnabled(False)
+            self.btn_publish.setEnabled(False)
+            return subtitle
+
+        self.stack.setCurrentIndex(1)
+
+        if cand is None:
+            self.lbl_thumb.setPixmap(QPixmap())
+            self.lbl_thumb.setText('Sem vídeo')
+            self.lbl_duration.setText('')
+            self.lbl_next_badge.setText('FILA')
+            empty_msg = (snap.get('queue') or {}).get('empty_message') or 'Nenhum vídeo elegível'
+            self.lbl_next_title.setText(empty_msg)
+            self.lbl_next_account.setText(f'Conta de destino: @{snap.get("account", "")}')
+            self.lbl_next_pos.setText('')
+            self.lbl_media_status.setText('Sem arquivo para validar')
+            self.lbl_media_status.setStyleSheet(f'font-weight: 700; color: {PALETTE["text_secondary"]};')
+            self.lbl_media_detail.setText('Adicione vídeos MP4 no cache ou clique em Atualizar fila.')
+            self.next_empty_card.set_content(
+                empty_msg,
+                'Adicione arquivos .mp4 na pasta de vídeos ou clique em Atualizar fila para carregar a rodada.',
+            )
+            self.next_empty_card.setVisible(True)
+            self.btn_watch.setEnabled(False)
+            self.btn_frame.setEnabled(False)
+            self.btn_publish.setEnabled(False)
+            self.lbl_confirm_hint.setText('Publicação indisponível: não há vídeo elegível na fila.')
+            self.lbl_framed_active.setVisible(False)
+            return None
+
+        self.next_empty_card.setVisible(False)
+
+        active_thumb = (
+            framed_thumb
+            if (active_framed_copy is not None and framed_thumb and not framed_thumb.isNull())
+            else current_thumb
+        )
+        if active_thumb and not active_thumb.isNull():
+            self.lbl_thumb.setPixmap(
+                active_thumb.scaled(216, 384, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            )
+        else:
+            self.lbl_thumb.setPixmap(QPixmap())
+            self.lbl_thumb.setText('Prévia local\nindisponível')
+
+        mc = cand['media_check']
+        dur = mc.get('duration') or 0.0
+        self.lbl_duration.setText(f'00:{int(dur):02d}' if dur < 60 else f'{int(dur)}s')
+        self.lbl_next_badge.setText(snap.get('tray_label', 'PRÓXIMO').upper())
+        self.lbl_next_title.setText(cand['filename'])
+        self.lbl_next_account.setText(f'Conta de destino  @{cand["account"]}')
+        self.lbl_next_pos.setText(f'Vídeo {cand["position"]} de {cand["total_in_cycle"]}  ·  Rodada {cand["cycle_id"]}')
+
+        if active_framed_copy is not None:
+            self.lbl_media_status.setText('Cópia local 9:16 validada')
+            self.lbl_media_status.setStyleSheet(f'font-weight: 700; color: {PALETTE["success"]};')
+            mode_pt = 'Encaixar' if active_framed_copy.mode == 'fit' else 'Preencher'
+            self.lbl_media_detail.setText(
+                f'{mode_pt} · {active_framed_copy.width} × {active_framed_copy.height} · '
+                f'SHA-256 {active_framed_copy.copy_sha256[:12]}…'
+            )
+            self.lbl_framed_active.setText('Cópia local pronta para envio confirmado (original intacto).')
+            self.lbl_framed_active.setVisible(True)
+            media_ready = True
+        else:
+            self.lbl_framed_active.setVisible(False)
+            if mc['ok']:
+                self.lbl_media_status.setText('Vídeo verificado')
+                self.lbl_media_status.setStyleSheet(f'font-weight: 700; color: {PALETTE["success"]};')
+                media_ready = True
+            elif mc['status'] == 'warning':
+                self.lbl_media_status.setText('Precisa de enquadramento 9:16')
+                self.lbl_media_status.setStyleSheet(f'font-weight: 700; color: {PALETTE["attention"]};')
+                media_ready = False
+            else:
+                self.lbl_media_status.setText('Bloqueado na validação local')
+                self.lbl_media_status.setStyleSheet(f'font-weight: 700; color: {PALETTE["danger"]};')
+                media_ready = False
+            self.lbl_media_detail.setText(mc.get('summary') or '')
+
+        file_ok = Path(cand['path']).is_file()
+        self.btn_watch.setEnabled(file_ok)
+        self.btn_frame.setEnabled(
+            not busy
+            and not framing_busy
+            and file_ok
+            and mc.get('duration', 0) >= 1
+            and mc.get('duration', 0) <= 60
+        )
+        can_publish = (
+            not busy
+            and not framing_busy
+            and file_ok
+            and media_ready
+            and not today_posted
+            and (block is None or block.get('code') != 'uncertain_attempt')
+        )
+        self.btn_publish.setEnabled(can_publish)
+        if can_publish:
+            self.lbl_confirm_hint.setText('Você confirma o vídeo e a conta antes de enviar.')
+        elif busy:
+            self.lbl_confirm_hint.setText('Aguarde a operação atual terminar para publicar.')
+        elif block is not None and block.get('code') == 'uncertain_attempt':
+            self.lbl_confirm_hint.setText('Publicação bloqueada: confirme primeiro a tentativa incerta no aviso acima.')
+        elif today_posted:
+            self.lbl_confirm_hint.setText('Já existe um Story publicado hoje; o próximo envio será liberado amanhã.')
+        elif not file_ok:
+            self.lbl_confirm_hint.setText('Publicação indisponível: o arquivo de vídeo não foi encontrado no cache.')
+        elif not media_ready and mc.get('status') == 'warning':
+            self.lbl_confirm_hint.setText('Publicação bloqueada: use "Enquadrar 9:16" para ajustar o vídeo antes de enviar.')
+        else:
+            detail = mc.get('summary') or 'verifique o arquivo de mídia.'
+            self.lbl_confirm_hint.setText(f'Publicação bloqueada na validação local: {detail}')
+        return None

@@ -1,0 +1,90 @@
+"""Workers Qt (QThread) e pool de ciclo de vida na thread principal."""
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import TYPE_CHECKING
+
+from PySide6.QtCore import QObject, QThread, Signal
+
+if TYPE_CHECKING:
+    from stories_app.ui.backend import AppBackend
+
+
+class CallableWorker(QThread):
+    """Executa um callable sem argumentos fora da thread principal da UI."""
+
+    completed = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, fn: Callable[[], object]) -> None:
+        super().__init__()
+        self._fn = fn
+
+    def run(self) -> None:
+        try:
+            self.completed.emit(self._fn())
+        except Exception as exc:  # noqa: BLE001  # UI boundary: surface worker error without crashing thread
+            self.failed.emit(str(exc))
+
+
+class SnapshotWorker(QThread):
+    """Carrega o snapshot do painel fora da thread principal."""
+
+    loaded = Signal(int, dict, object, object)
+    failed = Signal(int, str)
+
+    def __init__(
+        self,
+        backend: AppBackend,
+        page: int,
+        status_filter: str,
+        date_filter: str,
+        request_id: int = 0,
+    ) -> None:
+        super().__init__()
+        self.backend = backend
+        self.page = page
+        self.status_filter = status_filter
+        self.date_filter = date_filter
+        self.request_id = request_id
+
+    def run(self) -> None:
+        try:
+            snap, thumb_file, notif = self.backend.load_snapshot(
+                page=self.page,
+                page_size=10,
+                status_filter=self.status_filter,
+                date_filter=self.date_filter or None,
+            )
+            self.loaded.emit(self.request_id, snap, thumb_file, notif)
+        except Exception as exc:  # noqa: BLE001  # UI boundary: surface snapshot load error without crashing thread
+            self.failed.emit(self.request_id, str(exc))
+
+
+class WorkerPool(QObject):
+    """Rastreia e recolhe instâncias de QThread finalizadas na thread principal."""
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self.workers: list[QThread] = []
+
+    def start(self, worker: QThread) -> None:
+        # Método do QObject => roda na thread principal. Soltar a última referência de dentro da
+        # própria thread (como fazia um lambda) destrói o QThread ainda rodando e o Qt aborta o app.
+        self.workers.append(worker)
+        worker.finished.connect(self.reap)
+        worker.start()
+
+    def reap(self) -> None:
+        for w in list(self.workers):
+            if w.isFinished():
+                w.wait()
+                self.workers.remove(w)
+
+    def wait_all(self, timeout_ms: int | None = None) -> None:
+        for w in list(self.workers):
+            if timeout_ms is None:
+                w.wait()
+            else:
+                w.wait(timeout_ms)
+        self.reap()

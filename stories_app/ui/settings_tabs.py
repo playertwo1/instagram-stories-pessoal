@@ -4,7 +4,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable, Iterable
 
-from PySide6.QtCore import QThread, QUrl, Signal
+from PySide6.QtCore import QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from .. import health, tools
 from .theme import PALETTE
 from .widgets import AsyncProgressBar, make_badge
+from .workers import CallableWorker, WorkerPool
 
 _BADGES = {
     health.OK: ('Ok', PALETTE['success'], PALETTE['success_bg']),
@@ -30,24 +31,6 @@ _BADGES = {
     health.FAIL: ('Refazer', PALETTE['danger'], PALETTE['danger_bg']),
     health.SKIP: ('Pulado', PALETTE['text_secondary'], PALETTE['surface_alt']),
 }
-
-
-_RUNNING: set = set()
-
-
-class _Worker(QThread):
-    done = Signal(object)
-    failed = Signal(str)
-
-    def __init__(self, fn: Callable[[], object]) -> None:
-        super().__init__()
-        self._fn = fn
-
-    def run(self) -> None:
-        try:
-            self.done.emit(self._fn())
-        except Exception as exc:  # noqa: BLE001  # UI boundary: a UI só mostra mensagem curta
-            self.failed.emit(str(exc))
 
 
 class ConfigTab(QWidget):
@@ -58,7 +41,8 @@ class ConfigTab(QWidget):
         super().__init__(parent)
         self.service = service
         self.task_time_fn = task_time_fn
-        self._worker: _Worker | None = None
+        self._worker_pool = WorkerPool(self)
+        self._worker: CallableWorker | None = None
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         scroll = QScrollArea()
@@ -160,7 +144,7 @@ class ConfigTab(QWidget):
         for b in (self.btn_save, self.btn_revert, self.btn_pwd):
             b.setMinimumHeight(38)
 
-        self.btn_save.clicked.connect(self._save)
+        self.btn_save.clicked.connect(self.save)
         self.btn_revert.clicked.connect(self.load)
         self.btn_pwd.clicked.connect(self._save_password)
         self.ed_user.textChanged.connect(lambda _t: self._refresh_password_label())
@@ -220,6 +204,10 @@ class ConfigTab(QWidget):
         else:
             self.lbl_pwd.setText('Ainda não guardada no cofre do Windows.')
 
+    def save(self) -> None:
+        """Valida e salva as configurações atuais (e senha, se informada)."""
+        self._save()
+
     def _save(self) -> None:
         if self._worker is not None and self._worker.isRunning():
             return
@@ -267,13 +255,11 @@ class ConfigTab(QWidget):
             else:
                 self._set_saving_schedule(True, f'Atualizando horário da tarefa agendada para {new_time}…')
                 fn = self.task_time_fn
-                w = _Worker(lambda: fn(new_time))
-                w.done.connect(lambda res, nt=new_time, base=msg: self._on_task_time_done(res, nt, base))
+                w = CallableWorker(lambda: fn(new_time))
+                w.completed.connect(lambda res, nt=new_time, base=msg: self._on_task_time_done(res, nt, base))
                 w.failed.connect(lambda err, nt=new_time, base=msg: self._on_task_time_failed(err, nt, base))
-                _RUNNING.difference_update({t for t in _RUNNING if not t.isRunning()})
-                _RUNNING.add(w)
                 self._worker = w
-                w.start()
+                self._worker_pool.start(w)
                 return
         self._show_feedback(msg)
 
@@ -291,7 +277,7 @@ class ConfigTab(QWidget):
         if self._worker is not None:
             self._worker.wait()
             self._worker = None
-        _RUNNING.difference_update({t for t in _RUNNING if not t.isRunning()})
+        self._worker_pool.reap()
         ok, detail = (
             (bool(result[0]), str(result[1]))
             if isinstance(result, tuple) and len(result) == 2
@@ -311,7 +297,7 @@ class ConfigTab(QWidget):
         if self._worker is not None:
             self._worker.wait()
             self._worker = None
-        _RUNNING.difference_update({t for t in _RUNNING if not t.isRunning()})
+        self._worker_pool.reap()
         msg = (
             f'{base_msg} Não consegui mudar o horário da tarefa agendada ({detail}). '
             f'Use Ativar agendamento para atualizar InstagramStoriesPessoal para {new_time}.'
@@ -320,8 +306,7 @@ class ConfigTab(QWidget):
         QMessageBox.warning(self, 'Configuração salva', msg)
 
     def wait(self) -> None:
-        if self._worker is not None:
-            self._worker.wait()
+        self._worker_pool.wait_all()
 
     def _save_password(self) -> None:
         self._show_feedback('')
@@ -354,7 +339,8 @@ class DiagnosticsTab(QWidget):
         super().__init__(parent)
         self.service = service
         self.results: list[health.CheckResult] = []
-        self._worker: _Worker | None = None
+        self._worker_pool = WorkerPool(self)
+        self._worker: CallableWorker | None = None
         self._cancel_event: threading.Event | None = None
         self._on_done: Callable[[object], None] = lambda _r: None
         self._action_buttons: list[QPushButton] = []
@@ -438,16 +424,12 @@ class DiagnosticsTab(QWidget):
             return
         self._cancel_event = cancel_event if cancel_event is not None else threading.Event()
         self._set_running(True, status_text=status_text, cancellable=cancellable)
-        w = _Worker(fn)
+        w = CallableWorker(fn)
         self._on_done = on_done
-        w.done.connect(self._worker_done)
+        w.completed.connect(self._worker_done)
         w.failed.connect(self._worker_failed)
-        # Mantém a thread referenciada até terminar, mesmo que a aba seja destruída antes.
-        # Só é solto aqui, na thread principal e já parada; soltar de dentro da própria thread aborta o Qt.
-        _RUNNING.difference_update({t for t in _RUNNING if not t.isRunning()})
-        _RUNNING.add(w)
         self._worker = w
-        w.start()
+        self._worker_pool.start(w)
 
     def _cancel_active(self) -> None:
         if self._cancel_event is not None:
@@ -460,6 +442,8 @@ class DiagnosticsTab(QWidget):
         self._set_running(False)
         if self._worker is not None:
             self._worker.wait()  # já saiu do run(); libera para encadear outro teste
+            self._worker = None
+        self._worker_pool.reap()
         self._cancel_event = None
         if was_canceled:
             self.summary.setStyleSheet(f'font-size: 12pt; font-weight: 600; padding: 4px 2px; color: {PALETTE["text_secondary"]};')
@@ -472,6 +456,8 @@ class DiagnosticsTab(QWidget):
         self._set_running(False)
         if self._worker is not None:
             self._worker.wait()
+            self._worker = None
+        self._worker_pool.reap()
         self._cancel_event = None
         if was_canceled:
             self.summary.setStyleSheet(f'font-size: 12pt; font-weight: 600; padding: 4px 2px; color: {PALETTE["text_secondary"]};')
@@ -555,20 +541,19 @@ class DiagnosticsTab(QWidget):
         self.summary.setText('Testando…')
         self._start(lambda: self.service.offline() + self.service.active(), self._show_results)
 
-    def run_offline(self) -> None:
-        """Checagem rápida e local em segundo plano (sem Agendador, rede ou subprocessos).
+    def run_offline(self, *, include_schedule: bool = False) -> None:
+        """Checagem rápida e local em segundo plano (sem rede ou subprocessos).
 
-        Usada ao abrir o app e ao salvar a configuração; o teste completo roda
-        quando o usuário clica em Testar tudo.
+        Usada ao abrir o app, ao salvar a configuração e após ativar o agendamento;
+        o teste completo roda quando o usuário clica em Testar tudo.
         """
         if self._worker is not None and self._worker.isRunning():
             return
         self.summary.setText('Verificando configuração local…')
-        self._start(lambda: self.service.offline(include_schedule=False), self._show_results)
+        self._start(lambda: self.service.offline(include_schedule=include_schedule), self._show_results)
 
     def wait(self) -> None:
-        if self._worker is not None:
-            self._worker.wait()
+        self._worker_pool.wait_all()
 
     def register_task(self) -> None:
         self.summary.setText('Ativando agendamento diário no Windows…')

@@ -1,0 +1,206 @@
+"""Testes de modularização da UI, workers compartilhados, query nomeada e contratos públicos."""
+from __future__ import annotations
+
+import os
+import re
+import sys
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QDialog
+
+import stories
+from stories_app import health
+from stories_app.engine import Clock, get_protected_framed_hashes
+from stories_app.ui.app import (
+    AppBackend,
+    FramingDialog,
+    MainWindow,
+    QMessageBox,
+    run_gui,
+)
+from stories_app.ui.demo import create_demo_backend, schedule_demo
+from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
+from stories_app.ui.theme import APP_QSS
+from stories_app.ui.widgets import PauseDialog
+from stories_app.ui.workers import CallableWorker, WorkerPool
+
+TZ = ZoneInfo('America/Sao_Paulo')
+UI_DIR = Path(__file__).resolve().parents[1] / 'stories_app' / 'ui'
+
+
+class UiModularizationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setStyleSheet(APP_QSS)
+
+    def _pump_until(self, cond, timeout_ms: int = 5000) -> None:
+        elapsed = 0
+        while elapsed < timeout_ms:
+            self.app.processEvents()
+            if cond():
+                return
+            QTest.qWait(20)
+            elapsed += 20
+        self.fail('Timeout aguardando atualização assíncrona da UI')
+
+    def test_structural_invariants_and_reexports(self) -> None:
+        app_path = UI_DIR / 'app.py'
+        app_src = app_path.read_text(encoding='utf-8')
+        settings_src = (UI_DIR / 'settings_tabs.py').read_text(encoding='utf-8')
+
+        self.assertLess(len(app_src.splitlines()), 450)
+        self.assertNotIn('import sqlite3', app_src)
+        self.assertNotIn('_set_status_pill', app_src)
+        self.assertNotIn('_ActionWorker', app_src)
+        self.assertNotIn('_ObjectWorker', app_src)
+        self.assertNotRegex(app_src, r'config_tab\._')
+        self.assertNotRegex(app_src, r'diag_tab\._')
+
+        self.assertNotIn('class _Worker', settings_src)
+        self.assertNotIn('_RUNNING', settings_src)
+
+        sql_re = re.compile(r'\b(SELECT|INSERT|UPDATE|DELETE)\b.+\b(FROM|INTO|SET)\b', re.IGNORECASE)
+        for py_file in UI_DIR.glob('*.py'):
+            src = py_file.read_text(encoding='utf-8')
+            self.assertIsNone(sql_re.search(src), f'Raw SQL found in {py_file.name}')
+
+        # Re-exports intact on stories_app.ui.app
+        self.assertIsNotNone(AppBackend)
+        self.assertIsNotNone(MainWindow)
+        self.assertIsNotNone(run_gui)
+        self.assertIsNotNone(FramingDialog)
+        self.assertIsNotNone(QMessageBox)
+
+    def test_get_protected_framed_hashes_filters_active_statuses(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            db_path = Path(d) / 'test.sqlite3'
+            conn = stories.database(db_path)
+            try:
+                vdir = Path(d) / 'v'
+                vdir.mkdir()
+                (vdir / 'a.mp4').write_bytes(b'abc')
+                stories.sync_files(conn, vdir)
+                with conn:
+                    cid = stories.ensure_cycle(conn)
+                    vid = conn.execute('SELECT id FROM videos LIMIT 1').fetchone()['id']
+                    rows = [
+                        ('2026-12-01', cid, vid, 'claimed', 'hash-claimed'),
+                        ('2026-12-02', cid, vid, 'unknown', 'hash-unknown'),
+                        ('2026-12-03', cid, vid, 'posted', 'hash-posted'),
+                        ('2026-12-04', cid, vid, 'failed', 'hash-failed'),
+                        ('2026-12-05', cid, vid, 'claimed', None),
+                    ]
+                    for day, c, v, st, h in rows:
+                        conn.execute(
+                            '''INSERT INTO attempts(local_day, cycle_id, video_id, status, started_at, origin, framed_copy_sha256)
+                               VALUES(?,?,?,?,?,?,?)''',
+                            (day, c, v, st, f'{day}T12:00:00+00:00', 'manual', h),
+                        )
+                self.assertEqual(get_protected_framed_hashes(conn), {'hash-claimed', 'hash-unknown'})
+            finally:
+                conn.close()
+
+    def test_worker_pool_runs_and_reaps_callable_worker(self) -> None:
+        pool = WorkerPool()
+        results: list[object] = []
+        worker = CallableWorker(lambda: 42)
+        worker.completed.connect(results.append)
+        pool.start(worker)
+        self._pump_until(lambda: results == [42] and not pool.workers)
+        self.assertEqual(results, [42])
+        self.assertEqual(pool.workers, [])
+
+    def test_public_config_save_and_diagnostics_run_offline_include_schedule(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            vault: dict[tuple[str, str], str] = {}
+            svc = health.HealthService(
+                env_path=tmp / '.env',
+                video_dir=tmp / 'cache',
+                state_dir=tmp / 'state',
+                session_path=tmp / 'state' / 'session.json',
+                db_path=tmp / 'state' / 'db.sqlite3',
+                which=lambda t: f'/bin/{t}',
+                password_get=lambda s, u: vault.get((s, u)),
+                password_set=lambda s, u, p: vault.__setitem__((s, u), p),
+                schedule_inspector=schedule_demo,
+            )
+            cfg = ConfigTab(svc)
+            self.addCleanup(cfg.wait)
+            saved_events: list[bool] = []
+            cfg.saved.connect(lambda: saved_events.append(True))
+            cfg.ed_user.setText('usuario_publico')
+            cfg.chk_drive.setChecked(False)
+            cfg.save()
+            self.assertEqual(len(saved_events), 1)
+            self.assertEqual(svc.settings()['IG_USERNAME'], 'usuario_publico')
+
+            diag = DiagnosticsTab(svc)
+            self.addCleanup(diag.wait)
+            seen_flags: list[bool] = []
+            orig_offline = svc.offline
+
+            def spy_offline(*, include_schedule: bool = True):
+                seen_flags.append(include_schedule)
+                return orig_offline(include_schedule=include_schedule)
+
+            with patch.object(svc, 'offline', side_effect=spy_offline):
+                diag.run_offline(include_schedule=True)
+                diag.wait()
+                self.app.processEvents()
+            self.assertEqual(seen_flags, [True])
+
+    def test_pause_dialog_uses_active_settings_post_time_and_canonical_badge_style(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            backend = create_demo_backend(tmp)
+            backend.clock = Clock(lambda: datetime(2026, 12, 2, 10, 0, tzinfo=TZ))
+            backend.health_service.save({
+                'IG_USERNAME': 'conta_demo',
+                'POST_TIME': '14:45',
+                'TIMEZONE': 'America/Sao_Paulo',
+                'DRIVE_ENABLED': 'false',
+                'DRIVE_REMOTE': '',
+            })
+            self.assertIs(backend.schedule_inspector, schedule_demo)
+
+            win = MainWindow(backend, tray_available=False)
+            self.addCleanup(win.shutdown_workers)
+            win.show()
+            self._pump_until(lambda: bool(win.snapshot))
+
+            seen_post_times: list[str] = []
+            orig_init = PauseDialog.__init__
+
+            def capture_pause(self_dlg, now, post_time, parent=None):
+                seen_post_times.append(post_time)
+                orig_init(self_dlg, now, post_time, parent=parent)
+
+            with (
+                patch.object(PauseDialog, '__init__', capture_pause),
+                patch.object(PauseDialog, 'exec', return_value=int(QDialog.DialogCode.Rejected)),
+            ):
+                win.trigger_pause_or_resume()
+            self.assertEqual(seen_post_times, ['14:45'])
+
+            # Canonical update_badge styling (border-radius: 11px) during busy and failure states
+            win._set_busy(True, 'Sincronizando…', syncing=True)
+            self.assertIn('border-radius: 11px', win.lbl_status_pill.styleSheet())
+            win._set_busy(False)
+            win._on_snapshot_failed(win._snapshot_seq, 'falha simulada')
+            self.assertIn('border-radius: 11px', win.lbl_status_pill.styleSheet())
+            win.close()
+
+
+if __name__ == '__main__':
+    unittest.main()

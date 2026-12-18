@@ -913,6 +913,14 @@ def resolve_attempt(
     return {'ok': True, 'status': 'failed', 'attempt_id': attempt_id, 'message': 'Tentativa marcada como não publicada; vídeo voltou à fila.'}
 
 
+def get_protected_framed_hashes(conn: sqlite3.Connection) -> set[str]:
+    """Retorna hashes de cópias enquadradas referenciadas por tentativas ativas ou incertas."""
+    rows = conn.execute(
+        "SELECT framed_copy_sha256 FROM attempts WHERE status IN ('claimed', 'unknown') AND framed_copy_sha256 IS NOT NULL"
+    ).fetchall()
+    return {str(r['framed_copy_sha256']) for r in rows if r['framed_copy_sha256']}
+
+
 class IncidentTracker:
     """Garante no máximo uma notificação por incidente (mesmo após reiniciar o aplicativo)."""
 
