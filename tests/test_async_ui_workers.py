@@ -24,6 +24,7 @@ from stories_app.ui.app import AppBackend, MainWindow
 from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
 from stories_app.ui.theme import APP_QSS
 from stories_app.ui.widgets import PauseDialog, ResolveAttemptDialog
+from stories_app.ui.workers import CallableWorker, prune_finished_workers, track_worker
 
 TZ = ZoneInfo('America/Sao_Paulo')
 
@@ -462,6 +463,81 @@ class AsyncUiWorkersTests(unittest.TestCase):
             self.assertNotEqual(win.snapshot.get('headline'), 'STALE_HEADLINE')
             self.assertEqual(win.snapshot['history']['status_filter'], 'posted')
             win.close()
+
+    def test_callable_worker_emits_completed_off_main_thread(self) -> None:
+        main_tid = threading.get_ident()
+        worker_tids: list[int] = []
+        results: list[object] = []
+        errors: list[str] = []
+
+        def work() -> dict[str, int]:
+            worker_tids.append(threading.get_ident())
+            return {'count': 42}
+
+        worker = CallableWorker(work)
+        worker.completed.connect(results.append)
+        worker.failed.connect(errors.append)
+        worker.start()
+        self.addCleanup(worker.wait)
+        self._pump_until(lambda: len(results) == 1)
+        worker.wait()
+
+        self.assertEqual(results, [{'count': 42}])
+        self.assertEqual(errors, [])
+        self.assertEqual(len(worker_tids), 1)
+        self.assertNotEqual(worker_tids[0], main_tid)
+
+    def test_callable_worker_emits_failed_on_exception(self) -> None:
+        results: list[object] = []
+        errors: list[str] = []
+
+        def boom() -> object:
+            raise RuntimeError('falha simulada no worker')
+
+        worker = CallableWorker(boom)
+        worker.completed.connect(results.append)
+        worker.failed.connect(errors.append)
+        worker.start()
+        self.addCleanup(worker.wait)
+        self._pump_until(lambda: len(errors) == 1)
+        worker.wait()
+
+        self.assertEqual(results, [])
+        self.assertEqual(errors, ['falha simulada no worker'])
+
+    def test_track_worker_retains_active_and_prunes_finished_threads(self) -> None:
+        pool: set = set()
+        first = CallableWorker(lambda: 'ok')
+        track_worker(first, pool=pool)
+        self.assertIn(first, pool)
+        first.start()
+        self.addCleanup(first.wait)
+        first.wait()
+
+        entered = threading.Event()
+        release = threading.Event()
+
+        def slow_work() -> str:
+            entered.set()
+            release.wait(timeout=5)
+            return 'done'
+
+        second = CallableWorker(slow_work)
+        track_worker(second, pool=pool)
+        second.start()
+        self.addCleanup(lambda: (release.set(), second.wait()))
+        self.assertTrue(entered.wait(timeout=3))
+
+        # Finished first worker was pruned when tracking second; active second stays retained
+        self.assertNotIn(first, pool)
+        self.assertIn(second, pool)
+        self.assertEqual(prune_finished_workers(pool), 0)
+        self.assertIn(second, pool)
+
+        release.set()
+        second.wait()
+        self.assertEqual(prune_finished_workers(pool), 1)
+        self.assertEqual(pool, set())
 
 
 if __name__ == '__main__':
