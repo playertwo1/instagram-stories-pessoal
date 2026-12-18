@@ -851,7 +851,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             main_thread_io = [ev for ev in io_events if ev[1] == main_tid]
             self.assertEqual(main_thread_io, [], f'I/O síncrono na thread principal: {main_thread_io}')
             self.assertIsNotNone(win.snapshot.get('setup_state'))
-            self.assertEqual(win.next_stack.currentIndex(), 1)
+            self.assertTrue(win.setup_card.isHidden())
 
             # Subsequent UI refreshes, busy toggles, and framing callbacks must do ZERO I/O
             io_events.clear()

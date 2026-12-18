@@ -270,6 +270,7 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
                 enable_active=True,
                 app_root=tmp,
             )
+            opened_folders: list[Path] = []
             backend = AppBackend(
                 db_path=db_path,
                 video_dir=vdir,
@@ -279,6 +280,7 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
                 session_path=session_path,
                 clock=Clock(lambda: datetime(2026, 12, 2, 10, 0, tzinfo=TZ)),
                 drive_sync_fn=fake_sync,
+                open_video_fn=lambda p: opened_folders.append(p),
                 schedule_inspector=schedule_inspector,
                 health_service=svc,
                 is_demo=False,
@@ -293,32 +295,54 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
                 win.show()
                 self._pump_until(lambda: bool(win.snapshot))
 
-                # 1. Fresh install abre na checklist inline (página 0) em vez de botões desabilitados
-                self.assertEqual(win.next_stack.currentIndex(), 0)
+                # 1. Fresh install mostra faixa recolhível expandida acima do Próximo, sem esconder EmptyStateCard
+                self.assertTrue(win.setup_card.isVisible())
+                self.assertTrue(win.setup_body.isVisible())
+                self.assertFalse(win.btn_setup_toggle.isVisible())
                 self.assertIn('0 de 4', win.lbl_subtitle.text())
-                self.assertTrue(win.banner.isVisible())
-                self.assertTrue(win.btn_banner_action.isVisible())
-                self.assertEqual(win.btn_banner_action.text(), 'Entrar no Instagram')
-                self.assertNotIn('CLI', win.lbl_banner.text())
-                self.assertTrue(win.btn_register_task.isVisible())
-                self.assertEqual(win.btn_register_task.text(), 'Ativar agendamento')
+
+                # Apenas o passo 1 "Configurar conta" é PrimaryButton visível; passo 2 fica desabilitado até salvar credenciais
+                visible_primary = [
+                    b for b in win.findChildren(QPushButton)
+                    if b.objectName() == 'PrimaryButton' and b.isVisible()
+                ]
+                self.assertEqual([b.text() for b in visible_primary], ['Configurar conta'])
+                self.assertFalse(win._setup_rows['session']['button'].isEnabled())
+
+                # Banner de sessão e botão do rodapé ficam ocultos enquanto a faixa já exibe esses passos
+                self.assertFalse(win.banner.isVisible())
+                self.assertFalse(win.btn_register_task.isVisible())
                 self.assertNotIn('leitura apenas', win.lbl_schedule.text())
+
+                # EmptyStateCard continua acessível com "Abrir pasta de vídeos" clicável em modo não-demo
+                self.assertTrue(win.next_empty_card.isVisible())
+                empty_btns = {b.text(): b for b in win.next_empty_card.buttons}
+                self.assertIn('Abrir pasta de vídeos', empty_btns)
+                empty_btns['Abrir pasta de vídeos'].click()
+                self.assertEqual(opened_folders, [vdir])
 
                 # DiagnosticsTab mostra botão 'Ativar agendamento' para tarefa ausente
                 win.diag_tab._show_results(svc.offline(include_schedule=True))
                 diag_btns = [b.text() for b in win.diag_tab.body.findChildren(QPushButton)]
                 self.assertIn('Ativar agendamento', diag_btns)
 
-                # 2. Passo 1: salvar usuário + senha juntos na ConfigTab
+                # 2. Passo 1: salvar usuário + senha juntos na ConfigTab libera passo 2 como único PrimaryButton
                 win.config_tab.ed_user.setText('minha_conta')
                 win.config_tab.ed_pwd.setText('senha123')
                 win.config_tab.chk_drive.setChecked(False)
                 win.config_tab._save()
                 self._pump_until(lambda: '1 de 4' in win.lbl_subtitle.text())
                 self.assertTrue(win._setup_rows['account']['badge'].isVisible())
+                self.assertTrue(win._setup_rows['session']['button'].isEnabled())
+                self.assertFalse(win.banner.isVisible())
+                visible_primary = [
+                    b for b in win.findChildren(QPushButton)
+                    if b.objectName() == 'PrimaryButton' and b.isVisible()
+                ]
+                self.assertEqual([b.text() for b in visible_primary], ['Entrar no Instagram'])
 
-                # 3. Passo 2: login pelo botão do banner (limpa banner ao concluir)
-                win.btn_banner_action.click()
+                # 3. Passo 2: login pelo botão do passo 2 na faixa
+                win._setup_rows['session']['button'].click()
                 self._pump_until(lambda: bool(win.snapshot.get('session_ready')) and not win._busy)
                 self.assertFalse(win.banner.isVisible())
                 self.assertTrue(win._setup_rows['session']['badge'].isVisible())
@@ -328,20 +352,192 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
                 self._pump_until(lambda: '3 de 4' in win.lbl_subtitle.text() and not win._busy)
                 self.assertTrue(win._setup_rows['videos']['badge'].isVisible())
 
-                # Cria rodada para haver candidato elegível na prévia
+                # Cria rodada para haver candidato elegível na prévia mesmo sem agendamento Windows
                 conn = stories.database(db_path)
                 with conn:
                     stories.ensure_cycle(conn)
                 conn.close()
+                win.refresh_snapshot()
+                self._pump_until(lambda: win.lbl_next_title.text() == 'video_boas_vindas.mp4')
+                self.assertFalse(win.next_empty_card.isVisible())
+                self.assertTrue(win.btn_watch.isEnabled())
+                self.assertTrue(win.btn_frame.isEnabled())
+                self.assertTrue(win.btn_publish.isEnabled())
 
-                # 5. Passo 4: ativar agendamento pelo rodapé -> atualiza rodapé, Diagnóstico e transiciona para prévia
+                # Como só resta o passo opcional de agendamento, a faixa pode ser recolhida
+                self.assertTrue(win.btn_setup_toggle.isVisible())
+                self.assertFalse(win.btn_register_task.isVisible())
+                win.btn_setup_toggle.click()
+                self.app.processEvents()
+                self.assertTrue(win.setup_card.isVisible())
+                self.assertFalse(win.setup_body.isVisible())
+                self.assertTrue(win.btn_register_task.isVisible())
+                self.assertEqual(win.btn_publish.objectName(), 'PrimaryButton')
+
+                # 5. Passo 4: ativar agendamento pelo rodapé -> faixa se oculta automaticamente
                 win.btn_register_task.click()
-                self._pump_until(lambda: win.next_stack.currentIndex() == 1 and not win._busy)
+                self._pump_until(lambda: not win.setup_card.isVisible() and not win._busy)
                 self.assertFalse(win.btn_register_task.isVisible())
                 self.assertIn('Ativo', win.lbl_schedule.text())
                 self.assertEqual(win.lbl_next_title.text(), 'video_boas_vindas.mp4')
                 self.assertTrue(win.btn_publish.isEnabled())
+                self.assertEqual(win.btn_publish.objectName(), 'PrimaryButton')
                 win.close()
+
+    def test_expired_session_keeps_preview_watch_frame_enabled_and_gates_publish(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            vdir = tmp / 'cache'
+            vdir.mkdir()
+            state_dir = tmp / 'state'
+            state_dir.mkdir()
+            db_path = state_dir / 'stories.sqlite3'
+            session_path = state_dir / 'session.json'  # ausente -> sessão expirada/não validada
+            env_path = tmp / '.env'
+            env_path.write_text('IG_USERNAME=minha_conta\nDRIVE_ENABLED=false\nPOST_TIME=09:00\n', encoding='utf-8')
+            vault = {('InstagramStoriesPessoal', 'minha_conta'): 'senha123'}
+
+            (vdir / 'video_local.mp4').write_bytes(b'fake-mp4-video')
+            conn = stories.database(db_path)
+            stories.sync_files(conn, vdir)
+            with conn:
+                stories.ensure_cycle(conn)
+            conn.close()
+
+            schedule_inspector = lambda: {  # noqa: E731
+                'supported': True,
+                'task_name': 'InstagramStoriesPessoal',
+                'exists': False,
+                'enabled': False,
+                'state': 'not_registered',
+                'last_run_at': None,
+                'next_run_at': None,
+                'last_result': None,
+                'timezone_mismatch': False,
+                'stale': False,
+                'error': None,
+            }
+            svc = health.HealthService(
+                env_path=env_path,
+                video_dir=vdir,
+                state_dir=state_dir,
+                session_path=session_path,
+                db_path=db_path,
+                which=lambda t: f'/bin/{t}',
+                password_get=lambda s, u: vault.get((s, u)),
+                password_set=lambda s, u, p: vault.__setitem__((s, u), p),
+                schedule_inspector=schedule_inspector,
+                app_root=tmp,
+            )
+            backend = AppBackend(
+                db_path=db_path,
+                video_dir=vdir,
+                work_dir=tmp / 'work',
+                thumb_dir=tmp / 'thumbs',
+                lock_path=state_dir / 'process.lock',
+                session_path=session_path,
+                clock=Clock(lambda: datetime(2026, 12, 2, 10, 0, tzinfo=TZ)),
+                drive_sync_fn=lambda: None,
+                schedule_inspector=schedule_inspector,
+                health_service=svc,
+                is_demo=False,
+            )
+
+            with (
+                patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+                patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+            ):
+                win = MainWindow(backend, tray_available=True)
+                self.addCleanup(win.shutdown_workers)
+                win.show()
+                self._pump_until(lambda: bool(win.snapshot))
+
+                self.assertTrue(win.setup_card.isVisible())
+                self.assertEqual(win.lbl_next_title.text(), 'video_local.mp4')
+                self.assertTrue(win.btn_watch.isEnabled())
+                self.assertTrue(win.btn_frame.isEnabled())
+                self.assertFalse(win.btn_publish.isEnabled())
+                self.assertIn('sessão', win.lbl_confirm_hint.text().lower())
+                win.close()
+
+    def test_busy_subtitle_preserved_and_uncertain_banner_visible_with_setup_strip(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            vdir = tmp / 'cache'
+            vdir.mkdir()
+            state_dir = tmp / 'state'
+            state_dir.mkdir()
+            db_path = state_dir / 'stories.sqlite3'
+            session_path = state_dir / 'session.json'
+            env_path = tmp / '.env'
+            vault: dict[tuple[str, str], str] = {}
+
+            schedule_inspector = lambda: {  # noqa: E731
+                'supported': True,
+                'task_name': 'InstagramStoriesPessoal',
+                'exists': False,
+                'enabled': False,
+                'state': 'not_registered',
+                'last_run_at': None,
+                'next_run_at': None,
+                'last_result': None,
+                'timezone_mismatch': False,
+                'stale': False,
+                'error': None,
+            }
+            svc = health.HealthService(
+                env_path=env_path,
+                video_dir=vdir,
+                state_dir=state_dir,
+                session_path=session_path,
+                db_path=db_path,
+                which=lambda t: f'/bin/{t}',
+                password_get=lambda s, u: vault.get((s, u)),
+                password_set=lambda s, u, p: vault.__setitem__((s, u), p),
+                schedule_inspector=schedule_inspector,
+                app_root=tmp,
+            )
+            backend = AppBackend(
+                db_path=db_path,
+                video_dir=vdir,
+                work_dir=tmp / 'work',
+                thumb_dir=tmp / 'thumbs',
+                lock_path=state_dir / 'process.lock',
+                session_path=session_path,
+                clock=Clock(lambda: datetime(2026, 12, 2, 10, 0, tzinfo=TZ)),
+                drive_sync_fn=lambda: None,
+                schedule_inspector=schedule_inspector,
+                health_service=svc,
+                is_demo=False,
+            )
+
+            win = MainWindow(backend, tray_available=True)
+            self.addCleanup(win.shutdown_workers)
+            win.show()
+            self._pump_until(lambda: bool(win.snapshot))
+
+            # Enquanto _busy está ativo, atualizações de snapshot não sobrescrevem lbl_subtitle
+            win._set_busy(True, 'Sincronizando fila em segundo plano…', syncing=True)
+            win._apply_snapshot(dict(win.snapshot), None, None)
+            self.assertEqual(win.lbl_subtitle.text(), 'Sincronizando fila em segundo plano…')
+
+            # Ao sair de _busy sem credenciais salvas, passo 2 permanece desabilitado
+            win._set_busy(False)
+            self.assertFalse(win._setup_rows['session']['button'].isEnabled())
+
+            # Incidente uncertain_attempt mantém ActionBanner visível mesmo com faixa de setup expandida
+            uncertain_snap = dict(win.snapshot)
+            uncertain_snap['blocking_reason'] = {
+                'code': 'uncertain_attempt',
+                'filename': 'video_incerto.mp4',
+                'started_hhmm': '09:00',
+                'message': 'Confirme se o Story foi publicado.',
+            }
+            win._apply_snapshot(uncertain_snap, None, None)
+            self.assertTrue(win.setup_card.isVisible())
+            self.assertTrue(win.banner.isVisible())
+            self.assertEqual(win.btn_banner_action.text(), 'Registrar verificação →')
+            win.close()
 
 
 if __name__ == '__main__':
