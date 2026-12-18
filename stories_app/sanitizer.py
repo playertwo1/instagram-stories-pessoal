@@ -40,13 +40,13 @@ def classify_error(exc_or_text: Exception | str) -> tuple[str, str]:
     raw = str(exc_or_text or '')
     low = raw.lower()
     if 'twofactor' in low or '2fa' in low or 'código 2fa' in low:
-        return ('two_factor_required', 'Verificação em duas etapas (2FA) exigida. Entre no aplicativo oficial do Instagram e atualize a sessão pelo fluxo oficial.')
+        return ('two_factor_required', 'Verificação em duas etapas (2FA) exigida. Clique em Entrar no Instagram e informe o código de verificação no aplicativo.')
     if 'challenge' in low or 'checkpoint' in low:
         return ('challenge_required', 'O Instagram solicitou verificação de segurança. Confira no aplicativo oficial antes de tentar novamente.')
     if 'login_required' in low or 'sessão' in low or 'session' in low or 'unauthorized' in low or 'senha ausente' in low:
-        return ('session_expired', 'Sessão expirada ou ausente. Refaça o login pelo fluxo oficial antes de publicar.')
+        return ('session_expired', 'Sessão expirada ou ausente. Clique em Entrar no Instagram para renovar o acesso antes de publicar.')
     if 'rclone' in low and ('não encontrado' in low or 'not found' in low):
-        return ('rclone_missing', 'rclone não encontrado no PATH.')
+        return ('rclone_missing', 'Conector do Google Drive não encontrado. Use a aba Diagnóstico para instalar.')
     if 'falha no rclone' in low or 'tempo esgotado ao sincronizar' in low or 'connection' in low or 'network' in low or 'timed out' in low or 'timeout' in low:
         return ('network_error', 'Falha de conexão ou tempo esgotado. Os dados em cache foram preservados.')
     if 'ffmpeg' in low or 'ffprobe' in low:

@@ -1,7 +1,7 @@
 # Instagram Stories Pessoal — App de Bandeja & Automação Windows
 
-[![Release v2.0.0](https://img.shields.io/badge/Release-v2.0.0-ffd0e3?style=for-the-badge&logo=github&logoColor=11121b)](https://github.com/playertwo1/instagram-stories-pessoal/releases/tag/v2.0.0)
-[![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-171823?style=for-the-badge&logo=windows&logoColor=a6ebcd)](https://github.com/playertwo1/instagram-stories-pessoal/releases/tag/v2.0.0)
+[![Release v2.1.0](https://img.shields.io/badge/Release-v2.1.0-ffd0e3?style=for-the-badge&logo=github&logoColor=11121b)](https://github.com/playertwo1/instagram-stories-pessoal/releases/tag/v2.1.0)
+[![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-171823?style=for-the-badge&logo=windows&logoColor=a6ebcd)](https://github.com/playertwo1/instagram-stories-pessoal/releases/tag/v2.1.0)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-26354a?style=for-the-badge&logo=python&logoColor=b9d9ff)](requirements.txt)
 [![Tests](https://img.shields.io/badge/Tests-22%20passing-1c332b?style=for-the-badge)](tests)
 
@@ -44,11 +44,11 @@ Automação diária e painel na bandeja do Windows para publicar **1 Story de v�
 
 ## Download Rápido (Windows x64)
 
-Baixe diretamente na página de [**Releases (v2.0.0)**](https://github.com/playertwo1/instagram-stories-pessoal/releases/tag/v2.0.0):
+Baixe diretamente na página de [**Releases (v2.1.0)**](https://github.com/playertwo1/instagram-stories-pessoal/releases/tag/v2.1.0):
 
 - **`StoriesPessoal.exe`** — Aplicativo standalone de bandeja e painel (abre direto a interface gráfica).
 - **`StoriesPessoal-CLI.exe`** — Executável de terminal e Agendador (sem dependência do Qt).
-- **`StoriesPessoal-v2.0.0-Windows-x64.zip`** — Pacote portátil completo com ambos os executáveis, `.env.example` e documentação.
+- **`StoriesPessoal-v2.1.0-Windows-x64.zip`** — Pacote portátil completo com ambos os executáveis, `.env.example` e documentação.
 - **`SHA256SUMS.txt`** — Checksums SHA-256 para verificação de integridade.
 
 ### Configuração e diagnóstico no painel
@@ -151,7 +151,7 @@ O modo `--demo` cria um banco e vídeos sintéticos temporários isolados — n�
 
 # Gerar nova build empacotada localmente (.exe + .zip + SHA256SUMS.txt)
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_release.ps1 -Version v2.0.0
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_release.ps1 -Version v2.1.0
 ```
 
 ---

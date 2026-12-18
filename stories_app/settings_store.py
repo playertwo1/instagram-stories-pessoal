@@ -23,6 +23,27 @@ DEFAULTS = {
 }
 FIELDS = tuple(DEFAULTS)
 
+BRAZIL_TIMEZONES: tuple[tuple[str, str], ...] = (
+    ('Brasília / São Paulo', 'America/Sao_Paulo'),
+    ('Manaus', 'America/Manaus'),
+    ('Rio Branco', 'America/Rio_Branco'),
+    ('Fernando de Noronha', 'America/Noronha'),
+    ('Fortaleza', 'America/Fortaleza'),
+    ('Recife', 'America/Recife'),
+    ('Salvador / Bahia', 'America/Bahia'),
+    ('Belém', 'America/Belem'),
+    ('Cuiabá', 'America/Cuiaba'),
+    ('Campo Grande', 'America/Campo_Grande'),
+    ('Porto Velho', 'America/Porto_Velho'),
+    ('Boa Vista', 'America/Boa_Vista'),
+)
+_TIMEZONE_LABELS: dict[str, str] = {iana: label for label, iana in BRAZIL_TIMEZONES}
+
+
+def timezone_label(iana_name: str) -> str:
+    """Retorna o nome amigável em português para fusos brasileiros conhecidos."""
+    return _TIMEZONE_LABELS.get(iana_name, iana_name)
+
 _USER_RE = re.compile(r'^[A-Za-z0-9._]{1,30}$')
 _TIME_RE = re.compile(r'^([01]\d|2[0-3]):[0-5]\d$')
 

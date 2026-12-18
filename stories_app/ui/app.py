@@ -4,30 +4,37 @@ from __future__ import annotations
 import contextlib
 import copy
 import os
-import re
 import sqlite3
 import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import TypeVar
 
-from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal, qInstallMessageHandler
+from PySide6.QtCore import (
+    QDate,
+    QLocale,
+    Qt,
+    QThread,
+    QTimer,
+    QUrl,
+    Signal,
+    qInstallMessageHandler,
+)
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDateEdit,
     QFrame,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QMainWindow,
     QMenu,
     QMessageBox,
-    QProgressBar,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -38,7 +45,7 @@ from PySide6.QtWidgets import (
 )
 
 import stories
-from stories_app import health, settings_store
+from stories_app import health, pipeline, settings_store
 from stories_app.engine import (
     Clock,
     IncidentTracker,
@@ -58,6 +65,7 @@ from stories_app.scheduler_info import (
     set_start_with_windows,
     update_task_time,
 )
+from stories_app.ui.controller import UIStateController, confirm_instagram_login
 from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
 from stories_app.ui.single_instance import SingleInstanceGuard
 from stories_app.ui.theme import APP_QSS, PALETTE
@@ -69,6 +77,7 @@ from stories_app.ui.widgets import (
     FramingDialog,
     PauseDialog,
     ResolveAttemptDialog,
+    TechnicalDetailsDisclosure,
     TwoFactorBridge,
     create_tray_icon,
     make_badge,
@@ -428,7 +437,7 @@ class MainWindow(QMainWindow):
         self.framed_thumb: QPixmap | None = None
         self.active_framed_copy: FramedCopyResult | None = None
         self.history_page = 1
-        self._busy = False
+        self.ui_controller = UIStateController(self)
         self._framing_busy = False
         self._shutting_down = False
         self._snapshot_seq = 0
@@ -453,8 +462,12 @@ class MainWindow(QMainWindow):
         self._last_queue_list_sig: object = None
         self._last_history_sig: object = None
         self._tray: QSystemTrayIcon | None = None
+        self._tray_sync_action: QAction | None = None
         self._tray_pause_status_action: QAction | None = None
         self._tray_pause_action: QAction | None = None
+        self._tray_test_action: QAction | None = None
+        self._history_resolve_buttons: list[QPushButton] = []
+        self._queue_sync_buttons: list[QPushButton] = []
         self._last_notif_tab = 'history'
         self._workers: list[QThread] = []
         self._setup_steps: list[dict] = []
@@ -508,11 +521,12 @@ class MainWindow(QMainWindow):
         root.addWidget(self.banner)
 
         # Confirmação breve não bloqueante (ex.: sincronização concluída)
-        self.feedback_banner = ActionBanner()
+        self.feedback_banner = ActionBanner(dismissible=True)
         root.addWidget(self.feedback_banner)
         self._feedback_timer = QTimer(self)
         self._feedback_timer.setSingleShot(True)
         self._feedback_timer.timeout.connect(self.feedback_banner.hide_banner)
+        self.feedback_banner.dismissed.connect(self._feedback_timer.stop)
 
         # Barra de progresso indeterminada compartilhada (envio, sincronização, gravações)
         self.progress_bar = AsyncProgressBar()
@@ -562,6 +576,8 @@ class MainWindow(QMainWindow):
         root.addWidget(self.footer)
 
         # Conexões
+        self.ui_controller.busy_changed.connect(self._on_busy_changed)
+        self.ui_controller.feedback_requested.connect(self._show_feedback_banner)
         self.btn_sync.clicked.connect(self.trigger_sync)
         self.btn_pause.clicked.connect(self.trigger_pause_or_resume)
         self.btn_register_task.clicked.connect(self.trigger_register_task)
@@ -581,10 +597,24 @@ class MainWindow(QMainWindow):
         self._startup_diag_timer.timeout.connect(self.diag_tab.run_offline)
         self._startup_diag_timer.start(1500)
 
+    @property
+    def _busy(self) -> bool:
+        return self.ui_controller.is_busy
+
+    def _show_feedback_banner(self, message: str, tone: str = 'success', timeout_ms: int = 6000) -> None:
+        if not message:
+            return
+        self.feedback_banner.show_message(message, tone=tone)
+        self._feedback_timer.start(timeout_ms)
+
     def _build_settings_tabs(self) -> None:
         service = self.backend.health_service
-        self.config_tab = ConfigTab(service, task_time_fn=None if self.backend.is_demo else update_task_time)
-        self.diag_tab = DiagnosticsTab(service)
+        self.config_tab = ConfigTab(
+            service,
+            task_time_fn=None if self.backend.is_demo else update_task_time,
+            controller=self.ui_controller,
+        )
+        self.diag_tab = DiagnosticsTab(service, controller=self.ui_controller)
         self.diag_tab.request_sync.connect(self.trigger_sync)
         self.tabs.addTab(self.config_tab, 'Configuração')
         self.tabs.addTab(self.diag_tab, 'Diagnóstico')
@@ -596,7 +626,8 @@ class MainWindow(QMainWindow):
 
     def _on_config_saved(self) -> None:
         invalidate_windows_task_cache()
-        self.diag_tab.run_offline()
+        if not self._busy:
+            self.diag_tab.run_offline()
         self.refresh_snapshot()
 
     def _on_diagnostics_finished(self, level: str) -> None:
@@ -822,28 +853,18 @@ class MainWindow(QMainWindow):
         self.lbl_framed_active.setVisible(False)
         right.addWidget(self.lbl_framed_active)
 
-        self.framing_progress_box = QWidget()
-        self.framing_progress_box.setStyleSheet('background: transparent;')
-        fp_lay = QVBoxLayout(self.framing_progress_box)
-        fp_lay.setContentsMargins(0, 2, 0, 2)
-        fp_lay.setSpacing(6)
-        self.lbl_framing_progress = QLabel('Atualizando prévia do vídeo enquadrado…')
-        self.lbl_framing_progress.setObjectName('Muted')
-        self.lbl_framing_progress.setWordWrap(True)
-        self.framing_progress = QProgressBar()
-        self.framing_progress.setRange(0, 0)
-        self.framing_progress.setTextVisible(False)
-        fp_lay.addWidget(self.lbl_framing_progress)
-        fp_lay.addWidget(self.framing_progress)
-        self.framing_progress_box.setVisible(False)
-        right.addWidget(self.framing_progress_box)
+        self.framing_progress_bar = AsyncProgressBar()
+        self.framing_progress_box = self.framing_progress_bar
+        self.lbl_framing_progress = self.framing_progress_bar.lbl_status
+        self.framing_progress = self.framing_progress_bar.progress
+        right.addWidget(self.framing_progress_bar)
 
         actions = QHBoxLayout()
         actions.setSpacing(8)
         self.btn_watch = QPushButton('Ver vídeo')
         self.btn_watch.setAccessibleName('Abrir vídeo local no player padrão')
         self.btn_frame = QPushButton('Enquadrar 9:16')
-        self.btn_frame.setAccessibleName('Abrir enquadramento 9 por 16 da V2')
+        self.btn_frame.setAccessibleName('Ajustar enquadramento 9 por 16')
         self.btn_publish = QPushButton('Publicar agora')
         self.btn_publish.setObjectName('PrimaryButton')
         self.btn_publish.setAccessibleName('Publicar agora com confirmação')
@@ -904,20 +925,28 @@ class MainWindow(QMainWindow):
         self.cmb_status.addItem('Falhou antes do envio', 'failed')
         self.cmb_status.addItem('Resultado incerto', 'unknown')
         self.cmb_status.addItem('Em andamento', 'claimed')
+        self.chk_date_filter = QCheckBox('Filtrar por data')
+        self.chk_date_filter.setAccessibleName('Ativar filtro por data no histórico')
         self.lbl_date_filter = QLabel('Data:')
-        self.txt_date = QLineEdit()
-        self.txt_date.setPlaceholderText('Filtrar data (AAAA-MM-DD)')
-        self.txt_date.setAccessibleName('Filtrar histórico por data, formato AAAA-MM-DD')
-        self.lbl_date_filter.setBuddy(self.txt_date)
-        self.txt_date.setMaximumWidth(180)
+        self.date_filter_edit = QDateEdit()
+        self.date_filter_edit.setCalendarPopup(True)
+        self.date_filter_edit.setDisplayFormat('dd/MM/yyyy')
+        self.date_filter_edit.setLocale(QLocale(QLocale.Language.Portuguese, QLocale.Country.Brazil))
+        today = self.backend.clock.local_now().date()
+        self.date_filter_edit.setDate(QDate(today.year, today.month, today.day))
+        self.date_filter_edit.setEnabled(False)
+        self.date_filter_edit.setAccessibleName('Filtrar histórico por data, formato dd/MM/aaaa')
+        self.lbl_date_filter.setBuddy(self.date_filter_edit)
+        self.date_filter_edit.setMaximumWidth(150)
         self.btn_filter = QPushButton('Filtrar')
         self.btn_filter.setAccessibleName('Aplicar filtros do histórico')
         self.btn_clear_filters = QPushButton('Limpar filtros')
         self.btn_clear_filters.setAccessibleName('Limpar filtros do histórico')
         filters.addWidget(self.lbl_status_filter)
         filters.addWidget(self.cmb_status)
+        filters.addWidget(self.chk_date_filter)
         filters.addWidget(self.lbl_date_filter)
-        filters.addWidget(self.txt_date)
+        filters.addWidget(self.date_filter_edit)
         filters.addWidget(self.btn_filter)
         filters.addWidget(self.btn_clear_filters)
         filters.addStretch(1)
@@ -957,7 +986,7 @@ class MainWindow(QMainWindow):
 
         self.btn_filter.clicked.connect(self._reset_history_page_and_refresh)
         self.btn_clear_filters.clicked.connect(self._clear_history_filters)
-        self.txt_date.returnPressed.connect(self._reset_history_page_and_refresh)
+        self.chk_date_filter.toggled.connect(self._on_date_filter_toggled)
         self.cmb_status.currentIndexChanged.connect(self._reset_history_page_and_refresh)
         self.btn_prev_page.clicked.connect(self._prev_history_page)
         self.btn_next_page.clicked.connect(self._next_history_page)
@@ -966,17 +995,27 @@ class MainWindow(QMainWindow):
         self,
         tray: QSystemTrayIcon,
         *,
+        sync_action: QAction | None = None,
         pause_status_action: QAction | None = None,
         pause_action: QAction | None = None,
+        test_action: QAction | None = None,
     ) -> None:
         self._tray = tray
+        self._tray_sync_action = sync_action
         self._last_tray_state = None
         self._last_tray_tooltip = None
         self._tray_pause_status_action = pause_status_action
         self._tray_pause_action = pause_action
+        self._tray_test_action = test_action
         self._tray.messageClicked.connect(self._on_tray_message_clicked)
+        self._sync_tray_actions_enabled(self._busy)
         if self.snapshot:
             self._sync_tray_pause_menu(self.snapshot.get('pause') or {})
+
+    def _sync_tray_actions_enabled(self, busy: bool) -> None:
+        for action in (self._tray_sync_action, self._tray_pause_action, self._tray_test_action):
+            if action is not None:
+                action.setEnabled(not busy)
 
     def _sync_tray_pause_menu(self, pause: dict) -> None:
         is_paused = bool(pause.get('active'))
@@ -1084,7 +1123,7 @@ class MainWindow(QMainWindow):
             self.backend,
             self.history_page,
             str(self.cmb_status.currentData() or 'all'),
-            self.txt_date.text().strip(),
+            self._selected_history_date_iso(),
             request_id=req_id,
             light_poll=light_poll,
         )
@@ -1126,7 +1165,7 @@ class MainWindow(QMainWindow):
             self.backend,
             self.history_page,
             str(self.cmb_status.currentData() or 'all'),
-            self.txt_date.text().strip(),
+            self._selected_history_date_iso(),
             request_id=req_id,
         )
         worker.loaded.connect(self._on_history_loaded)
@@ -1291,10 +1330,11 @@ class MainWindow(QMainWindow):
         self._sync_tray_pause_menu(pause)
 
         if self._tray is not None:
-            self._update_tray_appearance(
-                snap.get('tray_state', 'ready'),
-                f'Stories Pessoal — {snap.get("tray_label", "Pronto")}',
-            )
+            if not self._busy:
+                self._update_tray_appearance(
+                    snap.get('tray_state', 'ready'),
+                    f'Stories Pessoal — {snap.get("tray_label", "Pronto")}',
+                )
             if isinstance(notif, dict):
                 self._last_notif_tab = notif.get('target_tab', 'history')
                 icon_type = (
@@ -1304,24 +1344,26 @@ class MainWindow(QMainWindow):
                 )
                 self._tray.showMessage(notif['title'], notif['body'], icon_type, 8000)
 
+    @staticmethod
+    def _badge_colors_for_tray_state(state: str) -> tuple[str, str]:
+        if state == 'needs_attention':
+            return PALETTE['attention'], PALETTE['attention_bg']
+        if state == 'paused':
+            return PALETTE['paused'], PALETTE['paused_bg']
+        if state in ('no_videos', 'offline'):
+            return PALETTE['text_secondary'], PALETTE['surface_alt']
+        if state == 'publishing':
+            return PALETTE['scheduled'], PALETTE['scheduled_bg']
+        return PALETTE['success'], PALETTE['success_bg']
+
     def _set_status_pill(self, label: str, fg: str, bg: str) -> None:
-        self.lbl_status_pill.setText(label)
-        self.lbl_status_pill.setStyleSheet(
-            f'background-color: {bg}; color: {fg}; border-radius: 7px; padding: 4px 10px; font-weight: 700;'
-        )
+        update_badge(self.lbl_status_pill, label, fg, bg)
 
     def _update_status_badge(self, snap: dict) -> None:
         state = snap.get('tray_state', 'ready')
         label = snap.get('tray_label', 'Pronto')
-        if state == 'needs_attention':
-            fg, bg = PALETTE['attention'], PALETTE['attention_bg']
-        elif state == 'paused':
-            fg, bg = PALETTE['paused'], PALETTE['paused_bg']
-        elif state in ('no_videos', 'offline'):
-            fg, bg = PALETTE['text_secondary'], PALETTE['surface_alt']
-        else:
-            fg, bg = PALETTE['success'], PALETTE['success_bg']
-        update_badge(self.lbl_status_pill, label, fg, bg)
+        fg, bg = self._badge_colors_for_tray_state(state)
+        self._set_status_pill(label, fg, bg)
 
     @staticmethod
     def _set_button_primary(btn: QPushButton, is_primary: bool) -> None:
@@ -1423,19 +1465,18 @@ class MainWindow(QMainWindow):
 
         sched = snap.get('schedule') or {}
         post_time = str(setup.get('post_time') or '09:00')
-        task_name = sched.get('task_name') or 'InstagramStoriesPessoal'
         if not sched.get('supported', True):
             sched_done = True
             sched_detail = 'Agendamento automático disponível apenas no Windows.'
         elif sched.get('exists') and sched.get('enabled'):
             sched_done = True
-            sched_detail = f'Tarefa {task_name} ativa ({post_time}).'
+            sched_detail = f'Agendamento diário ativo ({post_time}).'
         elif sched.get('exists'):
             sched_done = False
-            sched_detail = f'Tarefa {task_name} está desativada ({post_time}).'
+            sched_detail = f'Agendamento diário está desativado ({post_time}).'
         else:
             sched_done = False
-            sched_detail = f'Tarefa {task_name} ainda não registrada ({post_time}).'
+            sched_detail = f'Agendamento diário ainda não registrado ({post_time}).'
 
         return [
             {'id': 'account', 'done': account_done, 'detail': account_detail},
@@ -1548,7 +1589,11 @@ class MainWindow(QMainWindow):
             self.lbl_thumb.setPixmap(QPixmap())
             self.lbl_thumb.setText('Sem vídeo')
             self.lbl_duration.setText('')
-            self.lbl_next_badge.setText('FILA')
+            empty_state = snap.get('tray_state') or 'no_videos'
+            if empty_state == 'ready':
+                empty_state = 'no_videos'
+            fg, bg = self._badge_colors_for_tray_state(empty_state)
+            update_badge(self.lbl_next_badge, 'FILA', fg, bg)
             empty_msg = (snap.get('queue') or {}).get('empty_message') or 'Nenhum vídeo elegível'
             self.lbl_next_title.setText(empty_msg)
             self.lbl_next_account.setText(f'Conta de destino: @{snap.get("account", "")}')
@@ -1586,18 +1631,18 @@ class MainWindow(QMainWindow):
         mc = cand['media_check']
         dur = mc.get('duration') or 0.0
         self.lbl_duration.setText(f'00:{int(dur):02d}' if dur < 60 else f'{int(dur)}s')
-        self.lbl_next_badge.setText(snap.get('tray_label', 'PRÓXIMO').upper())
+        fg, bg = self._badge_colors_for_tray_state(snap.get('tray_state', 'ready'))
+        update_badge(self.lbl_next_badge, snap.get('tray_label', 'PRÓXIMO').upper(), fg, bg)
         self.lbl_next_title.setText(cand['filename'])
         self.lbl_next_account.setText(f'Conta de destino  @{cand["account"]}')
         self.lbl_next_pos.setText(f'Vídeo {cand["position"]} de {cand["total_in_cycle"]}  ·  Rodada {cand["cycle_id"]}')
 
         if self.active_framed_copy is not None:
-            self.lbl_media_status.setText('Cópia local 9:16 validada')
+            self.lbl_media_status.setText('Cópia local 9:16 pronta')
             self.lbl_media_status.setStyleSheet(f'font-weight: 700; color: {PALETTE["success"]};')
             mode_pt = 'Encaixar' if self.active_framed_copy.mode == 'fit' else 'Preencher'
             self.lbl_media_detail.setText(
-                f'{mode_pt} · {self.active_framed_copy.width} × {self.active_framed_copy.height} · '
-                f'SHA-256 {self.active_framed_copy.copy_sha256[:12]}…'
+                f'{mode_pt} · {self.active_framed_copy.width} × {self.active_framed_copy.height} · pronto para envio'
             )
             self.lbl_framed_active.setText('Cópia local pronta para envio confirmado (original intacto).')
             self.lbl_framed_active.setVisible(True)
@@ -1620,7 +1665,7 @@ class MainWindow(QMainWindow):
 
         file_ok = Path(cand['path']).is_file()
         session_ok = self.backend.is_demo or bool(snap.get('session_ready'))
-        self.btn_watch.setEnabled(file_ok)
+        self.btn_watch.setEnabled(not self._busy and not self._framing_busy and file_ok)
         self.btn_frame.setEnabled(
             not self._busy
             and not self._framing_busy
@@ -1699,6 +1744,7 @@ class MainWindow(QMainWindow):
             return
         self._last_queue_list_sig = copy.deepcopy(queue_list_sig)
         self._clear_layout(self.queue_list_container)
+        self._queue_sync_buttons.clear()
 
         for idx, item in enumerate(q.get('remaining') or []):
             card = QFrame()
@@ -1752,17 +1798,21 @@ class MainWindow(QMainWindow):
                 ],
             )
             self.queue_list_container.addWidget(empty_card)
+            if empty_card.buttons:
+                empty_card.buttons[0].setEnabled(not self._busy)
+                self._queue_sync_buttons.append(empty_card.buttons[0])
 
     def _update_history_tab(self, snap: dict) -> None:
         hist = snap.get('history') or {}
         items = hist.get('items') or []
-        has_filter = (self.cmb_status.currentData() or 'all') != 'all' or bool(self.txt_date.text().strip())
+        has_filter = (self.cmb_status.currentData() or 'all') != 'all' or bool(self._selected_history_date_iso())
         total = int(hist.get('total') or 0)
         psize = max(1, int(hist.get('page_size') or 10))
         history_sig = (items, total, psize, self.history_page, has_filter)
         if history_sig == self._last_history_sig:
             return
         self._last_history_sig = copy.deepcopy(history_sig)
+        self._history_resolve_buttons.clear()
 
         # Remove todos widgets exceto o stretch final
         while self.history_list_layout.count() > 1:
@@ -1772,10 +1822,11 @@ class MainWindow(QMainWindow):
                 w.deleteLater()
 
         if not items:
+            has_filter = (self.cmb_status.currentData() or 'all') != 'all' or self.chk_date_filter.isChecked()
             if has_filter:
                 empty_card = EmptyStateCard(
                     'Nenhuma tentativa encontrada para este filtro.',
-                    'Ajuste a situação ou a data informada, ou limpe os filtros para ver todo o histórico.',
+                    'Ajuste a situação ou a data selecionada, ou limpe os filtros para ver todo o histórico.',
                     actions=[('Limpar filtros', self._clear_history_filters, False)],
                 )
             else:
@@ -1806,7 +1857,8 @@ class MainWindow(QMainWindow):
             top.addWidget(ts_lbl)
             lay.addLayout(top)
 
-            fname_lbl = QLabel(f'#{item["id"]} · {item["filename"]}')
+            fname_lbl = QLabel(item['filename'])
+            fname_lbl.setStyleSheet('font-weight: 600;')
             fname_lbl.setWordWrap(True)
             fname_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             lay.addWidget(fname_lbl)
@@ -1816,20 +1868,41 @@ class MainWindow(QMainWindow):
                 err_lbl.setObjectName('Muted')
                 err_lbl.setWordWrap(True)
                 lay.addWidget(err_lbl)
-            if item.get('story_pk'):
-                pk_lbl = QLabel(f'Story ID: {item["story_pk"]}')
-                pk_lbl.setObjectName('Subtle')
-                lay.addWidget(pk_lbl)
+            elif st == 'posted':
+                is_manual_confirmed = item.get('story_pk') == pipeline.MANUAL_POSTED_STORY_PK
+                posted_lbl = QLabel('Confirmado manualmente' if is_manual_confirmed else 'Publicado no Instagram')
+                posted_lbl.setObjectName('Muted')
+                posted_lbl.setWordWrap(True)
+                lay.addWidget(posted_lbl)
 
             if st in ('unknown', 'claimed'):
                 btn_res = QPushButton('Registrar verificação →')
                 btn_res.setObjectName('PrimaryButton')
+                btn_res.setEnabled(not self._busy)
                 btn_res.clicked.connect(lambda _=False, att=item: self._open_resolve_dialog(att))
+                self._history_resolve_buttons.append(btn_res)
                 lay.addWidget(btn_res, 0, Qt.AlignmentFlag.AlignLeft)
             elif item.get('can_retry_manual'):
                 btn_retry = QPushButton('Ir para Próximo (nova confirmação)')
                 btn_retry.clicked.connect(lambda: self.show_tab('next'))
                 lay.addWidget(btn_retry, 0, Qt.AlignmentFlag.AlignLeft)
+
+            tech_parts = [f'Registro {item["id"]}']
+            if item.get('framing_mode'):
+                fmode = 'Encaixar' if item['framing_mode'] == 'fit' else 'Preencher'
+                tech_parts.append(f'Cópia local 9:16 aplicada ({fmode})')
+            if item.get('story_pk'):
+                if item['story_pk'] == pipeline.MANUAL_POSTED_STORY_PK:
+                    tech_parts.append('Confirmação manual registrada')
+                else:
+                    tech_parts.append(f'Story ID: {item["story_pk"]}')
+            lay.addWidget(
+                TechnicalDetailsDisclosure(
+                    ' · '.join(tech_parts),
+                    align_right=True,
+                    accessible_name=f'Detalhes técnicos de {item["filename"]}',
+                )
+            )
 
             self.history_list_layout.insertWidget(row_idx, card)
 
@@ -1846,17 +1919,17 @@ class MainWindow(QMainWindow):
         if sched.get('exists'):
             estado = 'Ativo' if sched.get('enabled') else 'Desabilitado'
             txt = (
-                f'Agendamento do Windows ({sched.get("task_name")}): {estado} · '
+                f'Agendamento diário: {estado} · '
                 f'Próxima: {sched.get("next_run_at") or "—"} · Última: {sched.get("last_run_at") or "—"}'
             )
             if sched.get('timezone_mismatch'):
                 txt += ' · ATENÇÃO: fuso horário do Windows diverge de Brasília!'
             self.btn_register_task.setVisible(not bool(sched.get('enabled')) and not schedule_in_strip)
         elif sched.get('supported'):
-            txt = f'Agendamento do Windows ({sched.get("task_name")}): não registrado'
+            txt = 'Agendamento diário: não registrado'
             self.btn_register_task.setVisible(not schedule_in_strip)
         else:
-            txt = 'Agendamento do Windows: indisponível fora do Windows.'
+            txt = 'Agendamento diário: indisponível fora do Windows.'
             self.btn_register_task.setVisible(False)
         self.lbl_schedule.setText(txt)
 
@@ -1873,39 +1946,31 @@ class MainWindow(QMainWindow):
             self.chk_startup.blockSignals(False)
             QMessageBox.warning(self, 'Inicialização', f'Não foi possível alterar a preferência: {exc}')
 
-    def _validate_history_date(self) -> bool:
-        raw = self.txt_date.text().strip()
-        if not raw:
-            self.lbl_history_filter_error.setText('')
-            self.lbl_history_filter_error.setVisible(False)
-            return True
-        if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', raw):
-            self.lbl_history_filter_error.setText('Data inválida. Use o formato AAAA-MM-DD (ex.: 2026-12-02).')
-            self.lbl_history_filter_error.setVisible(True)
-            return False
-        try:
-            datetime.strptime(raw, '%Y-%m-%d')
-        except ValueError:
-            self.lbl_history_filter_error.setText('Data inexistente. Informe uma data válida no formato AAAA-MM-DD.')
-            self.lbl_history_filter_error.setVisible(True)
-            return False
-        self.lbl_history_filter_error.setText('')
-        self.lbl_history_filter_error.setVisible(False)
-        return True
+    def _selected_history_date_iso(self) -> str:
+        if not self.chk_date_filter.isChecked():
+            return ''
+        qd = self.date_filter_edit.date()
+        return date(qd.year(), qd.month(), qd.day()).isoformat()
+
+    def _on_date_filter_toggled(self, checked: bool) -> None:
+        self.date_filter_edit.setEnabled(checked)
 
     def _clear_history_filters(self) -> None:
         self.cmb_status.blockSignals(True)
         self.cmb_status.setCurrentIndex(0)
         self.cmb_status.blockSignals(False)
-        self.txt_date.clear()
+        self.chk_date_filter.blockSignals(True)
+        self.chk_date_filter.setChecked(False)
+        self.chk_date_filter.blockSignals(False)
+        self.date_filter_edit.setEnabled(False)
         self.lbl_history_filter_error.setText('')
         self.lbl_history_filter_error.setVisible(False)
         self.history_page = 1
         self.refresh_history()
 
     def _reset_history_page_and_refresh(self) -> None:
-        if not self._validate_history_date():
-            return
+        self.lbl_history_filter_error.setText('')
+        self.lbl_history_filter_error.setVisible(False)
         self.history_page = 1
         self.refresh_history()
 
@@ -1955,8 +2020,7 @@ class MainWindow(QMainWindow):
             self.active_framed_copy = framed_copy
             self.framed_thumb = None
             self._framing_busy = True
-            self.framing_progress.setRange(0, 0)
-            self.framing_progress_box.setVisible(True)
+            self.framing_progress_bar.start('Atualizando prévia do vídeo enquadrado…', cancellable=False)
             self._update_next_tab(self.snapshot)
 
             def _postprocess() -> dict:
@@ -1976,7 +2040,7 @@ class MainWindow(QMainWindow):
 
     def _on_framing_postprocess_done(self, res: dict) -> None:
         self._framing_busy = False
-        self.framing_progress_box.setVisible(False)
+        self.framing_progress_bar.stop()
         framed_copy = res.get('framed_copy')
         thumb_file = res.get('thumb_file')
         if self.active_framed_copy == framed_copy:
@@ -1986,7 +2050,7 @@ class MainWindow(QMainWindow):
 
     def _on_framing_postprocess_failed(self, msg: str) -> None:
         self._framing_busy = False
-        self.framing_progress_box.setVisible(False)
+        self.framing_progress_bar.stop()
         if self.snapshot:
             self._update_next_tab(self.snapshot)
         QMessageBox.warning(self, 'Prévia enquadrada', f'Não foi possível atualizar a prévia local: {msg}')
@@ -2034,7 +2098,8 @@ class MainWindow(QMainWindow):
             identity['framing_mode'] = framed_at_open.mode
 
         allow_pause = bool(pause_state.get('active'))
-        self._set_busy(True, 'Enviando vídeo confirmado…', publishing=True)
+        if not self._set_busy(True, 'Enviando vídeo confirmado…', op_id='publish', publishing=True):
+            return
         self._run_worker(
             lambda: self.backend.publish(identity, allow_during_pause=allow_pause),
             self._on_publish_done,
@@ -2046,15 +2111,14 @@ class MainWindow(QMainWindow):
             self.active_framed_copy = None
             self.framed_thumb = None
             self._framed_thumb_key = None
-            QMessageBox.information(self, 'Publicado', res.get('message') or 'Story publicado.')
+            self.ui_controller.notify_feedback(res.get('message') or 'Story publicado.')
         else:
             QMessageBox.warning(self, 'Atenção', res.get('message') or 'Não foi possível concluir a publicação.')
         self.refresh_snapshot()
 
     def trigger_sync(self) -> None:
-        if self._busy:
+        if not self._set_busy(True, 'Atualizando fila…', op_id='sync', syncing=True):
             return
-        self._set_busy(True, 'Atualizando fila…', syncing=True)
         self._run_worker(self.backend.sync_now, self._on_sync_done)
 
     def _on_sync_done(self, res: dict) -> None:
@@ -2063,8 +2127,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, 'Atualização da fila', res.get('message') or 'Falha ao atualizar fila.')
         else:
             msg = res.get('message') or 'Fila atualizada com sucesso.'
-            self.feedback_banner.show_message(msg, tone='success')
-            self._feedback_timer.start(6000)
+            self.ui_controller.notify_feedback(msg)
         self.refresh_snapshot()
 
     def trigger_pause_or_resume(self) -> None:
@@ -2072,30 +2135,36 @@ class MainWindow(QMainWindow):
             return
         pause = self.snapshot.get('pause') or {}
         if pause.get('active'):
-            self._set_busy(True, 'Retomando agendamento…')
+            if not self._set_busy(True, 'Retomando agendamento…', op_id='resume'):
+                return
             self._run_worker(self.backend.resume, self._on_resume_done)
             return
         dlg = PauseDialog(self.backend.clock.local_now(), stories.POST_TIME, parent=self)
         if dlg.exec() == PauseDialog.DialogCode.Accepted:
-            if self._busy:
-                return
             day_iso = dlg.selected_iso_day()
-            self._set_busy(True, 'Salvando pausa do agendamento…')
+            if not self._set_busy(True, 'Salvando pausa do agendamento…', op_id='pause'):
+                return
             self._run_worker(lambda: self.backend.pause_until(day_iso), self._on_pause_done)
 
     def _on_resume_done(self, _res: dict) -> None:
         self._set_busy(False)
-        QMessageBox.information(self, 'Agendamento retomado', 'A pausa foi encerrada. Nenhum vídeo foi publicado agora.')
+        self.ui_controller.notify_feedback('Agendamento retomado. Nenhum vídeo foi publicado agora.')
         self.refresh_snapshot()
 
-    def _on_pause_done(self, _res: dict) -> None:
+    def _on_pause_done(self, res: dict) -> None:
         self._set_busy(False)
+        until = res.get('pause_until_display') if isinstance(res, dict) else ''
+        msg = f'Agendamento pausado até {until}.' if until else 'Agendamento pausado.'
+        self.ui_controller.notify_feedback(msg)
         self.refresh_snapshot()
 
     def trigger_login(self) -> None:
         if self._busy:
             return
-        self._set_busy(True, 'Entrando no Instagram…')
+        if not confirm_instagram_login(self):
+            return
+        if not self._set_busy(True, 'Entrando no Instagram…', op_id='login'):
+            return
         self._run_worker(self.backend.health_service.login, self._on_login_done)
 
     def _on_login_done(self, result: object) -> None:
@@ -2103,22 +2172,36 @@ class MainWindow(QMainWindow):
         if isinstance(result, health.CheckResult) and result.status != health.OK:
             msg = '\n\n'.join(part for part in (result.detail, result.fix) if part) or 'Não foi possível entrar no Instagram.'
             QMessageBox.warning(self, 'Login no Instagram', msg)
+        else:
+            ok_msg = (
+                result.detail
+                if isinstance(result, health.CheckResult) and result.detail
+                else 'Login no Instagram validado e sessão salva.'
+            )
+            self.ui_controller.notify_feedback(ok_msg)
         self.diag_tab.run_offline()
         self.refresh_snapshot()
 
     def trigger_register_task(self) -> None:
-        if self._busy:
+        if not self._set_busy(True, 'Ativando agendamento diário no Windows…', op_id='register_task'):
             return
-        self._set_busy(True, 'Ativando agendamento diário no Windows…')
         self._run_worker(self.backend.health_service.register_task, self._on_register_task_done)
 
     def _on_register_task_done(self, result: object) -> None:
         self._set_busy(False)
         ok, message = result if isinstance(result, tuple) else (False, 'Falha ao ativar agendamento.')
-        if not ok:
+        if ok:
+            self.ui_controller.notify_feedback(str(message) or 'Agendamento diário ativado no Windows.')
+        else:
             QMessageBox.warning(self, 'Agendamento do Windows', str(message))
         self.refresh_snapshot()
-        self.diag_tab._start(lambda: self.backend.health_service.offline(include_schedule=True), self.diag_tab._show_results)
+        self.diag_tab._start(
+            lambda: self.backend.health_service.offline(include_schedule=True),
+            self.diag_tab._show_results,
+            status_text='Verificando agendamento…',
+            update_subtitle=False,
+            acquire_global_lock=False,
+        )
 
     def _open_blocking_resolution(self) -> None:
         block = self.snapshot.get('blocking_reason') or {}
@@ -2143,16 +2226,19 @@ class MainWindow(QMainWindow):
             return
         dlg = ResolveAttemptDialog(attempt, parent=self)
         if dlg.exec() == ResolveAttemptDialog.DialogCode.Accepted and dlg.chosen_resolution:
-            if self._busy:
-                return
             attempt_id = attempt['id']
             resolution = dlg.chosen_resolution
-            self._set_busy(True, 'Registrando verificação…')
+            if not self._set_busy(True, 'Registrando verificação…', op_id='resolve'):
+                return
             self._run_worker(lambda: self.backend.resolve(attempt_id, resolution), self._on_resolve_done)
 
     def _on_resolve_done(self, res: dict) -> None:
         self._set_busy(False)
-        QMessageBox.information(self, 'Verificação registrada', res.get('message') or '')
+        if isinstance(res, dict) and res.get('ok') is False:
+            QMessageBox.warning(self, 'Verificação', res.get('message') or 'Não foi possível registrar a verificação.')
+        else:
+            msg = res.get('message') if isinstance(res, dict) else ''
+            self.ui_controller.notify_feedback(msg or 'Verificação registrada.')
         self.refresh_snapshot()
 
     def _set_busy(
@@ -2160,29 +2246,62 @@ class MainWindow(QMainWindow):
         busy: bool,
         status_text: str | None = None,
         *,
+        op_id: str = 'main',
         publishing: bool = False,
         syncing: bool = False,
-    ) -> None:
-        self._busy = busy
+    ) -> bool:
+        if busy:
+            pill_label = 'Em envio' if publishing else ('Sincronizando' if syncing else None)
+            tray_state = 'publishing' if publishing else None
+            tray_label = 'Em envio' if publishing else None
+            return self.ui_controller.begin_operation(
+                op_id,
+                status_text or 'Processando em segundo plano…',
+                pill_label=pill_label,
+                tray_state=tray_state,
+                tray_label=tray_label,
+                show_main_progress=True,
+                update_subtitle=True,
+            )
+        self.ui_controller.end_operation()
+        return True
+
+    def _on_busy_changed(self, busy: bool) -> None:
         self.btn_sync.setEnabled(not busy)
         self.btn_pause.setEnabled(not busy)
         self.btn_banner_action.setEnabled(not busy)
         self.btn_register_task.setEnabled(not busy)
+        self.chk_startup.setEnabled(not busy)
+        self._sync_tray_actions_enabled(busy)
         for step_id, row_info in getattr(self, '_setup_rows', {}).items():
             row_info['button'].setEnabled(
                 (not busy) and (step_id != 'session' or getattr(self, '_setup_account_done', False))
             )
+        for btn in self._history_resolve_buttons:
+            btn.setEnabled(not busy)
+        if self.next_empty_card.buttons:
+            self.next_empty_card.buttons[0].setEnabled(not busy)
+        for btn in self._queue_sync_buttons:
+            btn.setEnabled(not busy)
         if busy:
+            self.btn_watch.setEnabled(False)
             self.btn_publish.setEnabled(False)
             self.btn_frame.setEnabled(False)
-            self.progress_bar.start(status_text or 'Processando em segundo plano…', cancellable=False)
-            if status_text:
+            status_text = self.ui_controller.status_text
+            if self.ui_controller.show_main_progress:
+                self.progress_bar.start(status_text or 'Processando em segundo plano…', cancellable=False)
+            if status_text and self.ui_controller.update_subtitle:
                 self.lbl_subtitle.setText(status_text)
-            if publishing:
-                self._set_status_pill('Em envio', PALETTE['scheduled'], PALETTE['scheduled_bg'])
-                self._update_tray_appearance('publishing', 'Stories Pessoal — Em envio')
-            elif syncing:
-                self._set_status_pill('Sincronizando', PALETTE['scheduled'], PALETTE['scheduled_bg'])
+            if self.ui_controller.pill_label:
+                update_badge(
+                    self.lbl_status_pill,
+                    self.ui_controller.pill_label,
+                    PALETTE['scheduled'],
+                    PALETTE['scheduled_bg'],
+                )
+            if self._tray is not None and self.ui_controller.tray_state:
+                self._tray.setIcon(create_tray_icon(self.ui_controller.tray_state))
+                self._tray.setToolTip(f'Stories Pessoal — {self.ui_controller.tray_label or "Processando"}')
         else:
             self.progress_bar.stop()
             if self.snapshot:
@@ -2373,7 +2492,13 @@ def run_gui(*, minimized: bool = False, demo: bool = False) -> int:
         tray.activated.connect(lambda reason: win.show_and_focus() if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick) else None)
         tray.setContextMenu(menu)
         tray.show()
-        win.attach_tray(tray, pause_status_action=act_pause_status, pause_action=act_pause)
+        win.attach_tray(
+            tray,
+            sync_action=act_sync,
+            pause_status_action=act_pause_status,
+            pause_action=act_pause,
+            test_action=act_test,
+        )
         app.setQuitOnLastWindowClosed(False)
     else:
         app.setQuitOnLastWindowClosed(True)

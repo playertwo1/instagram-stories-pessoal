@@ -146,14 +146,24 @@ class ThemeContrastTests(unittest.TestCase):
                 self.assertIn(f"color: {palette['danger']};", danger_match.group(1))
 
                 for selector in (
+                    'QSlider {',
+                    'QSlider:focus',
                     'QSlider::groove:horizontal',
                     'QSlider::handle:horizontal',
+                    'QSlider::handle:horizontal:focus',
                     'QCalendarWidget QWidget',
                     'QCalendarWidget QAbstractItemView:enabled',
                     'QMenu {',
                     'QMenu::item:selected',
                 ):
                     self.assertIn(selector, qss, f'{theme_name} QSS missing selector {selector!r}')
+
+                slider_focus = re.search(r'QSlider:focus\s*\{([^}]*)\}', qss)
+                handle_focus = re.search(r'QSlider::handle:horizontal:focus\s*\{([^}]*)\}', qss)
+                self.assertIsNotNone(slider_focus)
+                self.assertIsNotNone(handle_focus)
+                self.assertIn(palette['primary'], slider_focus.group(1))
+                self.assertIn(palette['primary'], handle_focus.group(1))
 
 
 if __name__ == '__main__':
