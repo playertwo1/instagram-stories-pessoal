@@ -260,12 +260,12 @@ class AsyncUiWorkersTests(unittest.TestCase):
         # 1. run_all
         entered = threading.Event()
         release = threading.Event()
-        orig_offline = svc.offline
+        offline_result = [health.CheckResult('env', 'Arquivo de configuração (.env)', health.OK, 'Encontrado.')]
 
         def slow_offline_all(**kw):
             entered.set()
             release.wait(timeout=5)
-            return orig_offline(**kw)
+            return list(offline_result)
 
         with (
             patch.object(svc, 'offline', side_effect=slow_offline_all),
@@ -288,7 +288,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
         def slow_offline_only(**kw):
             entered.set()
             release.wait(timeout=5)
-            return orig_offline(**kw)
+            return list(offline_result)
 
         with patch.object(svc, 'offline', side_effect=slow_offline_only):
             diag.run_offline()
@@ -317,7 +317,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
         def slow_after_offline(**kw):
             after_entered.set()
             after_release.wait(timeout=5)
-            return orig_offline(**kw)
+            return list(offline_result)
 
         with (
             patch.object(svc, 'register_task', side_effect=slow_register_task),
