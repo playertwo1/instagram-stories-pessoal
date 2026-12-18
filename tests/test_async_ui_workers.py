@@ -146,8 +146,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
         cfg.show()
         cfg.ed_time.setText('11:30')
 
-        infos: list[str] = []
-        with patch.object(QMessageBox, 'information', side_effect=lambda *args: infos.append(str(args[2]))):
+        with patch.object(QMessageBox, 'information') as info_mock:
             cfg._save()
             self.assertTrue(entered.wait(timeout=3))
             self.app.processEvents()
@@ -156,16 +155,21 @@ class AsyncUiWorkersTests(unittest.TestCase):
             self.assertEqual(cfg.save_progress.maximum(), 0)
             self.assertFalse(cfg.btn_save.isEnabled())
             self.assertFalse(cfg.btn_revert.isEnabled())
+            self.assertFalse(cfg.ed_user.isEnabled())
             self.assertIn('11:30', cfg.lbl_save_status.text())
             release.set()
-            self._pump_until(lambda: len(infos) == 1)
+            self._pump_until(lambda: not cfg.save_progress_box.isVisible() and cfg.lbl_feedback.isVisible())
 
+        info_mock.assert_not_called()
         self.assertEqual(len(worker_tids), 1)
         self.assertNotEqual(worker_tids[0], main_tid)
         self.assertFalse(cfg.save_progress_box.isVisible())
+        self.assertFalse(cfg.btn_save.isEnabled())
+        self.assertFalse(cfg.btn_revert.isEnabled())
+        self.assertIn('11:30', cfg.lbl_feedback.text())
+        cfg.ed_time.setText('12:00')
         self.assertTrue(cfg.btn_save.isEnabled())
         self.assertTrue(cfg.btn_revert.isEnabled())
-        self.assertIn('11:30', infos[0])
         cfg.close()
 
     def test_diagnostics_run_offline_runs_in_worker_and_keeps_body_enabled(self) -> None:
@@ -245,7 +249,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             win.show()
             self._pump_until(lambda: bool(win.snapshot))
 
-            # 1. Sync shows busy progress card and keeps Ver vídeo enabled
+            # 1. Sync shows busy progress card and disables conflicting actions including Ver vídeo
             win.trigger_sync()
             self.assertTrue(sync_entered.wait(timeout=3))
             self.app.processEvents()
@@ -257,7 +261,8 @@ class AsyncUiWorkersTests(unittest.TestCase):
             self.assertFalse(win.btn_pause.isEnabled())
             self.assertFalse(win.btn_publish.isEnabled())
             self.assertFalse(win.btn_frame.isEnabled())
-            self.assertTrue(win.btn_watch.isEnabled())
+            self.assertFalse(win.btn_watch.isEnabled())
+            self.assertFalse(win.chk_startup.isEnabled())
             sync_release.set()
             self._pump_until(lambda: not win._busy)
             self.assertFalse(win.busy_bar_card.isVisible())

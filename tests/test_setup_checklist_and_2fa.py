@@ -313,9 +313,11 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
                 self._pump_until(lambda: '1 de 4' in win.lbl_subtitle.text())
                 self.assertTrue(win._setup_rows['account']['badge'].isVisible())
 
-                # 3. Passo 2: login pelo botão do banner (limpa banner ao concluir)
-                win.btn_banner_action.click()
-                self._pump_until(lambda: bool(win.snapshot.get('session_ready')) and not win._busy)
+                # 3. Passo 2: login pelo botão do banner (confirmação compartilhada + limpa banner ao concluir)
+                with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes) as q_mock:
+                    win.btn_banner_action.click()
+                    self._pump_until(lambda: bool(win.snapshot.get('session_ready')) and not win._busy)
+                q_mock.assert_called_once()
                 self.assertFalse(win.banner.isVisible())
                 self.assertTrue(win._setup_rows['session']['badge'].isVisible())
 
