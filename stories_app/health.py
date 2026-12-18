@@ -339,8 +339,9 @@ class HealthService:
         invalidate_windows_task_cache()
         return saved
 
-    def has_password(self) -> bool:
-        return ss.has_password(self.settings()['IG_USERNAME'], get=self.password_get)
+    def has_password(self, username: str | None = None) -> bool:
+        target_user = (username if username is not None else self.settings()['IG_USERNAME']).strip().lstrip('@')
+        return ss.has_password(target_user, get=self.password_get)
 
     def save_password(self, password: str, *, username: str | None = None) -> None:
         target_user = (username if username is not None else self.settings()['IG_USERNAME']).strip().lstrip('@')

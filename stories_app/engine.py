@@ -872,6 +872,7 @@ def publish_confirmed(
         framing_mode = candidate_identity.get('framing_mode')
         upload_source = source
         expected_upload_sha = actual_orig_sha
+        upload_probe_data: dict | None = None
         if framed_copy_path_raw or framed_copy_sha or framing_mode:
             if not framed_copy_path_raw or not framed_copy_sha or framing_mode not in ('fit', 'fill'):
                 return {
@@ -892,7 +893,15 @@ def publish_confirmed(
                     'code': 'framed_copy_modified',
                     'message': 'A cópia enquadrada foi alterada após a geração. Gere e confirme novamente.',
                 }
-            framed_issues = stories.media_validate(framed_path)
+            try:
+                framed_probe_data = stories.media_probe(framed_path)
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+                return {
+                    'ok': False,
+                    'code': 'framed_copy_invalid',
+                    'message': 'Cópia enquadrada inválida: ' + str(exc),
+                }
+            framed_issues = stories.media_validate(framed_path, probe_data=framed_probe_data)
             if framed_issues:
                 return {
                     'ok': False,
@@ -901,6 +910,7 @@ def publish_confirmed(
                 }
             upload_source = framed_path
             expected_upload_sha = framed_copy_sha
+            upload_probe_data = framed_probe_data
 
         start_utc = clk.utc_now_iso()
         claim = stories.claim_one(
@@ -938,6 +948,7 @@ def publish_confirmed(
             sha256_fn=stories.sha256_file,
             utc_now_fn=clk.utc_now_iso,
             error_formatter=lambda exc: classify_error(exc)[1],
+            probe_data=upload_probe_data,
         )
         if result.status == 'failed':
             code, msg = classify_error(result.exception or result.error_message or '')

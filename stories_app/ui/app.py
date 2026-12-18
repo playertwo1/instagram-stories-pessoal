@@ -12,6 +12,7 @@ import tempfile
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from typing import TypeVar
 
 from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal, qInstallMessageHandler
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QPixmap, QShortcut
@@ -30,7 +31,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
-    QStackedWidget,
     QSystemTrayIcon,
     QTabWidget,
     QVBoxLayout,
@@ -74,6 +74,9 @@ from stories_app.ui.widgets import (
     make_badge,
     update_badge,
 )
+from stories_app.ui.workers import CallableWorker
+
+_T = TypeVar('_T')
 
 
 class AppBackend:
@@ -206,6 +209,30 @@ class AppBackend:
                     if target_thumb and target_thumb.is_file():
                         thumb_file = str(target_thumb)
             notif = IncidentTracker(conn, clock=self.clock).pending_notification(snap)
+            if not self.is_demo:
+                service = self.health_service
+                cfg = service.settings()
+                errors = settings_store.validate(cfg)
+                username = cfg.get('IG_USERNAME', '').strip()
+                user_valid = bool(username) and 'IG_USERNAME' not in errors
+                pwd_ok = user_valid and service.has_password(username=username)
+                try:
+                    mp4_count = (
+                        sum(1 for p in self.video_dir.iterdir() if p.suffix.lower() == '.mp4')
+                        if self.video_dir.is_dir()
+                        else 0
+                    )
+                except OSError:
+                    mp4_count = 0
+                snap['setup_state'] = {
+                    'username': username,
+                    'user_valid': user_valid,
+                    'has_password': pwd_ok,
+                    'mp4_count': mp4_count,
+                    'post_time': cfg.get('POST_TIME') or '09:00',
+                }
+            else:
+                snap['setup_state'] = None
             return snap, thumb_file, notif
         finally:
             conn.close()
@@ -388,36 +415,6 @@ class _HistoryWorker(QThread):
             self.failed.emit(self.request_id, str(exc))
 
 
-class _ActionWorker(QThread):
-    completed = Signal(dict)
-    failed = Signal(str)
-
-    def __init__(self, fn: Callable[[], dict]) -> None:
-        super().__init__()
-        self._fn = fn
-
-    def run(self) -> None:
-        try:
-            self.completed.emit(self._fn())
-        except Exception as exc:  # noqa: BLE001  # UI boundary: surface action error without crashing thread
-            self.failed.emit(str(exc))
-
-
-class _ObjectWorker(QThread):
-    completed = Signal(object)
-    failed = Signal(str)
-
-    def __init__(self, fn: Callable[[], object]) -> None:
-        super().__init__()
-        self._fn = fn
-
-    def run(self) -> None:
-        try:
-            self.completed.emit(self._fn())
-        except Exception as exc:  # noqa: BLE001  # UI boundary: surface worker error without crashing thread
-            self.failed.emit(str(exc))
-
-
 class MainWindow(QMainWindow):
     """Painel principal com abas Próximo, Fila e Histórico."""
 
@@ -460,6 +457,11 @@ class MainWindow(QMainWindow):
         self._tray_pause_action: QAction | None = None
         self._last_notif_tab = 'history'
         self._workers: list[QThread] = []
+        self._setup_steps: list[dict] = []
+        self._setup_strip_visible = False
+        self._setup_strip_collapsed = False
+        self._setup_account_done = False
+        self._setup_collapsible = False
         self._two_factor_bridge = TwoFactorBridge(parent=self)
         if not self.backend.is_demo and self.backend.two_factor_code_provider is None:
             self.backend.two_factor_code_provider = self._two_factor_bridge.request_code
@@ -642,14 +644,12 @@ class MainWindow(QMainWindow):
     def _build_next_tab(self) -> None:
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        self.next_stack = QStackedWidget()
+        next_page = QWidget()
+        next_root = QVBoxLayout(next_page)
+        next_root.setContentsMargins(14, 14, 14, 14)
+        next_root.setSpacing(12)
 
-        # Página 0: Checklist inline de configuração inicial
-        setup_page = QWidget()
-        setup_outer = QVBoxLayout(setup_page)
-        setup_outer.setContentsMargins(14, 14, 14, 14)
-        setup_outer.setSpacing(12)
-
+        # Faixa recolhível de configuração inicial acima da prévia
         self.setup_card = QFrame()
         self.setup_card.setObjectName('Card')
         card_lay = QVBoxLayout(self.setup_card)
@@ -658,8 +658,11 @@ class MainWindow(QMainWindow):
 
         hdr = QWidget()
         hdr.setObjectName('Row')
-        hdr_lay = QVBoxLayout(hdr)
-        hdr_lay.setContentsMargins(20, 18, 20, 16)
+        hdr_outer = QHBoxLayout(hdr)
+        hdr_outer.setContentsMargins(20, 14, 20, 14)
+        hdr_outer.setSpacing(12)
+
+        hdr_lay = QVBoxLayout()
         hdr_lay.setSpacing(4)
         self.lbl_setup_title = QLabel('Prepare o envio diário')
         self.lbl_setup_title.setObjectName('SectionTitle')
@@ -668,7 +671,20 @@ class MainWindow(QMainWindow):
         self.lbl_setup_subtitle.setWordWrap(True)
         hdr_lay.addWidget(self.lbl_setup_title)
         hdr_lay.addWidget(self.lbl_setup_subtitle)
+        hdr_outer.addLayout(hdr_lay, 1)
+
+        self.btn_setup_toggle = QPushButton('Recolher')
+        self.btn_setup_toggle.setAccessibleName('Recolher ou expandir lista de configuração inicial')
+        self.btn_setup_toggle.setVisible(False)
+        self.btn_setup_toggle.clicked.connect(self._toggle_setup_strip)
+        hdr_outer.addWidget(self.btn_setup_toggle, 0, Qt.AlignmentFlag.AlignVCenter)
         card_lay.addWidget(hdr)
+
+        self.setup_body = QWidget()
+        self.setup_body.setObjectName('Row')
+        body_lay = QVBoxLayout(self.setup_body)
+        body_lay.setContentsMargins(0, 0, 0, 0)
+        body_lay.setSpacing(0)
 
         self._setup_rows: dict[str, dict] = {}
         step_specs = (
@@ -680,12 +696,12 @@ class MainWindow(QMainWindow):
         for step_id, num, title_txt, btn_txt, handler in step_specs:
             line = QFrame()
             line.setObjectName('Hairline')
-            card_lay.addWidget(line)
+            body_lay.addWidget(line)
 
             row_w = QWidget()
             row_w.setObjectName('Row')
             rlay = QHBoxLayout(row_w)
-            rlay.setContentsMargins(20, 14, 20, 14)
+            rlay.setContentsMargins(20, 12, 20, 12)
             rlay.setSpacing(14)
 
             indicator = QLabel(num)
@@ -713,7 +729,7 @@ class MainWindow(QMainWindow):
             btn_action.clicked.connect(lambda _=False, fn=handler: fn())
             rlay.addWidget(btn_action)
 
-            card_lay.addWidget(row_w)
+            body_lay.addWidget(row_w)
             self._setup_rows[step_id] = {
                 'row': row_w,
                 'num': num,
@@ -724,14 +740,15 @@ class MainWindow(QMainWindow):
                 'button': btn_action,
             }
 
-        setup_outer.addWidget(self.setup_card)
-        setup_outer.addStretch(1)
+        card_lay.addWidget(self.setup_body)
+        self.setup_card.setVisible(False)
+        next_root.addWidget(self.setup_card)
 
-        # Página 1: Prévia vertical local + ações de publicação
+        # Prévia vertical local + ações de publicação (sempre acessível abaixo da faixa)
         container = QWidget()
         layout = QHBoxLayout(container)
         layout.setSpacing(18)
-        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setContentsMargins(0, 0, 0, 0)
 
         # Prévia vertical local
         left_card = QFrame()
@@ -843,11 +860,9 @@ class MainWindow(QMainWindow):
         right.addStretch(1)
 
         layout.addLayout(right, 1)
-        self.next_stack.addWidget(setup_page)
-        self.next_stack.addWidget(container)
-        self.next_stack.setCurrentIndex(1)
+        next_root.addWidget(container, 1)
 
-        scroll.setWidget(self.next_stack)
+        scroll.setWidget(next_page)
         self.next_tab = scroll
         self.tabs.addTab(self.next_tab, 'Próximo')
 
@@ -1024,6 +1039,18 @@ class MainWindow(QMainWindow):
         self._workers.append(worker)
         worker.finished.connect(self._reap_workers)
         worker.start()
+
+    def _run_worker(
+        self,
+        fn: Callable[[], _T],
+        on_completed: Callable[[_T], None],
+        on_failed: Callable[[str], None] | None = None,
+    ) -> CallableWorker:
+        worker = CallableWorker(fn)
+        worker.completed.connect(on_completed)
+        worker.failed.connect(on_failed or self._on_action_failed)
+        self._track_worker(worker)
+        return worker
 
     def _reap_workers(self) -> None:
         for w in list(self._workers):
@@ -1254,8 +1281,8 @@ class MainWindow(QMainWindow):
         if not self._busy:
             self.lbl_subtitle.setText(snap.get('headline') or '')
             self._update_status_badge(snap)
-        self._update_banner(snap)
         self._update_next_tab(snap)
+        self._update_banner(snap)
         self._update_queue_tab(snap)
         self._update_history_tab(snap)
         self._update_footer(snap)
@@ -1296,6 +1323,41 @@ class MainWindow(QMainWindow):
             fg, bg = PALETTE['success'], PALETTE['success_bg']
         update_badge(self.lbl_status_pill, label, fg, bg)
 
+    @staticmethod
+    def _set_button_primary(btn: QPushButton, is_primary: bool) -> None:
+        target = 'PrimaryButton' if is_primary else ''
+        if btn.objectName() != target:
+            btn.setObjectName(target)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def _is_setup_strip_expanded(self) -> bool:
+        return self._setup_strip_visible and not self._setup_strip_collapsed
+
+    def _setup_step_visible_in_strip(self, step_id: str) -> bool:
+        if not self._is_setup_strip_expanded():
+            return False
+        return any(s['id'] == step_id and not s['done'] for s in self._setup_steps)
+
+    def _toggle_setup_strip(self) -> None:
+        if not self._setup_collapsible:
+            return
+        self._setup_strip_collapsed = not self._setup_strip_collapsed
+        if self._setup_steps:
+            self._apply_setup_checklist(self._setup_steps)
+        if not self._busy and self.snapshot and self._setup_strip_collapsed:
+            self.lbl_subtitle.setText(self.snapshot.get('headline') or '')
+        self._sync_next_primary_buttons()
+        if self.snapshot:
+            self._update_banner(self.snapshot)
+            self._update_footer(self.snapshot)
+
+    def _sync_next_primary_buttons(self) -> None:
+        strip_owns_primary = self._is_setup_strip_expanded() and any(not s['done'] for s in self._setup_steps)
+        self._set_button_primary(self.btn_publish, not strip_owns_primary)
+        if self.next_empty_card.buttons:
+            self._set_button_primary(self.next_empty_card.buttons[0], not strip_owns_primary)
+
     def _update_banner(self, snap: dict) -> None:
         block = snap.get('blocking_reason')
         if block and block.get('code') == 'uncertain_attempt':
@@ -1305,14 +1367,25 @@ class MainWindow(QMainWindow):
                 action_text='Registrar verificação →',
                 on_action=self._open_blocking_resolution,
             )
-        elif snap.get('session_warning'):
-            self.banner.show_message(
-                snap['session_warning'],
-                tone='attention',
-                action_text='Entrar no Instagram',
-                on_action=self.trigger_login,
-            )
-        elif not self.tray_available:
+            return
+
+        if snap.get('session_warning'):
+            suppress_session_banner = False
+            if not self.backend.is_demo:
+                steps = self._setup_steps or self._compute_setup_steps(snap)
+                account_done = any(s['id'] == 'account' and s['done'] for s in steps)
+                session_in_strip = self._setup_step_visible_in_strip('session')
+                suppress_session_banner = (not account_done) or session_in_strip
+            if not suppress_session_banner:
+                self.banner.show_message(
+                    snap['session_warning'],
+                    tone='attention',
+                    action_text='Entrar no Instagram',
+                    on_action=self.trigger_login,
+                )
+                return
+
+        if not self.tray_available:
             self.banner.show_message(
                 'Bandeja do sistema indisponível neste ambiente; mantendo a janela principal acessível.',
                 tone='attention',
@@ -1321,12 +1394,10 @@ class MainWindow(QMainWindow):
             self.banner.hide_banner()
 
     def _compute_setup_steps(self, snap: dict) -> list[dict]:
-        service = self.backend.health_service
-        cfg = service.settings()
-        errors = settings_store.validate(cfg)
-        username = cfg.get('IG_USERNAME', '').strip()
-        user_valid = bool(username) and 'IG_USERNAME' not in errors
-        pwd_ok = user_valid and service.has_password()
+        setup = snap.get('setup_state') or {}
+        username = str(setup.get('username') or '').strip()
+        user_valid = bool(setup.get('user_valid'))
+        pwd_ok = user_valid and bool(setup.get('has_password'))
         account_done = user_valid and pwd_ok
         if account_done:
             account_detail = f'@{username} · Senha guardada no cofre do Windows'
@@ -1343,14 +1414,7 @@ class MainWindow(QMainWindow):
         )
 
         cand = snap.get('next_candidate')
-        try:
-            mp4_count = (
-                sum(1 for p in self.backend.video_dir.iterdir() if p.suffix.lower() == '.mp4')
-                if self.backend.video_dir.is_dir()
-                else 0
-            )
-        except OSError:
-            mp4_count = 0
+        mp4_count = int(setup.get('mp4_count') or 0)
         videos_done = cand is not None or mp4_count > 0
         if videos_done:
             videos_detail = f'{max(1, mp4_count)} vídeo(s) MP4 no cache local.'
@@ -1358,7 +1422,7 @@ class MainWindow(QMainWindow):
             videos_detail = 'Nenhum vídeo MP4 no cache local ainda.'
 
         sched = snap.get('schedule') or {}
-        post_time = cfg.get('POST_TIME') or '09:00'
+        post_time = str(setup.get('post_time') or '09:00')
         task_name = sched.get('task_name') or 'InstagramStoriesPessoal'
         if not sched.get('supported', True):
             sched_done = True
@@ -1382,7 +1446,28 @@ class MainWindow(QMainWindow):
 
     def _apply_setup_checklist(self, steps: list[dict]) -> None:
         done_count = sum(1 for s in steps if s['done'])
-        self.lbl_subtitle.setText(f'Configuração inicial pendente · {done_count} de {len(steps)} etapas concluídas')
+        account_done = any(s['id'] == 'account' and s['done'] for s in steps)
+        self._setup_account_done = account_done
+
+        required_pending = any(not s['done'] for s in steps if s['id'] != 'schedule')
+        self._setup_collapsible = not required_pending
+        if not self._setup_collapsible:
+            self._setup_strip_collapsed = False
+
+        self.btn_setup_toggle.setVisible(self._setup_collapsible)
+        self.btn_setup_toggle.setText('Mostrar passos' if self._setup_strip_collapsed else 'Recolher')
+        self.setup_body.setVisible(not self._setup_strip_collapsed)
+        if self._setup_strip_collapsed:
+            self.lbl_setup_subtitle.setText(
+                f'{done_count} de {len(steps)} etapas concluídas · Agendamento diário opcional pendente.'
+            )
+        else:
+            self.lbl_setup_subtitle.setText(
+                'Conclua os passos abaixo para ativar a publicação automática no Windows.'
+            )
+
+        if not self._busy and not self._setup_strip_collapsed:
+            self.lbl_subtitle.setText(f'Configuração inicial pendente · {done_count} de {len(steps)} etapas concluídas')
 
         first_pending_seen = False
         for step in steps:
@@ -1392,14 +1477,16 @@ class MainWindow(QMainWindow):
             if not done:
                 first_pending_seen = True
 
-            row_info['detail'].setText(step['detail'])
+            detail_txt = step['detail']
+            if step['id'] == 'session' and not done and not account_done:
+                detail_txt = 'Salve usuário e senha na etapa 1 para liberar o login.'
+            row_info['detail'].setText(detail_txt)
             row_info['badge'].setVisible(done)
             btn: QPushButton = row_info['button']
             btn.setVisible(not done)
-            btn.setEnabled(not self._busy)
-            btn.setObjectName('PrimaryButton' if is_next else '')
-            btn.style().unpolish(btn)
-            btn.style().polish(btn)
+            step_enabled = (not self._busy) and (step['id'] != 'session' or account_done)
+            btn.setEnabled(step_enabled)
+            self._set_button_primary(btn, is_next)
 
             ind: QLabel = row_info['indicator']
             if done:
@@ -1434,18 +1521,27 @@ class MainWindow(QMainWindow):
             sync_txt += ' (em cache — última tentativa falhou)'
         self.lbl_next_sync.setText(sync_txt)
 
-        steps = self._compute_setup_steps(snap)
-        incomplete_steps = any(not s['done'] for s in steps)
-        show_checklist = not self.backend.is_demo and incomplete_steps
-        if show_checklist:
-            self._apply_setup_checklist(steps)
-            self.next_stack.setCurrentIndex(0)
-            self.btn_watch.setEnabled(False)
-            self.btn_frame.setEnabled(False)
-            self.btn_publish.setEnabled(False)
-            return
-
-        self.next_stack.setCurrentIndex(1)
+        if self.backend.is_demo:
+            self._setup_steps = []
+            self._setup_strip_visible = False
+            self._setup_strip_collapsed = False
+            self._setup_collapsible = False
+            self._setup_account_done = False
+            self.setup_card.setVisible(False)
+        else:
+            steps = self._compute_setup_steps(snap)
+            self._setup_steps = steps
+            incomplete_steps = any(not s['done'] for s in steps)
+            self._setup_strip_visible = incomplete_steps
+            if incomplete_steps:
+                self.setup_card.setVisible(True)
+                self._apply_setup_checklist(steps)
+            else:
+                self._setup_strip_collapsed = False
+                self._setup_collapsible = False
+                self._setup_account_done = any(s['id'] == 'account' and s['done'] for s in steps)
+                self.setup_card.setVisible(False)
+        self._sync_next_primary_buttons()
 
         if cand is None:
             self._last_rendered_thumb_key = None
@@ -1523,6 +1619,7 @@ class MainWindow(QMainWindow):
             self.lbl_media_detail.setText(mc.get('summary') or '')
 
         file_ok = Path(cand['path']).is_file()
+        session_ok = self.backend.is_demo or bool(snap.get('session_ready'))
         self.btn_watch.setEnabled(file_ok)
         self.btn_frame.setEnabled(
             not self._busy
@@ -1536,6 +1633,7 @@ class MainWindow(QMainWindow):
             and not self._framing_busy
             and file_ok
             and media_ready
+            and session_ok
             and not today_posted
             and (block is None or block.get('code') != 'uncertain_attempt')
         )
@@ -1544,6 +1642,8 @@ class MainWindow(QMainWindow):
             self.lbl_confirm_hint.setText('Você confirma o vídeo e a conta antes de enviar.')
         elif self._busy:
             self.lbl_confirm_hint.setText('Aguarde a operação atual terminar para publicar.')
+        elif self._framing_busy:
+            self.lbl_confirm_hint.setText('Aguarde o enquadramento terminar para publicar.')
         elif block is not None and block.get('code') == 'uncertain_attempt':
             self.lbl_confirm_hint.setText('Publicação bloqueada: confirme primeiro a tentativa incerta no aviso acima.')
         elif today_posted:
@@ -1552,9 +1652,13 @@ class MainWindow(QMainWindow):
             self.lbl_confirm_hint.setText('Publicação indisponível: o arquivo de vídeo não foi encontrado no cache.')
         elif not media_ready and mc.get('status') == 'warning':
             self.lbl_confirm_hint.setText('Publicação bloqueada: use "Enquadrar 9:16" para ajustar o vídeo antes de enviar.')
-        else:
+        elif not media_ready:
             detail = mc.get('summary') or 'verifique o arquivo de mídia.'
             self.lbl_confirm_hint.setText(f'Publicação bloqueada na validação local: {detail}')
+        elif not session_ok:
+            self.lbl_confirm_hint.setText('Publicação bloqueada: entre no Instagram para validar a sessão antes de enviar.')
+        else:
+            self.lbl_confirm_hint.setText('Publicação indisponível no momento.')
 
     def _clear_layout(self, lay: QVBoxLayout) -> None:
         while lay.count():
@@ -1738,6 +1842,7 @@ class MainWindow(QMainWindow):
 
     def _update_footer(self, snap: dict) -> None:
         sched = snap.get('schedule') or {}
+        schedule_in_strip = (not self.backend.is_demo) and self._setup_step_visible_in_strip('schedule')
         if sched.get('exists'):
             estado = 'Ativo' if sched.get('enabled') else 'Desabilitado'
             txt = (
@@ -1746,10 +1851,10 @@ class MainWindow(QMainWindow):
             )
             if sched.get('timezone_mismatch'):
                 txt += ' · ATENÇÃO: fuso horário do Windows diverge de Brasília!'
-            self.btn_register_task.setVisible(not bool(sched.get('enabled')))
+            self.btn_register_task.setVisible(not bool(sched.get('enabled')) and not schedule_in_strip)
         elif sched.get('supported'):
             txt = f'Agendamento do Windows ({sched.get("task_name")}): não registrado'
-            self.btn_register_task.setVisible(True)
+            self.btn_register_task.setVisible(not schedule_in_strip)
         else:
             txt = 'Agendamento do Windows: indisponível fora do Windows.'
             self.btn_register_task.setVisible(False)
@@ -1863,10 +1968,11 @@ class MainWindow(QMainWindow):
                 )
                 return {'thumb_file': thumb_file, 'framed_copy': framed_copy}
 
-            worker = _ActionWorker(_postprocess)
-            worker.completed.connect(self._on_framing_postprocess_done)
-            worker.failed.connect(self._on_framing_postprocess_failed)
-            self._track_worker(worker)
+            self._run_worker(
+                _postprocess,
+                self._on_framing_postprocess_done,
+                self._on_framing_postprocess_failed,
+            )
 
     def _on_framing_postprocess_done(self, res: dict) -> None:
         self._framing_busy = False
@@ -1929,10 +2035,10 @@ class MainWindow(QMainWindow):
 
         allow_pause = bool(pause_state.get('active'))
         self._set_busy(True, 'Enviando vídeo confirmado…', publishing=True)
-        worker = _ActionWorker(lambda: self.backend.publish(identity, allow_during_pause=allow_pause))
-        worker.completed.connect(self._on_publish_done)
-        worker.failed.connect(self._on_action_failed)
-        self._track_worker(worker)
+        self._run_worker(
+            lambda: self.backend.publish(identity, allow_during_pause=allow_pause),
+            self._on_publish_done,
+        )
 
     def _on_publish_done(self, res: dict) -> None:
         self._set_busy(False)
@@ -1949,10 +2055,7 @@ class MainWindow(QMainWindow):
         if self._busy:
             return
         self._set_busy(True, 'Atualizando fila…', syncing=True)
-        worker = _ActionWorker(self.backend.sync_now)
-        worker.completed.connect(self._on_sync_done)
-        worker.failed.connect(self._on_action_failed)
-        self._track_worker(worker)
+        self._run_worker(self.backend.sync_now, self._on_sync_done)
 
     def _on_sync_done(self, res: dict) -> None:
         self._set_busy(False)
@@ -1970,10 +2073,7 @@ class MainWindow(QMainWindow):
         pause = self.snapshot.get('pause') or {}
         if pause.get('active'):
             self._set_busy(True, 'Retomando agendamento…')
-            worker = _ActionWorker(self.backend.resume)
-            worker.completed.connect(self._on_resume_done)
-            worker.failed.connect(self._on_action_failed)
-            self._track_worker(worker)
+            self._run_worker(self.backend.resume, self._on_resume_done)
             return
         dlg = PauseDialog(self.backend.clock.local_now(), stories.POST_TIME, parent=self)
         if dlg.exec() == PauseDialog.DialogCode.Accepted:
@@ -1981,10 +2081,7 @@ class MainWindow(QMainWindow):
                 return
             day_iso = dlg.selected_iso_day()
             self._set_busy(True, 'Salvando pausa do agendamento…')
-            worker = _ActionWorker(lambda: self.backend.pause_until(day_iso))
-            worker.completed.connect(self._on_pause_done)
-            worker.failed.connect(self._on_action_failed)
-            self._track_worker(worker)
+            self._run_worker(lambda: self.backend.pause_until(day_iso), self._on_pause_done)
 
     def _on_resume_done(self, _res: dict) -> None:
         self._set_busy(False)
@@ -1999,10 +2096,7 @@ class MainWindow(QMainWindow):
         if self._busy:
             return
         self._set_busy(True, 'Entrando no Instagram…')
-        worker = _ObjectWorker(self.backend.health_service.login)
-        worker.completed.connect(self._on_login_done)
-        worker.failed.connect(self._on_action_failed)
-        self._track_worker(worker)
+        self._run_worker(self.backend.health_service.login, self._on_login_done)
 
     def _on_login_done(self, result: object) -> None:
         self._set_busy(False)
@@ -2016,10 +2110,7 @@ class MainWindow(QMainWindow):
         if self._busy:
             return
         self._set_busy(True, 'Ativando agendamento diário no Windows…')
-        worker = _ObjectWorker(self.backend.health_service.register_task)
-        worker.completed.connect(self._on_register_task_done)
-        worker.failed.connect(self._on_action_failed)
-        self._track_worker(worker)
+        self._run_worker(self.backend.health_service.register_task, self._on_register_task_done)
 
     def _on_register_task_done(self, result: object) -> None:
         self._set_busy(False)
@@ -2057,10 +2148,7 @@ class MainWindow(QMainWindow):
             attempt_id = attempt['id']
             resolution = dlg.chosen_resolution
             self._set_busy(True, 'Registrando verificação…')
-            worker = _ActionWorker(lambda: self.backend.resolve(attempt_id, resolution))
-            worker.completed.connect(self._on_resolve_done)
-            worker.failed.connect(self._on_action_failed)
-            self._track_worker(worker)
+            self._run_worker(lambda: self.backend.resolve(attempt_id, resolution), self._on_resolve_done)
 
     def _on_resolve_done(self, res: dict) -> None:
         self._set_busy(False)
@@ -2080,8 +2168,10 @@ class MainWindow(QMainWindow):
         self.btn_pause.setEnabled(not busy)
         self.btn_banner_action.setEnabled(not busy)
         self.btn_register_task.setEnabled(not busy)
-        for row_info in getattr(self, '_setup_rows', {}).values():
-            row_info['button'].setEnabled(not busy)
+        for step_id, row_info in getattr(self, '_setup_rows', {}).items():
+            row_info['button'].setEnabled(
+                (not busy) and (step_id != 'session' or getattr(self, '_setup_account_done', False))
+            )
         if busy:
             self.btn_publish.setEnabled(False)
             self.btn_frame.setEnabled(False)
@@ -2099,6 +2189,8 @@ class MainWindow(QMainWindow):
                 self.lbl_subtitle.setText(self.snapshot.get('headline') or '')
                 self._update_status_badge(self.snapshot)
                 self._update_next_tab(self.snapshot)
+                self._update_banner(self.snapshot)
+                self._update_footer(self.snapshot)
                 self._update_tray_appearance(
                     self.snapshot.get('tray_state', 'ready'),
                     f'Stories Pessoal — {self.snapshot.get("tray_label", "Pronto")}',

@@ -49,6 +49,26 @@ class PreflightTests(unittest.TestCase):
             with patch.object(stories, 'media_probe', side_effect=RuntimeError('arquivo danificado')):
                 self.assertEqual(stories.media_validate(p), ['arquivo danificado'])
 
+    def test_media_validate_reuses_probe_data_without_spawning_probe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'short.mp4'
+            p.write_bytes(b'example')
+            valid_data = {
+                'format': {'duration': '15.2', 'size': str(2 * 1024 * 1024)},
+                'streams': [
+                    {'codec_type': 'video', 'codec_name': 'h264', 'width': 1080, 'height': 1920},
+                    {'codec_type': 'audio', 'codec_name': 'aac'},
+                ],
+            }
+            wide_data = {
+                'format': {'duration': '10.0', 'size': '1000'},
+                'streams': [{'codec_type': 'video', 'codec_name': 'h264', 'width': 1920, 'height': 1080}],
+            }
+            with patch.object(stories, 'media_probe', side_effect=AssertionError('media_probe should not be called')):
+                self.assertEqual(stories.media_validate(p, probe_data=valid_data), [])
+                issues = stories.media_validate(p, probe_data=wide_data)
+                self.assertTrue(any('9:16' in item for item in issues))
+
     def test_inspect_media_file_probes_once_per_valid_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / 'vertical.mp4'
