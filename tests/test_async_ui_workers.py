@@ -222,6 +222,221 @@ class AsyncUiWorkersTests(unittest.TestCase):
         self.assertTrue(all(b.isEnabled() for b in diag._action_buttons))
         diag.close()
 
+    def test_diagnostics_start_requires_explicit_cancel_event_when_cancellable(self) -> None:
+        svc = _make_health_service(self.base)
+        diag = DiagnosticsTab(svc)
+        self.addCleanup(diag.wait)
+        diag.show()
+
+        called = False
+
+        def worker() -> str:
+            nonlocal called
+            called = True
+            return 'ok'
+
+        with self.assertRaises(ValueError):
+            diag._start(worker, lambda _: None, cancellable=True)
+
+        self.assertFalse(called)
+        self.assertIsNone(diag._worker)
+        self.assertIsNone(diag._cancel_event)
+        self.assertFalse(diag.progress_bar.isVisible())
+        diag.close()
+
+    def test_diagnostics_non_cancellable_flows_hide_cancel_button_and_complete(self) -> None:
+        svc = _make_health_service(self.base)
+        svc.save({
+            'IG_USERNAME': 'conta_demo',
+            'POST_TIME': '09:00',
+            'TIMEZONE': 'America/Sao_Paulo',
+            'DRIVE_ENABLED': 'false',
+            'DRIVE_REMOTE': '',
+        })
+        diag = DiagnosticsTab(svc)
+        self.addCleanup(diag.wait)
+        diag.show()
+
+        # 1. run_all
+        entered = threading.Event()
+        release = threading.Event()
+        orig_offline = svc.offline
+
+        def slow_offline_all(**kw):
+            entered.set()
+            release.wait(timeout=5)
+            return orig_offline(**kw)
+
+        with (
+            patch.object(svc, 'offline', side_effect=slow_offline_all),
+            patch.object(svc, 'active', return_value=[]),
+        ):
+            diag.run_all()
+            self.assertTrue(entered.wait(timeout=3))
+            self.app.processEvents()
+            self.assertTrue(diag.progress_bar.isVisible())
+            self.assertFalse(diag.progress_bar.btn_cancel.isVisible())
+            self.assertIsNone(diag._cancel_event)
+            release.set()
+            self._pump_until(lambda: not diag.progress_bar.isVisible())
+            self.assertTrue(diag.results)
+
+        # 2. run_offline
+        entered.clear()
+        release.clear()
+
+        def slow_offline_only(**kw):
+            entered.set()
+            release.wait(timeout=5)
+            return orig_offline(**kw)
+
+        with patch.object(svc, 'offline', side_effect=slow_offline_only):
+            diag.run_offline()
+            self.assertTrue(entered.wait(timeout=3))
+            self.app.processEvents()
+            self.assertTrue(diag.progress_bar.isVisible())
+            self.assertFalse(diag.progress_bar.btn_cancel.isVisible())
+            self.assertIsNone(diag._cancel_event)
+            release.set()
+            self._pump_until(lambda: not diag.progress_bar.isVisible())
+            self.assertTrue(diag.results)
+
+        # 3 & 4. register_task + chained _after_register_task
+        reg_entered = threading.Event()
+        reg_release = threading.Event()
+        after_entered = threading.Event()
+        after_release = threading.Event()
+        registered_signals: list[bool] = []
+        diag.task_registered.connect(lambda: registered_signals.append(True))
+
+        def slow_register_task() -> tuple[bool, str]:
+            reg_entered.set()
+            reg_release.wait(timeout=5)
+            return True, 'Tarefa registrada.'
+
+        def slow_after_offline(**kw):
+            after_entered.set()
+            after_release.wait(timeout=5)
+            return orig_offline(**kw)
+
+        with (
+            patch.object(svc, 'register_task', side_effect=slow_register_task),
+            patch.object(svc, 'offline', side_effect=slow_after_offline),
+        ):
+            diag.register_task()
+            self.assertTrue(reg_entered.wait(timeout=3))
+            self.app.processEvents()
+            self.assertTrue(diag.progress_bar.isVisible())
+            self.assertFalse(diag.progress_bar.btn_cancel.isVisible())
+            self.assertIsNone(diag._cancel_event)
+            reg_release.set()
+
+            self._pump_until(after_entered.is_set)
+            self.app.processEvents()
+            self.assertEqual(len(registered_signals), 1)
+            self.assertTrue(diag.progress_bar.isVisible())
+            self.assertFalse(diag.progress_bar.btn_cancel.isVisible())
+            self.assertIsNone(diag._cancel_event)
+            after_release.set()
+            self._pump_until(lambda: not diag.progress_bar.isVisible())
+
+        # 5. run_login
+        login_entered = threading.Event()
+        login_release = threading.Event()
+        login_signals: list[bool] = []
+        diag.login_succeeded.connect(lambda: login_signals.append(True))
+
+        def slow_login() -> health.CheckResult:
+            login_entered.set()
+            login_release.wait(timeout=5)
+            return health.CheckResult('ig_login', 'Login no Instagram', health.OK, 'Sessão válida.')
+
+        with patch.object(svc, 'login', side_effect=slow_login):
+            diag.run_login()
+            self.assertTrue(login_entered.wait(timeout=3))
+            self.app.processEvents()
+            self.assertTrue(diag.progress_bar.isVisible())
+            self.assertFalse(diag.progress_bar.btn_cancel.isVisible())
+            self.assertIsNone(diag._cancel_event)
+            login_release.set()
+            self._pump_until(lambda: not diag.progress_bar.isVisible())
+
+        self.assertEqual(len(login_signals), 1)
+        self.assertTrue(any(r.id == 'ig_login' and r.status == health.OK for r in diag.results))
+        diag.close()
+
+    def test_diagnostics_install_and_connect_drive_cancel_cooperatively(self) -> None:
+        svc = _make_health_service(self.base)
+        diag = DiagnosticsTab(svc)
+        self.addCleanup(diag.wait)
+        diag.show()
+
+        # 1. install
+        install_entered = threading.Event()
+        install_events: list[threading.Event | None] = []
+
+        def slow_install(tool: str, *, cancel_event: threading.Event | None = None) -> tuple[bool, str]:
+            install_events.append(cancel_event)
+            install_entered.set()
+            if cancel_event is not None:
+                cancel_event.wait(timeout=5)
+            return False, 'Cancelado.'
+
+        with (
+            patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes),
+            patch.object(svc, 'install_tool', side_effect=slow_install),
+            patch.object(diag, '_after_fix') as mock_after_fix,
+        ):
+            diag.install('rclone')
+            self.assertTrue(install_entered.wait(timeout=3))
+            self.app.processEvents()
+            self.assertTrue(diag.progress_bar.isVisible())
+            self.assertTrue(diag.progress_bar.btn_cancel.isVisible())
+            self.assertTrue(diag.progress_bar.btn_cancel.isEnabled())
+            self.assertIsNotNone(install_events[0])
+            self.assertIs(diag._cancel_event, install_events[0])
+
+            diag.progress_bar.btn_cancel.click()
+            self.assertTrue(install_events[0].is_set())
+            self._pump_until(lambda: not diag.progress_bar.isVisible())
+
+            self.assertEqual(diag.summary.text(), 'Operação cancelada.')
+            mock_after_fix.assert_not_called()
+
+        # 2. connect_drive
+        drive_entered = threading.Event()
+        drive_events: list[threading.Event | None] = []
+
+        def slow_connect_drive(*, cancel_event: threading.Event | None = None) -> tuple[bool, str]:
+            drive_events.append(cancel_event)
+            drive_entered.set()
+            if cancel_event is not None:
+                cancel_event.wait(timeout=5)
+            return False, 'Cancelado.'
+
+        with (
+            patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes),
+            patch.object(svc, 'connect_drive', side_effect=slow_connect_drive),
+            patch.object(diag, '_after_fix') as mock_after_fix,
+        ):
+            diag.connect_drive()
+            self.assertTrue(drive_entered.wait(timeout=3))
+            self.app.processEvents()
+            self.assertTrue(diag.progress_bar.isVisible())
+            self.assertTrue(diag.progress_bar.btn_cancel.isVisible())
+            self.assertTrue(diag.progress_bar.btn_cancel.isEnabled())
+            self.assertIsNotNone(drive_events[0])
+            self.assertIs(diag._cancel_event, drive_events[0])
+
+            diag.progress_bar.btn_cancel.click()
+            self.assertTrue(drive_events[0].is_set())
+            self._pump_until(lambda: not diag.progress_bar.isVisible())
+
+            self.assertEqual(diag.summary.text(), 'Operação cancelada.')
+            mock_after_fix.assert_not_called()
+
+        diag.close()
+
     def test_mainwindow_busy_progress_bar_during_sync_pause_resume_and_resolve(self) -> None:
         main_tid = threading.get_ident()
         sync_tids: list[int] = []

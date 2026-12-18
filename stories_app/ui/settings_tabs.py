@@ -409,7 +409,7 @@ class DiagnosticsTab(QWidget):
         running: bool,
         *,
         status_text: str = '',
-        cancellable: bool = True,
+        cancellable: bool = False,
     ) -> None:
         self._running = running
         self.btn_run.setEnabled(not running)
@@ -431,12 +431,14 @@ class DiagnosticsTab(QWidget):
         on_done: Callable[[object], None],
         *,
         status_text: str = '',
-        cancellable: bool = True,
+        cancellable: bool = False,
         cancel_event: threading.Event | None = None,
     ) -> None:
+        if cancellable and cancel_event is None:
+            raise ValueError('cancel_event é obrigatório quando cancellable=True')
         if self._worker is not None and self._worker.isRunning():
             return
-        self._cancel_event = cancel_event if cancel_event is not None else threading.Event()
+        self._cancel_event = cancel_event if cancellable else None
         self._set_running(True, status_text=status_text, cancellable=cancellable)
         w = _Worker(fn)
         self._on_done = on_done
