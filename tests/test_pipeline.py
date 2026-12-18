@@ -304,6 +304,108 @@ class PipelineHelperTests(unittest.TestCase):
         not_found = resolve_attempt(self.conn, 999, 'posted', work_dir=self.wdir)
         self.assertFalse(not_found['ok'])
 
+    def test_stage_and_upload_probe_reuse_and_corrupt_error(self) -> None:
+        src = self._add_video('probe_once.mp4', b'clip-bytes-1')
+        src_sha = stories.sha256_file(src)
+        with self.conn:
+            stories.ensure_cycle(self.conn)
+
+        # 1) Without caller probe_data, real stories.media_validate probes staged file once
+        probe_calls: list[Path] = []
+
+        def fake_probe(p: Path) -> dict:
+            probe_calls.append(p)
+            return _probe_ok()
+
+        attempt1, _ = stories.claim_one(self.conn, '2026-12-12', scheduled=False)
+        with patch.object(stories, 'media_probe', side_effect=AssertionError('should use probe_data')):
+            res1 = pipeline.stage_and_upload_attempt(
+                self.conn,
+                attempt1,
+                src,
+                '2026-12-12',
+                work_dir=self.wdir,
+                local_now_fn=lambda: datetime(2026, 12, 12, 9, 0, tzinfo=TZ),
+                media_validate_fn=stories.media_validate,
+                media_probe_fn=fake_probe,
+                video_display_dimensions_fn=stories.video_display_dimensions,
+                make_thumbnail_fn=lambda p, output_path=None: p,
+                mark_result_fn=stories.mark_result,
+                uploader=lambda s, t, m: type('S', (), {'pk': 'pk-1'})(),
+            )
+        self.assertEqual(res1.status, 'posted')
+        self.assertEqual(len(probe_calls), 1)
+
+        # 2) With probe_data AND matching expected_sha256, media_probe_fn is skipped (0 calls)
+        probe_calls.clear()
+        src2 = self._add_video('probe_cached.mp4', b'clip-bytes-2')
+        src2_sha = stories.sha256_file(src2)
+        attempt2, _ = stories.claim_one(self.conn, '2026-12-13', scheduled=False)
+        with patch.object(stories, 'media_probe', side_effect=AssertionError('should use probe_data')):
+            res2 = pipeline.stage_and_upload_attempt(
+                self.conn,
+                attempt2,
+                src2,
+                '2026-12-13',
+                work_dir=self.wdir,
+                local_now_fn=lambda: datetime(2026, 12, 13, 9, 0, tzinfo=TZ),
+                media_validate_fn=stories.media_validate,
+                media_probe_fn=fake_probe,
+                video_display_dimensions_fn=stories.video_display_dimensions,
+                make_thumbnail_fn=lambda p, output_path=None: p,
+                mark_result_fn=stories.mark_result,
+                uploader=lambda s, t, m: type('S', (), {'pk': 'pk-2'})(),
+                expected_sha256=src2_sha,
+                sha256_fn=stories.sha256_file,
+                probe_data=_probe_ok(),
+            )
+        self.assertEqual(res2.status, 'posted')
+        self.assertEqual(len(probe_calls), 0)
+
+        # 3) With probe_data WITHOUT expected_sha256, probe_data is NOT reused (1 call)
+        probe_calls.clear()
+        src3 = self._add_video('probe_unverified.mp4', b'clip-bytes-3')
+        attempt3, _ = stories.claim_one(self.conn, '2026-12-14', scheduled=False)
+        with patch.object(stories, 'media_probe', side_effect=AssertionError('should use probed')):
+            res3 = pipeline.stage_and_upload_attempt(
+                self.conn,
+                attempt3,
+                src3,
+                '2026-12-14',
+                work_dir=self.wdir,
+                local_now_fn=lambda: datetime(2026, 12, 14, 9, 0, tzinfo=TZ),
+                media_validate_fn=stories.media_validate,
+                media_probe_fn=fake_probe,
+                video_display_dimensions_fn=stories.video_display_dimensions,
+                make_thumbnail_fn=lambda p, output_path=None: p,
+                mark_result_fn=stories.mark_result,
+                uploader=lambda s, t, m: type('S', (), {'pk': 'pk-3'})(),
+                probe_data=_probe_ok(),
+            )
+        self.assertEqual(res3.status, 'posted')
+        self.assertEqual(len(probe_calls), 1)
+
+        # 4) Corrupt file probe error preserves 'Vídeo fora do perfil recomendado: ' prefix
+        attempt4, _ = stories.claim_one(self.conn, '2026-12-15', scheduled=False)
+        res4 = pipeline.stage_and_upload_attempt(
+            self.conn,
+            attempt4,
+            src,
+            '2026-12-15',
+            work_dir=self.wdir,
+            local_now_fn=lambda: datetime(2026, 12, 15, 9, 0, tzinfo=TZ),
+            media_validate_fn=stories.media_validate,
+            media_probe_fn=lambda _: (_ for _ in ()).throw(RuntimeError('arquivo corrompido')),
+            video_display_dimensions_fn=stories.video_display_dimensions,
+            make_thumbnail_fn=lambda p, output_path=None: p,
+            mark_result_fn=stories.mark_result,
+            uploader=lambda s, t, m: type('S', (), {'pk': 'never'})(),
+            expected_sha256=src_sha,
+            sha256_fn=stories.sha256_file,
+        )
+        self.assertEqual(res4.status, 'failed')
+        self.assertEqual(res4.error_message, 'Vídeo fora do perfil recomendado: arquivo corrompido')
+
 
 if __name__ == '__main__':
     unittest.main()

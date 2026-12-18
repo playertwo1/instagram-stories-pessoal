@@ -209,8 +209,8 @@ def render_framed_copy(
         raise RuntimeError('O arquivo original mudou durante o processamento. Cópia descartada.')
 
     # Valida a cópia gerada com ffprobe e regras do motor.
-    issues = stories.media_validate(out_path)
     out_meta = inspect_media_file(out_path)
+    issues = out_meta['issues']
     if issues:
         out_path.unlink(missing_ok=True)
         raise RuntimeError('Cópia gerada reprovada na validação: ' + '; '.join(issues))

@@ -6,10 +6,12 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import stories
-from stories_app.engine import inspect_media_file
+from stories_app.engine import clear_media_inspect_cache, inspect_media_file
 
 
 class PreflightTests(unittest.TestCase):
+    def setUp(self):
+        clear_media_inspect_cache()
     def test_video_h264_vertical_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / 'short.mp4'
@@ -46,6 +48,26 @@ class PreflightTests(unittest.TestCase):
             p.write_bytes(b'example')
             with patch.object(stories, 'media_probe', side_effect=RuntimeError('arquivo danificado')):
                 self.assertEqual(stories.media_validate(p), ['arquivo danificado'])
+
+    def test_media_validate_reuses_probe_data_without_spawning_probe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'short.mp4'
+            p.write_bytes(b'example')
+            valid_data = {
+                'format': {'duration': '15.2', 'size': str(2 * 1024 * 1024)},
+                'streams': [
+                    {'codec_type': 'video', 'codec_name': 'h264', 'width': 1080, 'height': 1920},
+                    {'codec_type': 'audio', 'codec_name': 'aac'},
+                ],
+            }
+            wide_data = {
+                'format': {'duration': '10.0', 'size': '1000'},
+                'streams': [{'codec_type': 'video', 'codec_name': 'h264', 'width': 1920, 'height': 1080}],
+            }
+            with patch.object(stories, 'media_probe', side_effect=AssertionError('media_probe should not be called')):
+                self.assertEqual(stories.media_validate(p, probe_data=valid_data), [])
+                issues = stories.media_validate(p, probe_data=wide_data)
+                self.assertTrue(any('9:16' in item for item in issues))
 
     def test_inspect_media_file_probes_once_per_valid_file(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -95,6 +117,7 @@ class PreflightTests(unittest.TestCase):
                 'format': {'duration': '10.0', 'size': '1000'},
                 'streams': [{'codec_type': 'video', 'codec_name': 'hevc', 'width': 1920, 'height': 1080}],
             }
+            clear_media_inspect_cache()
             with patch.object(stories, 'media_probe', return_value=wide_hevc) as probe_mock:
                 blocked = inspect_media_file(p)
             self.assertEqual(probe_mock.call_count, 1)
