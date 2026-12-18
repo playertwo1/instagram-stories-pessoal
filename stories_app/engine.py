@@ -124,20 +124,11 @@ def inspect_media_file(path: Path) -> dict:
 
     try:
         data = stories.media_probe(path)
-        fmt = data.get('format') or {}
-        duration = float(fmt.get('duration') or 0.0)
-        size_bytes = int(fmt.get('size') or st.st_size)
-        streams = data.get('streams') or []
-        videos = [s for s in streams if s.get('codec_type') == 'video']
-        audios = [s for s in streams if s.get('codec_type') == 'audio']
-        width = height = rotation = 0
-        codec = None
-        if videos:
-            v = videos[0]
-            codec = v.get('codec_name')
-            width, height, rotation = stories.video_display_dimensions(v)
+        meta, issues = stories.parse_and_validate_media_probe(path, data)
+        width, height, rotation = meta.width, meta.height, meta.rotation
+        duration, size_bytes, codec = meta.duration, meta.size_bytes, meta.codec
         if width and height:
-            if abs(width / height - 9 / 16) <= 0.08:
+            if abs(width / height - stories.MEDIA_TARGET_ASPECT_RATIO) <= stories.MEDIA_ASPECT_TOLERANCE:
                 orientation = 'vertical'
             elif width > height:
                 orientation = 'horizontal'
@@ -148,14 +139,7 @@ def inspect_media_file(path: Path) -> dict:
         else:
             orientation = 'desconhecida'
 
-        issues = stories.media_validate(path, probe_data=data)
-        only_aspect_issue = (
-            bool(issues)
-            and all('9:16' in item for item in issues)
-            and duration >= 1
-            and duration <= 60
-            and codec == 'h264'
-        )
+        only_aspect_issue = bool(issues) and all('9:16' in item for item in issues)
         ok = len(issues) == 0
         status = 'ok' if ok else ('warning' if only_aspect_issue else 'blocked')
         if ok:
@@ -175,7 +159,7 @@ def inspect_media_file(path: Path) -> dict:
             'duration': duration,
             'size_bytes': size_bytes,
             'codec': codec,
-            'has_audio': bool(audios),
+            'has_audio': meta.has_audio,
             'issues': issues,
             'summary': summary,
             'needs_framing': orientation != 'vertical',

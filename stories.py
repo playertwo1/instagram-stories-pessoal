@@ -18,8 +18,10 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
@@ -45,6 +47,13 @@ SESSION_PATH = STATE_DIR / 'session.json'
 THUMB_PATH = STATE_DIR / 'thumbnail.jpg'
 TIMEZONE = os.getenv('TIMEZONE', 'America/Sao_Paulo')
 POST_TIME = os.getenv('POST_TIME', '09:00')
+
+MEDIA_TARGET_ASPECT_RATIO = 9 / 16
+MEDIA_ASPECT_TOLERANCE = 0.08
+MEDIA_MIN_DURATION_SECONDS = 1
+MEDIA_MAX_DURATION_SECONDS = 60
+MEDIA_MAX_SIZE_BYTES = 100 * 1024 * 1024
+MEDIA_REQUIRED_CODEC = 'h264'
 
 
 def now_utc() -> str:
@@ -613,30 +622,70 @@ def media_probe(path: Path) -> dict:
     return json.loads(result.stdout)
 
 
-def media_validate(path: Path, *, probe_data: dict | None = None) -> list[str]:
+@dataclass(frozen=True)
+class MediaProbeMetadata:
+    duration: float
+    size_bytes: int
+    width: int
+    height: int
+    rotation: int
+    codec: str | None
+    has_audio: bool
+
+
+def parse_and_validate_media_probe(
+    path: Path,
+    data: dict[str, Any],
+) -> tuple[MediaProbeMetadata, list[str]]:
+    """Extrai metadados do ffprobe e aplica os critérios conservadores do projeto."""
+    fmt = data.get('format') or {}
+    duration = float(fmt.get('duration') or 0.0)
+    size_bytes = int(fmt.get('size') or path.stat().st_size)
+    streams = data.get('streams') or []
+    videos = [s for s in streams if s.get('codec_type') == 'video']
+    audios = [s for s in streams if s.get('codec_type') == 'audio']
+
+    width = height = rotation = 0
+    codec: str | None = None
+    if videos:
+        v = videos[0]
+        raw_codec = v.get('codec_name')
+        codec = str(raw_codec) if raw_codec is not None else None
+        width, height, rotation = video_display_dimensions(v)
+
+    issues: list[str] = []
+    if not videos:
+        issues.append('sem faixa de vídeo')
+    else:
+        if codec != MEDIA_REQUIRED_CODEC:
+            issues.append('codec de vídeo não é H.264')
+        if not width or not height or abs(width / height - MEDIA_TARGET_ASPECT_RATIO) > MEDIA_ASPECT_TOLERANCE:
+            issues.append('proporção diferente de 9:16')
+    if duration < MEDIA_MIN_DURATION_SECONDS or duration > MEDIA_MAX_DURATION_SECONDS:
+        issues.append('duração fora da faixa operacional 1–60 s')
+    if size_bytes > MEDIA_MAX_SIZE_BYTES:
+        issues.append('maior que 100 MiB')
+
+    metadata = MediaProbeMetadata(
+        duration=duration,
+        size_bytes=size_bytes,
+        width=width,
+        height=height,
+        rotation=rotation,
+        codec=codec,
+        has_audio=bool(audios),
+    )
+    return metadata, issues
+
+
+def media_validate(path: Path, *, probe_data: dict[str, Any] | None = None) -> list[str]:
     """Critérios conservadores do projeto, não limites garantidos da plataforma."""
-    issues = []
     try:
         data = probe_data if probe_data is not None else media_probe(path)
-        duration = float(data.get('format', {}).get('duration') or 0)
-        size = int(data.get('format', {}).get('size') or path.stat().st_size)
-        videos = [s for s in data.get('streams', []) if s.get('codec_type') == 'video']
-        if not videos:
-            issues.append('sem faixa de vídeo')
-        else:
-            v = videos[0]
-            if v.get('codec_name') != 'h264':
-                issues.append('codec de vídeo não é H.264')
-            width, height, _ = video_display_dimensions(v)
-            if not width or not height or abs(width/height - 9/16) > .08:
-                issues.append('proporção diferente de 9:16')
-        if duration < 1 or duration > 60:
-            issues.append('duração fora da faixa operacional 1–60 s')
-        if size > 100 * 1024 * 1024:
-            issues.append('maior que 100 MiB')
+        _, issues = parse_and_validate_media_probe(path, data)
+        return issues
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
-        issues.append(str(exc))
-    return issues
+        return [str(exc)]
 
 
 def media_check() -> bool:
