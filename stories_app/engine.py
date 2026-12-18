@@ -1,8 +1,11 @@
 """Motor estruturado (contrato V1/V2) para leitura segura, publicação confirmada e pausa."""
 from __future__ import annotations
 
+import os
 import sqlite3
+import stat
 import subprocess
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
@@ -19,6 +22,22 @@ from .sanitizer import classify_error, sanitize_text
 from .scheduler_info import get_start_with_windows, inspect_windows_task
 
 CONTRACT_VERSION = 1
+
+_MEDIA_INSPECT_CACHE_MAX = 256
+_MEDIA_INSPECT_LOCK = threading.Lock()
+_MEDIA_INSPECT_CACHE: dict[tuple[str, int, int], dict] = {}
+
+
+def clear_media_inspect_cache() -> None:
+    """Limpa o cache em memória de inspect_media_file."""
+    with _MEDIA_INSPECT_LOCK:
+        _MEDIA_INSPECT_CACHE.clear()
+
+
+def _copy_media_info(info: dict) -> dict:
+    copied = dict(info)
+    copied['issues'] = list(info.get('issues') or [])
+    return copied
 
 
 class StoryUploadClient(Protocol):
@@ -72,7 +91,11 @@ def _format_local_hhmm(iso_utc: str | None, tz_name: str) -> str | None:
 
 def inspect_media_file(path: Path) -> dict:
     """Inspeção somente leitura com ffprobe e regras do motor. Nunca altera o original."""
-    if not path.is_file():
+    try:
+        st = path.stat()
+    except OSError:
+        st = None
+    if st is None or not stat.S_ISREG(st.st_mode):
         return {
             'checked': False,
             'ok': False,
@@ -89,6 +112,16 @@ def inspect_media_file(path: Path) -> dict:
             'summary': 'Arquivo ausente no cache local',
             'needs_framing': False,
         }
+    try:
+        resolved = str(path.resolve())
+    except OSError:
+        resolved = str(path)
+    cache_key = (resolved, st.st_mtime_ns, st.st_size)
+    with _MEDIA_INSPECT_LOCK:
+        cached = _MEDIA_INSPECT_CACHE.get(cache_key)
+    if cached is not None:
+        return _copy_media_info(cached)
+
     try:
         data = stories.media_probe(path)
         meta, issues = stories.parse_and_validate_media_probe(path, data)
@@ -115,7 +148,7 @@ def inspect_media_file(path: Path) -> dict:
             summary = f'Vídeo {orientation} ({width} × {height}) · exige enquadramento 9:16 ou ajuste na V2'
         else:
             summary = '; '.join(issues)
-        return {
+        result = {
             'checked': True,
             'ok': ok,
             'status': status,
@@ -131,6 +164,11 @@ def inspect_media_file(path: Path) -> dict:
             'summary': summary,
             'needs_framing': orientation != 'vertical',
         }
+        with _MEDIA_INSPECT_LOCK:
+            if len(_MEDIA_INSPECT_CACHE) >= _MEDIA_INSPECT_CACHE_MAX:
+                _MEDIA_INSPECT_CACHE.pop(next(iter(_MEDIA_INSPECT_CACHE)))
+            _MEDIA_INSPECT_CACHE[cache_key] = _copy_media_info(result)
+        return result
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         msg = sanitize_text(str(exc))
         return {
@@ -277,6 +315,110 @@ def _format_attempt_status(status: str) -> str:
     }.get(status, status)
 
 
+def get_history_page(
+    conn: sqlite3.Connection,
+    *,
+    page: int = 1,
+    page_size: int = 20,
+    status_filter: str | None = None,
+    date_filter: str | None = None,
+    clock: Clock | None = None,
+    timezone: str | None = None,
+    today: str | None = None,
+    stuck_row: sqlite3.Row | None = None,
+    today_posted_row: sqlite3.Row | None = None,
+    next_video_id: int | None = None,
+    _use_precomputed_retry_context: bool = False,
+) -> dict:
+    """Consulta paginada e somente leitura do Histórico diretamente no SQLite (sem disco, ffprobe ou Agendador)."""
+    tz_name = timezone or stories.TIMEZONE
+    if not _use_precomputed_retry_context:
+        clk = clock or Clock()
+        today_day = today or clk.local_now().date().isoformat()
+        stuck_row = conn.execute(
+            "SELECT id FROM attempts WHERE status IN ('claimed', 'unknown') ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        today_posted_row = pipeline.find_posted_attempt_for_day(conn, today_day)
+        cycle_id = stories.current_cycle(conn)
+        next_row = stories.next_video(conn, cycle_id) if cycle_id is not None else None
+        next_video_id = next_row['video_id'] if next_row is not None else None
+
+    page = max(1, int(page))
+    page_size = max(1, min(100, int(page_size)))
+    where_clauses: list[str] = []
+    params: list[object] = []
+    if status_filter and status_filter != 'all':
+        where_clauses.append('a.status = ?')
+        params.append(status_filter)
+    if date_filter:
+        where_clauses.append('COALESCE(a.observed_local_day, a.local_day) = ?')
+        params.append(date_filter)
+    where_sql = ('WHERE ' + ' AND '.join(where_clauses)) if where_clauses else ''
+    total_history = conn.execute(
+        f'SELECT COUNT(*) AS n FROM attempts a {where_sql}',
+        params,
+    ).fetchone()['n']
+    offset = (page - 1) * page_size
+    hist_rows = conn.execute(
+        f'''SELECT a.*, v.filename, v.sha256
+            FROM attempts a
+            JOIN videos v ON v.id = a.video_id
+            {where_sql}
+            ORDER BY a.id DESC
+            LIMIT ? OFFSET ?''',
+        [*params, page_size, offset],
+    ).fetchall()
+
+    history_items = []
+    for r in hist_rows:
+        origin_code, origin_label = _format_origin(r['origin'])
+        err_code, err_msg = classify_error(r['error']) if r['error'] else (None, '')
+        eff_day = r['observed_local_day'] or r['local_day']
+        can_retry = (
+            r['status'] == 'failed'
+            and stuck_row is None
+            and today_posted_row is None
+            and next_video_id is not None
+            and next_video_id == r['video_id']
+        )
+        history_items.append({
+            'id': r['id'],
+            'local_day': r['local_day'],
+            'observed_local_day': r['observed_local_day'],
+            'effective_day': eff_day,
+            'plausible_end_day': r['plausible_end_day'],
+            'cycle_id': r['cycle_id'],
+            'video_id': r['video_id'],
+            'filename': r['filename'],
+            'status': r['status'],
+            'status_label': _format_attempt_status(r['status']),
+            'origin': origin_code,
+            'origin_label': origin_label,
+            'started_at_utc': r['started_at'],
+            'started_at_local': _format_local_dt(r['started_at'], tz_name),
+            'started_hhmm': _format_local_hhmm(r['started_at'], tz_name),
+            'finished_at_utc': r['finished_at'],
+            'observed_at_utc': r['observed_at'],
+            'observed_at_local': _format_local_dt(r['observed_at'], tz_name),
+            'observed_hhmm': _format_local_hhmm(r['observed_at'], tz_name),
+            'resolved_at_utc': r['resolved_at'],
+            'story_pk': r['story_pk'],
+            'error_code': err_code,
+            'error_message': err_msg,
+            'framing_mode': r['framing_mode'],
+            'can_retry_manual': can_retry,
+        })
+
+    return {
+        'items': history_items,
+        'page': page,
+        'page_size': page_size,
+        'total': total_history,
+        'status_filter': status_filter or 'all',
+        'date_filter': date_filter,
+    }
+
+
 def get_dashboard_snapshot(
     conn: sqlite3.Connection,
     *,
@@ -288,6 +430,7 @@ def get_dashboard_snapshot(
     clock: Clock | None = None,
     schedule_inspector: Callable[[], dict] | None = None,
     probe_media: bool = True,
+    allow_schedule_subprocess: bool = True,
     root: Path | None = None,
     session_path: Path | None = None,
 ) -> dict:
@@ -321,6 +464,12 @@ def get_dashboard_snapshot(
         ).fetchall()
         completed_count = 0
         skipped_count = 0
+        existing_files: set[str] = set()
+        try:
+            with os.scandir(vdir) as entries:
+                existing_files = {entry.name for entry in entries if entry.is_file()}
+        except OSError:
+            existing_files = set()
         for r in rows:
             entry = {
                 'cycle_id': r['cycle_id'],
@@ -330,7 +479,7 @@ def get_dashboard_snapshot(
                 'filename': r['filename'],
                 'sha256': r['sha256'],
                 'active': bool(r['active']),
-                'file_exists': (vdir / r['filename']).is_file(),
+                'file_exists': r['filename'] in existing_files,
             }
             if r['status'] == 'posted':
                 completed_count += 1
@@ -421,34 +570,7 @@ def get_dashboard_snapshot(
             'media_check': media_info,
         }
 
-    # 3. Histórico paginado e filtros
-    page = max(1, int(page))
-    page_size = max(1, min(100, int(page_size)))
-    where_clauses: list[str] = []
-    params: list[object] = []
-    if status_filter and status_filter != 'all':
-        where_clauses.append('a.status = ?')
-        params.append(status_filter)
-    if date_filter:
-        where_clauses.append('COALESCE(a.observed_local_day, a.local_day) = ?')
-        params.append(date_filter)
-    where_sql = ('WHERE ' + ' AND '.join(where_clauses)) if where_clauses else ''
-    total_history = conn.execute(
-        f'SELECT COUNT(*) AS n FROM attempts a {where_sql}',
-        params,
-    ).fetchone()['n']
-    offset = (page - 1) * page_size
-    hist_rows = conn.execute(
-        f'''SELECT a.*, v.filename, v.sha256
-            FROM attempts a
-            JOIN videos v ON v.id = a.video_id
-            {where_sql}
-            ORDER BY a.id DESC
-            LIMIT ? OFFSET ?''',
-        [*params, page_size, offset],
-    ).fetchall()
-
-    # 4. Bloqueios e tentativas de hoje
+    # 3. Bloqueios e tentativas de hoje
     stuck_row = conn.execute(
         '''SELECT a.*, v.filename
            FROM attempts a JOIN videos v ON v.id = a.video_id
@@ -470,45 +592,20 @@ def get_dashboard_snapshot(
         (today,),
     ).fetchone()
 
-    history_items = []
-    for r in hist_rows:
-        origin_code, origin_label = _format_origin(r['origin'])
-        err_code, err_msg = classify_error(r['error']) if r['error'] else (None, '')
-        eff_day = r['observed_local_day'] or r['local_day']
-        can_retry = (
-            r['status'] == 'failed'
-            and stuck_row is None
-            and today_posted_row is None
-            and next_candidate is not None
-            and next_candidate['video_id'] == r['video_id']
-        )
-        history_items.append({
-            'id': r['id'],
-            'local_day': r['local_day'],
-            'observed_local_day': r['observed_local_day'],
-            'effective_day': eff_day,
-            'plausible_end_day': r['plausible_end_day'],
-            'cycle_id': r['cycle_id'],
-            'video_id': r['video_id'],
-            'filename': r['filename'],
-            'status': r['status'],
-            'status_label': _format_attempt_status(r['status']),
-            'origin': origin_code,
-            'origin_label': origin_label,
-            'started_at_utc': r['started_at'],
-            'started_at_local': _format_local_dt(r['started_at'], tz_name),
-            'started_hhmm': _format_local_hhmm(r['started_at'], tz_name),
-            'finished_at_utc': r['finished_at'],
-            'observed_at_utc': r['observed_at'],
-            'observed_at_local': _format_local_dt(r['observed_at'], tz_name),
-            'observed_hhmm': _format_local_hhmm(r['observed_at'], tz_name),
-            'resolved_at_utc': r['resolved_at'],
-            'story_pk': r['story_pk'],
-            'error_code': err_code,
-            'error_message': err_msg,
-            'framing_mode': r['framing_mode'],
-            'can_retry_manual': can_retry,
-        })
+    # 4. Histórico paginado e filtros
+    history_payload = get_history_page(
+        conn,
+        page=page,
+        page_size=page_size,
+        status_filter=status_filter,
+        date_filter=date_filter,
+        timezone=tz_name,
+        today=today,
+        stuck_row=stuck_row,
+        today_posted_row=today_posted_row,
+        next_video_id=next_candidate['video_id'] if next_candidate is not None else None,
+        _use_precomputed_retry_context=True,
+    )
 
     # 5. Sync cache & schedule & pause
     sync_row = conn.execute('SELECT * FROM sync_metadata WHERE id=1').fetchone()
@@ -519,7 +616,11 @@ def get_dashboard_snapshot(
         'stale': bool(sync_row['stale']) if sync_row else False,
         'error': sanitize_text(sync_row['last_error'], root=proj_root) if (sync_row and sync_row['last_error']) else None,
     }
-    schedule = schedule_inspector() if schedule_inspector is not None else inspect_windows_task(expected_timezone=tz_name)
+    schedule = (
+        schedule_inspector()
+        if schedule_inspector is not None
+        else inspect_windows_task(expected_timezone=tz_name, allow_subprocess=allow_schedule_subprocess)
+    )
     schedule['start_with_windows'] = get_start_with_windows(proj_root)
     schedule['configured_post_time'] = stories.POST_TIME
     pause = get_pause_state(conn, profile=account, clock=clk)
@@ -617,14 +718,7 @@ def get_dashboard_snapshot(
             'pending_next_cycle': pending_next_cycle,
             'empty_message': queue_empty_msg,
         },
-        'history': {
-            'items': history_items,
-            'page': page,
-            'page_size': page_size,
-            'total': total_history,
-            'status_filter': status_filter or 'all',
-            'date_filter': date_filter,
-        },
+        'history': history_payload,
         'attempt_summary': {
             'latest': _summarize_attempt_metadata(latest_attempt_row, tz_name),
             'today_scheduled': _summarize_attempt_metadata(today_scheduled_row, tz_name),

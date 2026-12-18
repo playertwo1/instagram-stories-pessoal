@@ -6,10 +6,12 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import stories
-from stories_app.engine import inspect_media_file
+from stories_app.engine import clear_media_inspect_cache, inspect_media_file
 
 
 class PreflightTests(unittest.TestCase):
+    def setUp(self):
+        clear_media_inspect_cache()
     def test_video_h264_vertical_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / 'short.mp4'
@@ -115,6 +117,7 @@ class PreflightTests(unittest.TestCase):
                 'format': {'duration': '10.0', 'size': '1000'},
                 'streams': [{'codec_type': 'video', 'codec_name': 'hevc', 'width': 1920, 'height': 1080}],
             }
+            clear_media_inspect_cache()
             with patch.object(stories, 'media_probe', return_value=wide_hevc) as probe_mock:
                 blocked = inspect_media_file(p)
             self.assertEqual(probe_mock.call_count, 1)

@@ -656,11 +656,14 @@ class AsyncUiWorkersTests(unittest.TestCase):
             win.show()
             self.assertTrue(first_entered.wait(timeout=3))
 
-            # Trigger multiple overlapping filter/page changes while worker 1 is still in flight
+            # Trigger multiple overlapping snapshot refreshes while worker 1 is still in flight
             win.history_page = 2
             req2 = win.refresh_snapshot()
+            win.cmb_status.blockSignals(True)
             win.cmb_status.setCurrentIndex(win.cmb_status.findData('posted'))
-            req3 = win._snapshot_seq
+            win.cmb_status.blockSignals(False)
+            win.history_page = 1
+            req3 = win.refresh_snapshot()
             self.assertGreater(req3, req2)
             self.assertTrue(win._snapshot_pending)
 

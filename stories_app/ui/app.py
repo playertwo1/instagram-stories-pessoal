@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import os
 import re
 import sqlite3
@@ -43,6 +44,7 @@ from stories_app.engine import (
     IncidentTracker,
     clear_pause,
     get_dashboard_snapshot,
+    get_history_page,
     publish_confirmed,
     resolve_attempt,
     set_pause_until,
@@ -52,6 +54,7 @@ from stories_app.framing import FramedCopyResult, cleanup_abandoned_copies
 from stories_app.health import HealthService
 from stories_app.scheduler_info import (
     inspect_windows_task,
+    invalidate_windows_task_cache,
     set_start_with_windows,
     update_task_time,
 )
@@ -115,6 +118,7 @@ class AppBackend:
         self.register_task_fn = register_task_fn
         self.is_demo = is_demo
         self._health_service = health_service
+        self._cached_schedule: dict | None = None
 
     @property
     def health_service(self) -> HealthService:
@@ -150,9 +154,33 @@ class AppBackend:
         page_size: int = 20,
         status_filter: str | None = None,
         date_filter: str | None = None,
+        probe_media: bool = True,
+        light_poll: bool = False,
     ) -> tuple[dict, str | None, dict | None]:
         conn = self._connect()
         try:
+            effective_probe = False if light_poll else probe_media
+            allow_schedule_subprocess = not light_poll
+            effective_schedule_inspector = self.schedule_inspector
+            if light_poll and self.schedule_inspector is not None:
+                cached = self._cached_schedule
+                if cached is not None:
+                    cached_copy = dict(cached)
+                    effective_schedule_inspector = lambda: dict(cached_copy)  # noqa: E731
+                else:
+                    effective_schedule_inspector = lambda: {  # noqa: E731
+                        'supported': os.name == 'nt',
+                        'task_name': 'InstagramStoriesPessoal',
+                        'exists': False,
+                        'enabled': False,
+                        'state': 'unknown',
+                        'last_run_at': None,
+                        'next_run_at': None,
+                        'last_result': None,
+                        'timezone_mismatch': False,
+                        'stale': True,
+                        'error': None,
+                    }
             snap = get_dashboard_snapshot(
                 conn,
                 page=page,
@@ -161,21 +189,25 @@ class AppBackend:
                 date_filter=date_filter,
                 video_dir=self.video_dir,
                 clock=self.clock,
-                schedule_inspector=self.schedule_inspector,
-                probe_media=True,
+                schedule_inspector=effective_schedule_inspector,
+                probe_media=effective_probe,
+                allow_schedule_subprocess=allow_schedule_subprocess,
                 session_path=self.session_path,
             )
+            if not light_poll and isinstance(snap.get('schedule'), dict):
+                self._cached_schedule = dict(snap['schedule'])
             thumb_file: str | None = None
-            cand = snap.get('next_candidate')
-            if cand and Path(cand['path']).is_file():
-                target_thumb: Path | None = self.thumb_dir / f'{cand["sha256"][:16]}.jpg'
-                if target_thumb is not None and not target_thumb.is_file():
-                    try:
-                        stories.make_thumbnail(Path(cand['path']), output_path=target_thumb)
-                    except (OSError, RuntimeError, subprocess.SubprocessError):
-                        target_thumb = None
-                if target_thumb and target_thumb.is_file():
-                    thumb_file = str(target_thumb)
+            if not light_poll:
+                cand = snap.get('next_candidate')
+                if cand and Path(cand['path']).is_file():
+                    target_thumb: Path | None = self.thumb_dir / f'{cand["sha256"][:16]}.jpg'
+                    if target_thumb is not None and not target_thumb.is_file():
+                        try:
+                            stories.make_thumbnail(Path(cand['path']), output_path=target_thumb)
+                        except (OSError, RuntimeError, subprocess.SubprocessError):
+                            target_thumb = None
+                    if target_thumb and target_thumb.is_file():
+                        thumb_file = str(target_thumb)
             notif = IncidentTracker(conn, clock=self.clock).pending_notification(snap)
             if not self.is_demo:
                 service = self.health_service
@@ -202,6 +234,27 @@ class AppBackend:
             else:
                 snap['setup_state'] = None
             return snap, thumb_file, notif
+        finally:
+            conn.close()
+
+    def load_history_page(
+        self,
+        *,
+        page: int = 1,
+        page_size: int = 10,
+        status_filter: str | None = None,
+        date_filter: str | None = None,
+    ) -> dict:
+        conn = self._connect()
+        try:
+            return get_history_page(
+                conn,
+                page=page,
+                page_size=page_size,
+                status_filter=status_filter,
+                date_filter=date_filter,
+                clock=self.clock,
+            )
         finally:
             conn.close()
 
@@ -287,7 +340,51 @@ class AppBackend:
 
 
 class _SnapshotWorker(QThread):
-    loaded = Signal(int, dict, object, object)
+    loaded = Signal(int, dict, object, object, bool)
+    failed = Signal(int, str)
+
+    def __init__(
+        self,
+        backend: AppBackend,
+        page: int,
+        status_filter: str,
+        date_filter: str,
+        request_id: int = 0,
+        *,
+        light_poll: bool = False,
+    ) -> None:
+        super().__init__()
+        self.backend = backend
+        self.page = page
+        self.status_filter = status_filter
+        self.date_filter = date_filter
+        self.request_id = request_id
+        self.light_poll = light_poll
+
+    def run(self) -> None:
+        try:
+            if self.light_poll:
+                snap, thumb_file, notif = self.backend.load_snapshot(
+                    page=self.page,
+                    page_size=10,
+                    status_filter=self.status_filter,
+                    date_filter=self.date_filter or None,
+                    light_poll=True,
+                )
+            else:
+                snap, thumb_file, notif = self.backend.load_snapshot(
+                    page=self.page,
+                    page_size=10,
+                    status_filter=self.status_filter,
+                    date_filter=self.date_filter or None,
+                )
+            self.loaded.emit(self.request_id, snap, thumb_file, notif, self.light_poll)
+        except Exception as exc:  # noqa: BLE001  # UI boundary: surface snapshot load error without crashing thread
+            self.failed.emit(self.request_id, str(exc))
+
+
+class _HistoryWorker(QThread):
+    loaded = Signal(int, dict)
     failed = Signal(int, str)
 
     def __init__(
@@ -307,14 +404,14 @@ class _SnapshotWorker(QThread):
 
     def run(self) -> None:
         try:
-            snap, thumb_file, notif = self.backend.load_snapshot(
+            hist = self.backend.load_history_page(
                 page=self.page,
                 page_size=10,
                 status_filter=self.status_filter,
                 date_filter=self.date_filter or None,
             )
-            self.loaded.emit(self.request_id, snap, thumb_file, notif)
-        except Exception as exc:  # noqa: BLE001  # UI boundary: surface snapshot load error without crashing thread
+            self.loaded.emit(self.request_id, hist)
+        except Exception as exc:  # noqa: BLE001  # UI boundary: surface history load error without crashing thread
             self.failed.emit(self.request_id, str(exc))
 
 
@@ -338,6 +435,23 @@ class MainWindow(QMainWindow):
         self._applied_snapshot_seq = 0
         self._snapshot_worker: _SnapshotWorker | None = None
         self._snapshot_pending = False
+        self._snapshot_pending_light: bool | None = None
+        self._history_seq = 0
+        self._applied_history_seq = 0
+        self._history_worker: _HistoryWorker | None = None
+        self._history_pending = False
+        self._was_hidden_in_tray = False
+        self._needs_full_refresh_on_show = False
+        self._pixmap_cache: dict[tuple[str, int, int], QPixmap] = {}
+        self._scaled_thumb_cache: dict[tuple[tuple[str, int, int], int, int], QPixmap] = {}
+        self._current_thumb_key: tuple[str, int, int] | None = None
+        self._framed_thumb_key: tuple[str, int, int] | None = None
+        self._last_rendered_thumb_key: tuple[str, tuple[str, int, int] | None] | None = None
+        self._last_tray_state: str | None = None
+        self._last_tray_tooltip: str | None = None
+        self._last_queue_header_sig: object = None
+        self._last_queue_list_sig: object = None
+        self._last_history_sig: object = None
         self._tray: QSystemTrayIcon | None = None
         self._tray_pause_status_action: QAction | None = None
         self._tray_pause_action: QAction | None = None
@@ -457,7 +571,7 @@ class MainWindow(QMainWindow):
         # Atualização periódica somente leitura (nunca cria rodada nem publica)
         self.poll_timer = QTimer(self)
         self.poll_timer.setInterval(60_000)
-        self.poll_timer.timeout.connect(self.refresh_snapshot)
+        self.poll_timer.timeout.connect(self._on_poll_timer)
         self.poll_timer.start()
 
         self.refresh_snapshot()
@@ -481,6 +595,7 @@ class MainWindow(QMainWindow):
         self.config_tab.saved.connect(self._on_config_saved)
 
     def _on_config_saved(self) -> None:
+        invalidate_windows_task_cache()
         self.diag_tab.run_offline()
         self.refresh_snapshot()
 
@@ -855,6 +970,8 @@ class MainWindow(QMainWindow):
         pause_action: QAction | None = None,
     ) -> None:
         self._tray = tray
+        self._last_tray_state = None
+        self._last_tray_tooltip = None
         self._tray_pause_status_action = pause_status_action
         self._tray_pause_action = pause_action
         self._tray.messageClicked.connect(self._on_tray_message_clicked)
@@ -874,13 +991,27 @@ class MainWindow(QMainWindow):
         self.show_tab(self._last_notif_tab)
 
     def show_and_focus(self) -> None:
+        was_visible = self.isVisible()
         self.showNormal()
         self.raise_()
         self.activateWindow()
+        if was_visible and (self._was_hidden_in_tray or self._needs_full_refresh_on_show):
+            self._was_hidden_in_tray = False
+            self._needs_full_refresh_on_show = False
+            self.refresh_snapshot()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._was_hidden_in_tray or self._needs_full_refresh_on_show:
+            self._was_hidden_in_tray = False
+            self._needs_full_refresh_on_show = False
+            self.refresh_snapshot()
 
     def shutdown_workers(self, *, wait_for_completion: bool = False) -> None:
         self._shutting_down = True
         self._snapshot_pending = False
+        self._snapshot_pending_light = None
+        self._history_pending = False
         self.poll_timer.stop()
         self._startup_diag_timer.stop()
         self._feedback_timer.stop()
@@ -896,6 +1027,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         if not self.allow_quit and self.tray_available and self._tray is not None and self._tray.isVisible():
             event.ignore()
+            self._was_hidden_in_tray = True
             self.hide()
             return
         self.shutdown_workers()
@@ -926,23 +1058,35 @@ class MainWindow(QMainWindow):
                 w.wait()
                 self._workers.remove(w)
 
-    def refresh_snapshot(self) -> int:
+    def _on_poll_timer(self) -> None:
+        if not self.isVisible():
+            self.refresh_snapshot(light_poll=True)
+        else:
+            self.refresh_snapshot(light_poll=False)
+
+    def refresh_snapshot(self, *, light_poll: bool = False) -> int:
         self._snapshot_seq += 1
         req_id = self._snapshot_seq
         if self._snapshot_worker is not None and self._snapshot_worker.isRunning():
             self._snapshot_pending = True
+            if self._snapshot_pending_light is None:
+                self._snapshot_pending_light = light_poll
+            else:
+                self._snapshot_pending_light = self._snapshot_pending_light and light_poll
             return req_id
-        self._start_snapshot_worker(req_id)
+        self._start_snapshot_worker(req_id, light_poll=light_poll)
         return req_id
 
-    def _start_snapshot_worker(self, req_id: int) -> None:
+    def _start_snapshot_worker(self, req_id: int, *, light_poll: bool = False) -> None:
         self._snapshot_pending = False
+        self._snapshot_pending_light = None
         worker = _SnapshotWorker(
             self.backend,
             self.history_page,
             str(self.cmb_status.currentData() or 'all'),
             self.txt_date.text().strip(),
             request_id=req_id,
+            light_poll=light_poll,
         )
         worker.loaded.connect(self._on_snapshot_loaded)
         worker.failed.connect(self._on_snapshot_failed)
@@ -950,14 +1094,132 @@ class MainWindow(QMainWindow):
         self._snapshot_worker = worker
         self._track_worker(worker)
 
-    def _on_snapshot_loaded(self, request_id: int, snap: dict, thumb_file: object, notif: object) -> None:
-        self._apply_snapshot(snap, thumb_file, notif, request_id=request_id)
+    def _on_snapshot_loaded(
+        self,
+        request_id: int,
+        snap: dict,
+        thumb_file: object,
+        notif: object,
+        light_poll: bool = False,
+    ) -> None:
+        self._apply_snapshot(snap, thumb_file, notif, request_id=request_id, light_poll=light_poll)
 
     def _on_snapshot_worker_finished(self) -> None:
         if self._snapshot_worker is not None and not self._snapshot_worker.isRunning():
             self._snapshot_worker = None
         if self._snapshot_pending and not self._shutting_down and self._snapshot_worker is None:
-            self._start_snapshot_worker(self._snapshot_seq)
+            pending_light = bool(self._snapshot_pending_light) if self._snapshot_pending_light is not None else False
+            self._start_snapshot_worker(self._snapshot_seq, light_poll=pending_light)
+
+    def refresh_history(self) -> int:
+        self._history_seq += 1
+        req_id = self._history_seq
+        if self._history_worker is not None and self._history_worker.isRunning():
+            self._history_pending = True
+            return req_id
+        self._start_history_worker(req_id)
+        return req_id
+
+    def _start_history_worker(self, req_id: int) -> None:
+        self._history_pending = False
+        worker = _HistoryWorker(
+            self.backend,
+            self.history_page,
+            str(self.cmb_status.currentData() or 'all'),
+            self.txt_date.text().strip(),
+            request_id=req_id,
+        )
+        worker.loaded.connect(self._on_history_loaded)
+        worker.failed.connect(self._on_history_failed)
+        worker.finished.connect(self._on_history_worker_finished)
+        self._history_worker = worker
+        self._track_worker(worker)
+
+    def _on_history_loaded(self, request_id: int, hist: dict) -> None:
+        if request_id < self._history_seq or request_id < self._applied_history_seq:
+            return
+        self._applied_history_seq = request_id
+        if self.snapshot:
+            self.snapshot['history'] = hist
+        else:
+            self.snapshot = {'history': hist}
+        self._update_history_tab({'history': hist})
+
+    def _on_history_worker_finished(self) -> None:
+        if self._history_worker is not None and not self._history_worker.isRunning():
+            self._history_worker = None
+        if self._history_pending and not self._shutting_down and self._history_worker is None:
+            self._start_history_worker(self._history_seq)
+
+    def _on_history_failed(self, request_id: int, msg: str) -> None:
+        if request_id < self._history_seq:
+            return
+        self.banner.show_message(
+            f'Não foi possível atualizar o histórico: {msg}',
+            tone='attention',
+            action_text='Tentar novamente',
+            on_action=self.refresh_history,
+        )
+
+    def _update_tray_appearance(self, state: str, tooltip: str) -> None:
+        if self._tray is None:
+            return
+        if state != self._last_tray_state:
+            self._tray.setIcon(create_tray_icon(state))
+            self._last_tray_state = state
+        if tooltip != self._last_tray_tooltip:
+            self._tray.setToolTip(tooltip)
+            self._last_tray_tooltip = tooltip
+
+    def _load_cached_pixmap(self, thumb_file: object) -> tuple[QPixmap | None, tuple[str, int, int] | None]:
+        if not thumb_file:
+            return None, None
+        path = Path(str(thumb_file))
+        try:
+            st = path.stat()
+            resolved = str(path.resolve())
+        except OSError:
+            return None, None
+        key = (resolved, st.st_mtime_ns, st.st_size)
+        cached = self._pixmap_cache.get(key)
+        if cached is not None:
+            return cached, key
+        pm = QPixmap(str(path))
+        if pm.isNull():
+            return None, None
+        if len(self._pixmap_cache) >= 32:
+            self._pixmap_cache.pop(next(iter(self._pixmap_cache)))
+        self._pixmap_cache[key] = pm
+        return pm, key
+
+    def _get_scaled_pixmap(
+        self,
+        pixmap: QPixmap,
+        key: tuple[str, int, int] | None,
+        width: int,
+        height: int,
+    ) -> QPixmap:
+        if key is None:
+            return pixmap.scaled(
+                width,
+                height,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        scaled_key = (key, width, height)
+        cached = self._scaled_thumb_cache.get(scaled_key)
+        if cached is not None:
+            return cached
+        scaled = pixmap.scaled(
+            width,
+            height,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        if len(self._scaled_thumb_cache) >= 32:
+            self._scaled_thumb_cache.pop(next(iter(self._scaled_thumb_cache)))
+        self._scaled_thumb_cache[scaled_key] = scaled
+        return scaled
 
     def _on_snapshot_failed(self, request_id: int, msg: str) -> None:
         if request_id < self._snapshot_seq:
@@ -965,9 +1227,7 @@ class MainWindow(QMainWindow):
         if not self._busy:
             self.lbl_subtitle.setText(f'Erro ao ler painel: {msg}')
             self._set_status_pill('Erro ao atualizar', PALETTE['attention'], PALETTE['attention_bg'])
-            if self._tray is not None:
-                self._tray.setIcon(create_tray_icon('needs_attention'))
-                self._tray.setToolTip('Stories Pessoal — Erro ao atualizar')
+            self._update_tray_appearance('needs_attention', 'Stories Pessoal — Erro ao atualizar')
         self.banner.show_message(
             f'Não foi possível atualizar o painel: {msg}',
             tone='attention',
@@ -982,19 +1242,41 @@ class MainWindow(QMainWindow):
         notif: object,
         *,
         request_id: int | None = None,
+        light_poll: bool = False,
     ) -> None:
         if request_id is not None and (request_id < self._snapshot_seq or request_id < self._applied_snapshot_seq):
             return
         if request_id is not None:
             self._applied_snapshot_seq = request_id
+
+        pause = snap.get('pause') or {}
+        if light_poll:
+            self._needs_full_refresh_on_show = True
+            self._sync_tray_pause_menu(pause)
+            if self._tray is not None:
+                self._update_tray_appearance(
+                    snap.get('tray_state', 'ready'),
+                    f'Stories Pessoal — {snap.get("tray_label", "Pronto")}',
+                )
+                if isinstance(notif, dict):
+                    self._last_notif_tab = notif.get('target_tab', 'history')
+                    icon_type = (
+                        QSystemTrayIcon.MessageIcon.Warning
+                        if notif.get('kind') in ('uncertain_attempt', 'session_expired', 'scheduled_failed')
+                        else QSystemTrayIcon.MessageIcon.Information
+                    )
+                    self._tray.showMessage(notif['title'], notif['body'], icon_type, 8000)
+            return
+
         self.snapshot = snap
-        self.current_thumb = QPixmap(str(thumb_file)) if thumb_file and Path(str(thumb_file)).is_file() else None
+        self.current_thumb, self._current_thumb_key = self._load_cached_pixmap(thumb_file)
 
         # Se o candidato mudou ou sumiu, invalidar eventual cópia enquadrada da V2.
         cand = snap.get('next_candidate')
         if self.active_framed_copy is not None and (not cand or cand['sha256'] != self.active_framed_copy.original_sha256):
             self.active_framed_copy = None
             self.framed_thumb = None
+            self._framed_thumb_key = None
 
         if not self._busy:
             self.lbl_subtitle.setText(snap.get('headline') or '')
@@ -1005,13 +1287,14 @@ class MainWindow(QMainWindow):
         self._update_history_tab(snap)
         self._update_footer(snap)
 
-        pause = snap.get('pause') or {}
         self.btn_pause.setText('Retomar agendamento' if pause.get('active') else 'Pausar até…')
         self._sync_tray_pause_menu(pause)
 
         if self._tray is not None:
-            self._tray.setIcon(create_tray_icon(snap.get('tray_state', 'ready')))
-            self._tray.setToolTip(f'Stories Pessoal — {snap.get("tray_label", "Pronto")}')
+            self._update_tray_appearance(
+                snap.get('tray_state', 'ready'),
+                f'Stories Pessoal — {snap.get("tray_label", "Pronto")}',
+            )
             if isinstance(notif, dict):
                 self._last_notif_tab = notif.get('target_tab', 'history')
                 icon_type = (
@@ -1261,6 +1544,7 @@ class MainWindow(QMainWindow):
         self._sync_next_primary_buttons()
 
         if cand is None:
+            self._last_rendered_thumb_key = None
             self.lbl_thumb.setPixmap(QPixmap())
             self.lbl_thumb.setText('Sem vídeo')
             self.lbl_duration.setText('')
@@ -1286,16 +1570,16 @@ class MainWindow(QMainWindow):
 
         self.next_empty_card.setVisible(False)
 
-        active_thumb = (
-            self.framed_thumb
-            if (self.active_framed_copy is not None and self.framed_thumb and not self.framed_thumb.isNull())
-            else self.current_thumb
-        )
+        use_framed = self.active_framed_copy is not None and self.framed_thumb is not None and not self.framed_thumb.isNull()
+        active_thumb = self.framed_thumb if use_framed else self.current_thumb
+        active_thumb_key = self._framed_thumb_key if use_framed else self._current_thumb_key
+        render_key = (('framed' if use_framed else 'orig'), active_thumb_key) if active_thumb and not active_thumb.isNull() else None
         if active_thumb and not active_thumb.isNull():
-            self.lbl_thumb.setPixmap(
-                active_thumb.scaled(216, 384, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-            )
+            if render_key is None or render_key != self._last_rendered_thumb_key or self.lbl_thumb.pixmap().isNull():
+                self.lbl_thumb.setPixmap(self._get_scaled_pixmap(active_thumb, active_thumb_key, 216, 384))
+                self._last_rendered_thumb_key = render_key
         else:
+            self._last_rendered_thumb_key = None
             self.lbl_thumb.setPixmap(QPixmap())
             self.lbl_thumb.setText('Prévia local\nindisponível')
 
@@ -1384,19 +1668,37 @@ class MainWindow(QMainWindow):
                 w.deleteLater()
 
     def _update_queue_tab(self, snap: dict) -> None:
-        self._clear_layout(self.queue_list_container)
         q = snap.get('queue') or {}
         cyc = snap.get('cycle')
         sync_info = snap.get('last_sync') or {}
-        sync_txt = f'Última atualização: {sync_info.get("last_success_local") or "não registrada"}'
-        if sync_info.get('stale'):
-            sync_txt += ' (dados em cache — última tentativa falhou)'
-        if cyc:
-            self.lbl_queue_header.setText(
-                f'Rodada {cyc["id"]} · {cyc["remaining"]} restante(s) · {cyc["completed"]} publicado(s). {sync_txt}'
-            )
-        else:
-            self.lbl_queue_header.setText(f'{q.get("empty_message") or "Sem rodada ativa"}. {sync_txt}')
+        header_sig = (
+            cyc,
+            sync_info.get('last_success_local'),
+            bool(sync_info.get('stale')),
+            q.get('empty_message'),
+        )
+        if header_sig != self._last_queue_header_sig:
+            self._last_queue_header_sig = copy.deepcopy(header_sig)
+            sync_txt = f'Última atualização: {sync_info.get("last_success_local") or "não registrada"}'
+            if sync_info.get('stale'):
+                sync_txt += ' (dados em cache — última tentativa falhou)'
+            if cyc:
+                self.lbl_queue_header.setText(
+                    f'Rodada {cyc["id"]} · {cyc["remaining"]} restante(s) · {cyc["completed"]} publicado(s). {sync_txt}'
+                )
+            else:
+                self.lbl_queue_header.setText(f'{q.get("empty_message") or "Sem rodada ativa"}. {sync_txt}')
+
+        queue_list_sig = (
+            q.get('remaining') or [],
+            q.get('unavailable') or [],
+            q.get('pending_next_cycle') or [],
+            q.get('empty_message'),
+        )
+        if queue_list_sig == self._last_queue_list_sig:
+            return
+        self._last_queue_list_sig = copy.deepcopy(queue_list_sig)
+        self._clear_layout(self.queue_list_container)
 
         for idx, item in enumerate(q.get('remaining') or []):
             card = QFrame()
@@ -1452,6 +1754,16 @@ class MainWindow(QMainWindow):
             self.queue_list_container.addWidget(empty_card)
 
     def _update_history_tab(self, snap: dict) -> None:
+        hist = snap.get('history') or {}
+        items = hist.get('items') or []
+        has_filter = (self.cmb_status.currentData() or 'all') != 'all' or bool(self.txt_date.text().strip())
+        total = int(hist.get('total') or 0)
+        psize = max(1, int(hist.get('page_size') or 10))
+        history_sig = (items, total, psize, self.history_page, has_filter)
+        if history_sig == self._last_history_sig:
+            return
+        self._last_history_sig = copy.deepcopy(history_sig)
+
         # Remove todos widgets exceto o stretch final
         while self.history_list_layout.count() > 1:
             item = self.history_list_layout.takeAt(0)
@@ -1459,10 +1771,7 @@ class MainWindow(QMainWindow):
             if w is not None:
                 w.deleteLater()
 
-        hist = snap.get('history') or {}
-        items = hist.get('items') or []
         if not items:
-            has_filter = (self.cmb_status.currentData() or 'all') != 'all' or bool(self.txt_date.text().strip())
             if has_filter:
                 empty_card = EmptyStateCard(
                     'Nenhuma tentativa encontrada para este filtro.',
@@ -1592,13 +1901,13 @@ class MainWindow(QMainWindow):
         self.lbl_history_filter_error.setText('')
         self.lbl_history_filter_error.setVisible(False)
         self.history_page = 1
-        self.refresh_snapshot()
+        self.refresh_history()
 
     def _reset_history_page_and_refresh(self) -> None:
         if not self._validate_history_date():
             return
         self.history_page = 1
-        self.refresh_snapshot()
+        self.refresh_history()
 
     def _open_video_folder(self) -> None:
         try:
@@ -1610,11 +1919,11 @@ class MainWindow(QMainWindow):
     def _prev_history_page(self) -> None:
         if self.history_page > 1:
             self.history_page -= 1
-            self.refresh_snapshot()
+            self.refresh_history()
 
     def _next_history_page(self) -> None:
         self.history_page += 1
-        self.refresh_snapshot()
+        self.refresh_history()
 
     def _open_local_video(self) -> None:
         cand = self.snapshot.get('next_candidate')
@@ -1671,7 +1980,7 @@ class MainWindow(QMainWindow):
         framed_copy = res.get('framed_copy')
         thumb_file = res.get('thumb_file')
         if self.active_framed_copy == framed_copy:
-            self.framed_thumb = QPixmap(str(thumb_file)) if thumb_file and Path(str(thumb_file)).is_file() else None
+            self.framed_thumb, self._framed_thumb_key = self._load_cached_pixmap(thumb_file)
         if self.snapshot:
             self._update_next_tab(self.snapshot)
 
@@ -1736,6 +2045,7 @@ class MainWindow(QMainWindow):
         if res.get('ok'):
             self.active_framed_copy = None
             self.framed_thumb = None
+            self._framed_thumb_key = None
             QMessageBox.information(self, 'Publicado', res.get('message') or 'Story publicado.')
         else:
             QMessageBox.warning(self, 'Atenção', res.get('message') or 'Não foi possível concluir a publicação.')
@@ -1870,9 +2180,7 @@ class MainWindow(QMainWindow):
                 self.lbl_subtitle.setText(status_text)
             if publishing:
                 self._set_status_pill('Em envio', PALETTE['scheduled'], PALETTE['scheduled_bg'])
-                if self._tray is not None:
-                    self._tray.setIcon(create_tray_icon('publishing'))
-                    self._tray.setToolTip('Stories Pessoal — Em envio')
+                self._update_tray_appearance('publishing', 'Stories Pessoal — Em envio')
             elif syncing:
                 self._set_status_pill('Sincronizando', PALETTE['scheduled'], PALETTE['scheduled_bg'])
         else:
@@ -1883,15 +2191,14 @@ class MainWindow(QMainWindow):
                 self._update_next_tab(self.snapshot)
                 self._update_banner(self.snapshot)
                 self._update_footer(self.snapshot)
-                if self._tray is not None:
-                    self._tray.setIcon(create_tray_icon(self.snapshot.get('tray_state', 'ready')))
-                    self._tray.setToolTip(f'Stories Pessoal — {self.snapshot.get("tray_label", "Pronto")}')
+                self._update_tray_appearance(
+                    self.snapshot.get('tray_state', 'ready'),
+                    f'Stories Pessoal — {self.snapshot.get("tray_label", "Pronto")}',
+                )
             else:
                 self.lbl_subtitle.setText('')
                 self._set_status_pill('Pronto', PALETTE['success'], PALETTE['success_bg'])
-                if self._tray is not None:
-                    self._tray.setIcon(create_tray_icon('ready'))
-                    self._tray.setToolTip('Stories Pessoal — Pronto')
+                self._update_tray_appearance('ready', 'Stories Pessoal — Pronto')
 
     def _on_action_failed(self, msg: str) -> None:
         self._set_busy(False)

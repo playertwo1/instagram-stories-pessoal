@@ -681,7 +681,7 @@ def parse_and_validate_media_probe(
 def media_validate(path: Path, *, probe_data: dict[str, Any] | None = None) -> list[str]:
     """Critérios conservadores do projeto, não limites garantidos da plataforma."""
     try:
-        data = media_probe(path) if probe_data is None else probe_data
+        data = probe_data if probe_data is not None else media_probe(path)
         _, issues = parse_and_validate_media_probe(path, data)
         return issues
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
