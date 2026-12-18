@@ -216,7 +216,9 @@ class PlainPortugueseUiTests(unittest.TestCase):
             )
             cfg = ConfigTab(svc)
             self.addCleanup(cfg.close)
+            self.addCleanup(cfg.wait)
             cfg.show()
+            cfg.wait()
             self.app.processEvents()
 
             # Select Manaus by Brazilian city name and save
@@ -226,16 +228,22 @@ class PlainPortugueseUiTests(unittest.TestCase):
             self.assertGreaterEqual(idx_manaus, 0)
             cfg.cmb_tz.setCurrentIndex(idx_manaus)
             cfg._save()
+            cfg.wait()
+            self.app.processEvents()
             self.assertEqual(svc.settings()['TIMEZONE'], 'America/Manaus')
 
             # Preserve custom IANA value if already configured
             svc.save({'IG_USERNAME': 'conta_br', 'POST_TIME': '09:00', 'TIMEZONE': 'Europe/Lisbon', 'DRIVE_ENABLED': 'false', 'DRIVE_REMOTE': ''})
             cfg.load()
+            cfg.wait()
+            self.app.processEvents()
             self.assertEqual(cfg.cmb_tz.currentData(), 'Europe/Lisbon')
             self.assertIn('Europe/Lisbon', cfg.cmb_tz.currentText())
 
             # Default ConfigTab copy has no rclone, .env, or InstagramStoriesPessoal
             cfg.load()
+            cfg.wait()
+            self.app.processEvents()
             visible = '\n'.join(_visible_texts(cfg))
             for forbidden in ('rclone', '.env', 'InstagramStoriesPessoal'):
                 self.assertNotIn(forbidden, visible)
@@ -374,45 +382,50 @@ class PlainPortugueseUiTests(unittest.TestCase):
                 patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
             ):
                 win = MainWindow(backend, tray_available=False)
-                self.addCleanup(win.shutdown_workers)
-                self.addCleanup(win.close)
-                win.show()
-                self._pump_until(lambda: bool(win.snapshot))
-
-                # Check all 5 tabs default visible text against forbidden terms
-                for tab_name in ('next', 'queue', 'history', 'config', 'diagnostics'):
-                    win.show_tab(tab_name)
+                try:
+                    win.show()
+                    self._pump_until(lambda: bool(win.snapshot))
+                    win.config_tab.wait()
                     self.app.processEvents()
-                    visible = '\n'.join(_visible_texts(win))
-                    for term in FORBIDDEN_DEFAULT_TERMS:
-                        self.assertNotIn(term, visible, f'Forbidden term {term!r} visible on tab {tab_name}')
 
-                # History tab translates MANUAL_POSTED_STORY_PK and hides #<id>
-                win.show_tab('history')
-                self.app.processEvents()
-                hist_visible = '\n'.join(_visible_texts(win.history_tab))
-                self.assertIn('Confirmado manualmente', hist_visible)
-                self.assertNotIn('#1 ·', hist_visible)
-                self.assertNotIn('confirmado-manualmente', hist_visible)
+                    # Check all 5 tabs default visible text against forbidden terms
+                    for tab_name in ('next', 'queue', 'history', 'config', 'diagnostics'):
+                        win.show_tab(tab_name)
+                        self.app.processEvents()
+                        visible = '\n'.join(_visible_texts(win))
+                        for term in FORBIDDEN_DEFAULT_TERMS:
+                            self.assertNotIn(term, visible, f'Forbidden term {term!r} visible on tab {tab_name}')
 
-                # Expanding History card technical details reveals Registro <id>
-                hist_disclosures = win.history_tab.findChildren(TechnicalDetailsDisclosure)
-                self.assertEqual(len(hist_disclosures), 1)
-                self.assertFalse(hist_disclosures[0].is_expanded())
-                hist_disclosures[0].btn_toggle.click()
-                self.app.processEvents()
-                self.assertIn('Registro 1', '\n'.join(_visible_texts(win.history_tab)))
+                    # History tab translates MANUAL_POSTED_STORY_PK and hides #<id>
+                    win.show_tab('history')
+                    self.app.processEvents()
+                    hist_visible = '\n'.join(_visible_texts(win.history_tab))
+                    self.assertIn('Confirmado manualmente', hist_visible)
+                    self.assertNotIn('#1 ·', hist_visible)
+                    self.assertNotIn('confirmado-manualmente', hist_visible)
 
-                # Date picker filters by dd/MM/yyyy -> YYYY-MM-DD and clears in one click
-                win.chk_date_filter.setChecked(True)
-                win.date_filter_edit.setDate(QDate(2026, 12, 1))
-                win.btn_filter.click()
-                self._pump_until(lambda: win.snapshot['history']['date_filter'] == '2026-12-01')
-                self.assertEqual(win.snapshot['history']['total'], 1)
+                    # Expanding History card technical details reveals Registro <id>
+                    hist_disclosures = win.history_tab.findChildren(TechnicalDetailsDisclosure)
+                    self.assertEqual(len(hist_disclosures), 1)
+                    self.assertFalse(hist_disclosures[0].is_expanded())
+                    hist_disclosures[0].btn_toggle.click()
+                    self.app.processEvents()
+                    self.assertIn('Registro 1', '\n'.join(_visible_texts(win.history_tab)))
 
-                win.btn_clear_filters.click()
-                self._pump_until(lambda: win.snapshot['history']['date_filter'] is None)
-                self.assertFalse(win.chk_date_filter.isChecked())
+                    # Date picker filters by dd/MM/yyyy -> YYYY-MM-DD and clears in one click
+                    win.chk_date_filter.setChecked(True)
+                    win.date_filter_edit.setDate(QDate(2026, 12, 1))
+                    win.btn_filter.click()
+                    self._pump_until(lambda: win.snapshot['history']['date_filter'] == '2026-12-01')
+                    self.assertEqual(win.snapshot['history']['total'], 1)
+
+                    win.btn_clear_filters.click()
+                    self._pump_until(lambda: win.snapshot['history']['date_filter'] is None)
+                    self.assertFalse(win.chk_date_filter.isChecked())
+                finally:
+                    win.shutdown_workers()
+                    win.close()
+                    self.app.processEvents()
 
 
 if __name__ == '__main__':

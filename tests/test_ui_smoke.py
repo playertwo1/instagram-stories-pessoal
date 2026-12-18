@@ -487,6 +487,7 @@ class UiSmokeTests(unittest.TestCase):
         cfg = ConfigTab(svc, task_time_fn=slow_task_time)
         self.addCleanup(cfg.wait)
         cfg.show()
+        self._pump_until(lambda: cfg.ed_user.text() == 'conta_demo')
         cfg.ed_time.setText('11:30')
 
         info_msgs: list[str] = []
@@ -507,12 +508,14 @@ class UiSmokeTests(unittest.TestCase):
         # Guardar senha pela primeira vez e depois atualizar mostram confirmação explícita
         cfg.ed_pwd.setText('senha-inicial')
         cfg._save_password()
+        self._pump_until(lambda: not cfg._saving and cfg.lbl_pwd_feedback.isVisible())
         self.assertEqual(cfg.ed_pwd.text(), '')
         self.assertTrue(cfg.lbl_pwd_feedback.isVisible())
         self.assertIn('guardada', cfg.lbl_pwd_feedback.text().lower())
 
         cfg.ed_pwd.setText('senha-nova')
         cfg._save_password()
+        self._pump_until(lambda: not cfg._saving and 'atualizada' in cfg.lbl_pwd_feedback.text().lower())
         self.assertEqual(cfg.ed_pwd.text(), '')
         self.assertTrue(cfg.lbl_pwd_feedback.isVisible())
         self.assertIn('atualizada', cfg.lbl_pwd_feedback.text().lower())
