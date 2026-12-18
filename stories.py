@@ -613,11 +613,11 @@ def media_probe(path: Path) -> dict:
     return json.loads(result.stdout)
 
 
-def media_validate(path: Path) -> list[str]:
+def media_validate(path: Path, *, probe_data: dict | None = None) -> list[str]:
     """Critérios conservadores do projeto, não limites garantidos da plataforma."""
     issues = []
     try:
-        data = media_probe(path)
+        data = probe_data if probe_data is not None else media_probe(path)
         duration = float(data.get('format', {}).get('duration') or 0)
         size = int(data.get('format', {}).get('size') or path.stat().st_size)
         videos = [s for s in data.get('streams', []) if s.get('codec_type') == 'video']
