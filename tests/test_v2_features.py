@@ -706,6 +706,95 @@ class V2FeaturesTests(unittest.TestCase):
         self.assertLessEqual(len(uploads), 1)
         self.assertEqual(len(uploads), 1)
 
+    def test_framed_render_and_publish_probe_counts_and_corrupt_handling(self) -> None:
+        horiz = _gen_synthetic_clip(self.vdir / 'horiz_probe_count.mp4', 640, 360, duration=2.0, with_audio=True)
+        stories.sync_files(self.conn, self.vdir)
+        with self.conn:
+            stories.ensure_cycle(self.conn)
+
+        snap = get_dashboard_snapshot(
+            self.conn,
+            video_dir=self.vdir,
+            probe_media=False,
+            schedule_inspector=lambda: {'supported': True, 'exists': False, 'enabled': False, 'task_name': 'T'},
+            session_path=self.session_path,
+        )
+        identity = dict(snap['next_candidate']['identity'])
+
+        real_probe = stories.media_probe
+        probe_calls: list[Path] = []
+
+        def counting_probe(path: Path) -> dict:
+            probe_calls.append(path)
+            return real_probe(path)
+
+        with patch.object(stories, 'media_probe', side_effect=counting_probe):
+            framed = render_framed_copy(
+                horiz,
+                'fit',
+                out_dir=self.fdir,
+                original_sha256=identity['original_sha256'],
+            )
+            # 1 probe on source + 1 probe on rendered output (down from 5)
+            self.assertEqual(len(probe_calls), 2)
+
+            identity['framed_copy_path'] = str(framed.copy_path)
+            identity['framed_copy_sha256'] = framed.copy_sha256
+            identity['framing_mode'] = framed.mode
+
+            res = publish_confirmed(
+                self.conn,
+                identity,
+                uploader=lambda s, t, m: type('S', (), {'pk': 'pk-framed-count'})(),
+                clock=Clock(lambda: datetime(2026, 12, 4, 10, 0, tzinfo=TZ)),
+                video_dir=self.vdir,
+                work_dir=self.wdir,
+                thumb_dir=self.tdir,
+                lock_path=self.lock_path,
+            )
+            self.assertTrue(res['ok'])
+            # 1 probe in publish_confirmed + 0 in stage_and_upload_attempt -> 3 total (down from 8)
+            self.assertEqual(len(probe_calls), 3)
+
+        # Corrupt framed copy probe error preserves 'framed_copy_invalid' before claim_one
+        self._add_corrupt_test_video = _gen_synthetic_clip(
+            self.vdir / 'horiz_corrupt_check.mp4', 640, 360, duration=2.0, with_audio=True
+        )
+        stories.sync_files(self.conn, self.vdir)
+        with self.conn:
+            stories.ensure_cycle(self.conn)
+        snap2 = get_dashboard_snapshot(
+            self.conn,
+            video_dir=self.vdir,
+            probe_media=False,
+            clock=Clock(lambda: datetime(2026, 12, 5, 10, 0, tzinfo=TZ)),
+            schedule_inspector=lambda: {'supported': True, 'exists': False, 'enabled': False, 'task_name': 'T'},
+            session_path=self.session_path,
+        )
+        bad_identity = dict(snap2['next_candidate']['identity'])
+        bad_copy = self.fdir / 'corrupt.mp4'
+        bad_copy.write_bytes(b'not-a-valid-mp4')
+        bad_identity['framed_copy_path'] = str(bad_copy)
+        bad_identity['framed_copy_sha256'] = stories.sha256_file(bad_copy)
+        bad_identity['framing_mode'] = 'fit'
+
+        attempts_before = self.conn.execute('SELECT COUNT(*) FROM attempts').fetchone()[0]
+        with patch.object(stories, 'media_probe', side_effect=RuntimeError('ffprobe rejeitou o arquivo')):
+            res_bad = publish_confirmed(
+                self.conn,
+                bad_identity,
+                uploader=lambda s, t, m: type('S', (), {'pk': 'never'})(),
+                clock=Clock(lambda: datetime(2026, 12, 5, 10, 0, tzinfo=TZ)),
+                video_dir=self.vdir,
+                work_dir=self.wdir,
+                thumb_dir=self.tdir,
+                lock_path=self.lock_path,
+            )
+        self.assertFalse(res_bad['ok'])
+        self.assertEqual(res_bad['code'], 'framed_copy_invalid')
+        self.assertIn('ffprobe rejeitou o arquivo', res_bad['message'])
+        self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM attempts').fetchone()[0], attempts_before)
+
 
 if __name__ == '__main__':
     unittest.main()
