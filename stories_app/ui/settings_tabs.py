@@ -26,7 +26,7 @@ from .. import health, settings_store, tools
 from .controller import UIStateController, confirm_instagram_login
 from .theme import PALETTE
 from .widgets import AsyncProgressBar, TechnicalDetailsDisclosure, make_badge
-from .workers import CallableWorker, prune_finished_workers, track_worker
+from .workers import CallableWorker, WorkerPool
 
 _BADGES = {
     health.OK: ('Ok', PALETTE['success'], PALETTE['success_bg']),
@@ -53,8 +53,8 @@ class ConfigTab(QWidget):
         self._has_shared_controller = controller is not None
         self.controller = controller if controller is not None else UIStateController(self)
         self._initial_values: dict[str, str] = {}
+        self._worker_pool = WorkerPool(self)
         self._worker: CallableWorker | None = None
-        self._workers: list[CallableWorker] = []
         self._cached_settings: dict[str, str] = dict(settings_store.DEFAULTS)
         self._cached_has_password: bool = False
         self._request_seq: int = 0
@@ -162,7 +162,7 @@ class ConfigTab(QWidget):
             b.setMinimumHeight(38)
 
         self._apply_loaded_settings(self._cached_settings)
-        self.btn_save.clicked.connect(self._save)
+        self.btn_save.clicked.connect(self.save)
         self.btn_revert.clicked.connect(self._revert)
         self.btn_pwd.clicked.connect(self._save_password)
         self.ed_user.textChanged.connect(self._on_user_text_changed)
@@ -211,20 +211,14 @@ class ConfigTab(QWidget):
         w = CallableWorker(fn)
         w.completed.connect(on_done)
         w.failed.connect(on_failed)
-        w.finished.connect(functools.partial(self._reap_worker, w))
-        track_worker(w)
-        self._workers.append(w)
+        w.finished.connect(functools.partial(self._clear_worker, w))
         self._worker = w
-        w.start()
+        self._worker_pool.start(w)
         return w
 
-    def _reap_worker(self, w: CallableWorker) -> None:
-        w.wait()
-        if w in self._workers:
-            self._workers.remove(w)
+    def _clear_worker(self, w: CallableWorker) -> None:
         if self._worker is w:
             self._worker = None
-        prune_finished_workers()
 
     def _apply_loaded_settings(self, s: dict[str, str]) -> None:
         with (
@@ -357,6 +351,10 @@ class ConfigTab(QWidget):
             self.controller.end_operation('config_save')
             self.progress_bar.stop()
         self._update_controls_state()
+
+    def save(self) -> None:
+        """Valida e salva as configurações atuais (e senha, se informada)."""
+        self._save()
 
     def _save(self) -> None:
         if self._saving or self.controller.is_busy:
@@ -507,8 +505,7 @@ class ConfigTab(QWidget):
         QMessageBox.warning(self, 'Configuração salva', msg)
 
     def wait(self) -> None:
-        for w in list(self._workers):
-            w.wait()
+        self._worker_pool.wait_all()
 
     def _save_password(self) -> None:
         if self._saving or self.controller.is_busy:
@@ -582,6 +579,7 @@ class DiagnosticsTab(QWidget):
         self.service = service
         self.controller = controller if controller is not None else UIStateController(self)
         self.results: list[health.CheckResult] = []
+        self._worker_pool = WorkerPool(self)
         self._worker: CallableWorker | None = None
         self._cancel_event: threading.Event | None = None
         self._on_done: Callable[[object], None] = lambda _r: None
@@ -701,11 +699,8 @@ class DiagnosticsTab(QWidget):
         self._on_done = on_done
         w.completed.connect(self._worker_done)
         w.failed.connect(self._worker_failed)
-        # Mantém a thread referenciada até terminar, mesmo que a aba seja destruída antes.
-        # Só é solto aqui, na thread principal e já parada; soltar de dentro da própria thread aborta o Qt.
-        track_worker(w)
         self._worker = w
-        w.start()
+        self._worker_pool.start(w)
 
     def _cancel_active(self) -> None:
         if self._cancel_event is not None:
@@ -718,7 +713,8 @@ class DiagnosticsTab(QWidget):
         was_canceled = bool(self._cancel_event is not None and self._cancel_event.is_set())
         if self._worker is not None:
             self._worker.wait()  # já saiu do run(); libera para encadear outro teste
-        prune_finished_workers()
+            self._worker = None
+        self._worker_pool.reap()
         self._cancel_event = None
         self._running = False
         if self._holds_global_lock:
@@ -735,7 +731,8 @@ class DiagnosticsTab(QWidget):
         was_canceled = bool(self._cancel_event is not None and self._cancel_event.is_set())
         if self._worker is not None:
             self._worker.wait()
-        prune_finished_workers()
+            self._worker = None
+        self._worker_pool.reap()
         self._cancel_event = None
         self._running = False
         if self._holds_global_lock:
@@ -832,26 +829,26 @@ class DiagnosticsTab(QWidget):
         self.summary.setText('Testando…')
         self._start(lambda: self.service.offline() + self.service.active(), self._show_results, status_text='Executando diagnóstico…')
 
-    def run_offline(self) -> None:
-        """Checagem rápida e local em segundo plano (sem Agendador, rede ou subprocessos).
+    def run_offline(self, *, include_schedule: bool = False) -> None:
+        """Checagem rápida e local em segundo plano (sem rede ou subprocessos).
 
-        Usada ao abrir o app e ao salvar a configuração; o teste completo roda
-        quando o usuário clica em Testar tudo.
+        Usada ao abrir o app, ao salvar a configuração e após ativar o agendamento;
+        o teste completo roda quando o usuário clica em Testar tudo.
         """
         if self.controller.is_busy or (self._worker is not None and self._worker.isRunning()):
             return
-        self.summary.setText('Verificando configuração local…')
+        status_text = 'Verificando agendamento…' if include_schedule else 'Verificando configuração local…'
+        self.summary.setText(status_text)
         self._start(
-            lambda: self.service.offline(include_schedule=False),
+            lambda: self.service.offline(include_schedule=include_schedule),
             self._show_results,
-            status_text='Verificando configuração local…',
+            status_text=status_text,
             update_subtitle=False,
             acquire_global_lock=False,
         )
 
     def wait(self) -> None:
-        if self._worker is not None:
-            self._worker.wait()
+        self._worker_pool.wait_all()
 
     def register_task(self) -> None:
         if self.controller.is_busy:

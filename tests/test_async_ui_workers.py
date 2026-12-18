@@ -954,10 +954,11 @@ class AsyncUiWorkersTests(unittest.TestCase):
             win.show()
             self._pump_until(lambda: bool(win.snapshot))
 
-            # _set_status_pill delegates to update_badge (11px pill radius)
-            win._set_status_pill('Sincronizando', PALETTE['scheduled'], PALETTE['scheduled_bg'])
+            # Busy syncing state updates status pill via update_badge (11px pill radius)
+            win._set_busy(True, 'Sincronizando…', syncing=True)
             self.assertIn('border-radius: 11px;', win.lbl_status_pill.styleSheet())
             self.assertIn(PALETTE['scheduled'], win.lbl_status_pill.styleSheet())
+            win._set_busy(False)
 
             base_snap = dict(win.snapshot)
             cases = [
