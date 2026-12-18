@@ -4,11 +4,31 @@ from __future__ import annotations
 import json
 import subprocess
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from stories_app.sanitizer import sanitize_text
 
 from .config import RuntimeConfig, get_runtime_config
+
+MEDIA_TARGET_ASPECT_RATIO = 9 / 16
+MEDIA_ASPECT_TOLERANCE = 0.08
+MEDIA_MIN_DURATION_SECONDS = 1
+MEDIA_MAX_DURATION_SECONDS = 60
+MEDIA_MAX_SIZE_BYTES = 100 * 1024 * 1024
+MEDIA_REQUIRED_CODEC = 'h264'
+
+
+@dataclass(frozen=True)
+class MediaProbeMetadata:
+    duration: float
+    size_bytes: int
+    width: int
+    height: int
+    rotation: int
+    codec: str | None
+    has_audio: bool
 
 
 def extract_rotation(video_stream: dict) -> int:
@@ -58,27 +78,55 @@ def media_probe(path: Path) -> dict:
     return json.loads(result.stdout)
 
 
-def validate_probe_data(data: dict, *, path: Path | None = None) -> list[str]:
-    """Valida metadados já obtidos pelo ffprobe sem invocar o binário novamente."""
-    issues: list[str] = []
+def parse_and_validate_media_probe(
+    path: Path | None,
+    data: dict[str, Any],
+) -> tuple[MediaProbeMetadata, list[str]]:
+    """Extrai metadados do ffprobe e aplica os critérios conservadores do projeto."""
     fmt = data.get('format') or {}
-    duration = float(fmt.get('duration') or 0)
+    duration = float(fmt.get('duration') or 0.0)
     fallback_size = path.stat().st_size if (path is not None and path.exists()) else 0
-    size = int(fmt.get('size') or fallback_size)
-    videos = [s for s in data.get('streams', []) if s.get('codec_type') == 'video']
+    size_bytes = int(fmt.get('size') or fallback_size)
+    streams = data.get('streams') or []
+    videos = [s for s in streams if s.get('codec_type') == 'video']
+    audios = [s for s in streams if s.get('codec_type') == 'audio']
+
+    width = height = rotation = 0
+    codec: str | None = None
+    if videos:
+        v = videos[0]
+        raw_codec = v.get('codec_name')
+        codec = str(raw_codec) if raw_codec is not None else None
+        width, height, rotation = video_display_dimensions(v)
+
+    issues: list[str] = []
     if not videos:
         issues.append('sem faixa de vídeo')
     else:
-        v = videos[0]
-        if v.get('codec_name') != 'h264':
+        if codec != MEDIA_REQUIRED_CODEC:
             issues.append('codec de vídeo não é H.264')
-        width, height, _ = video_display_dimensions(v)
-        if not width or not height or abs(width / height - 9 / 16) > 0.08:
+        if not width or not height or abs(width / height - MEDIA_TARGET_ASPECT_RATIO) > MEDIA_ASPECT_TOLERANCE:
             issues.append('proporção diferente de 9:16')
-    if duration < 1 or duration > 60:
+    if duration < MEDIA_MIN_DURATION_SECONDS or duration > MEDIA_MAX_DURATION_SECONDS:
         issues.append('duração fora da faixa operacional 1–60 s')
-    if size > 100 * 1024 * 1024:
+    if size_bytes > MEDIA_MAX_SIZE_BYTES:
         issues.append('maior que 100 MiB')
+
+    metadata = MediaProbeMetadata(
+        duration=duration,
+        size_bytes=size_bytes,
+        width=width,
+        height=height,
+        rotation=rotation,
+        codec=codec,
+        has_audio=bool(audios),
+    )
+    return metadata, issues
+
+
+def validate_probe_data(data: dict, *, path: Path | None = None) -> list[str]:
+    """Valida metadados já obtidos pelo ffprobe sem invocar o binário novamente."""
+    _, issues = parse_and_validate_media_probe(path, data)
     return issues
 
 
@@ -132,20 +180,11 @@ def inspect_media_file(
         }
     try:
         data = (probe_fn or media_probe)(path)
-        fmt = data.get('format') or {}
-        duration = float(fmt.get('duration') or 0.0)
-        size_bytes = int(fmt.get('size') or path.stat().st_size)
-        streams = data.get('streams') or []
-        videos = [s for s in streams if s.get('codec_type') == 'video']
-        audios = [s for s in streams if s.get('codec_type') == 'audio']
-        width = height = rotation = 0
-        codec = None
-        if videos:
-            v = videos[0]
-            codec = v.get('codec_name')
-            width, height, rotation = video_display_dimensions(v)
+        meta, issues = parse_and_validate_media_probe(path, data)
+        width, height, rotation = meta.width, meta.height, meta.rotation
+        duration, size_bytes, codec = meta.duration, meta.size_bytes, meta.codec
         if width and height:
-            if abs(width / height - 9 / 16) <= 0.08:
+            if abs(width / height - MEDIA_TARGET_ASPECT_RATIO) <= MEDIA_ASPECT_TOLERANCE:
                 orientation = 'vertical'
             elif width > height:
                 orientation = 'horizontal'
@@ -156,14 +195,7 @@ def inspect_media_file(
         else:
             orientation = 'desconhecida'
 
-        issues = validate_probe_data(data, path=path)
-        only_aspect_issue = (
-            bool(issues)
-            and all('9:16' in item for item in issues)
-            and duration >= 1
-            and duration <= 60
-            and codec == 'h264'
-        )
+        only_aspect_issue = bool(issues) and all('9:16' in item for item in issues)
         ok = len(issues) == 0
         status = 'ok' if ok else ('warning' if only_aspect_issue else 'blocked')
         if ok:
@@ -183,7 +215,7 @@ def inspect_media_file(
             'duration': duration,
             'size_bytes': size_bytes,
             'codec': codec,
-            'has_audio': bool(audios),
+            'has_audio': meta.has_audio,
             'issues': issues,
             'summary': summary,
             'needs_framing': orientation != 'vertical',

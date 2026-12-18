@@ -17,6 +17,7 @@ import sqlite3
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from stories_app.core.config import (
     RuntimeConfig,
@@ -34,6 +35,27 @@ from stories_app.core.config import (
     now_utc as _core_now_utc,
 )
 from stories_app.core.media import (
+    MEDIA_ASPECT_TOLERANCE as MEDIA_ASPECT_TOLERANCE,
+)
+from stories_app.core.media import (
+    MEDIA_MAX_DURATION_SECONDS as MEDIA_MAX_DURATION_SECONDS,
+)
+from stories_app.core.media import (
+    MEDIA_MAX_SIZE_BYTES as MEDIA_MAX_SIZE_BYTES,
+)
+from stories_app.core.media import (
+    MEDIA_MIN_DURATION_SECONDS as MEDIA_MIN_DURATION_SECONDS,
+)
+from stories_app.core.media import (
+    MEDIA_REQUIRED_CODEC as MEDIA_REQUIRED_CODEC,
+)
+from stories_app.core.media import (
+    MEDIA_TARGET_ASPECT_RATIO as MEDIA_TARGET_ASPECT_RATIO,
+)
+from stories_app.core.media import (
+    MediaProbeMetadata as MediaProbeMetadata,
+)
+from stories_app.core.media import (
     extract_rotation as _core_extract_rotation,
 )
 from stories_app.core.media import (
@@ -44,6 +66,9 @@ from stories_app.core.media import (
 )
 from stories_app.core.media import (
     media_validate as _core_media_validate,
+)
+from stories_app.core.media import (
+    parse_and_validate_media_probe as _core_parse_and_validate_media_probe,
 )
 from stories_app.core.media import (
     video_display_dimensions as _core_video_display_dimensions,
@@ -375,6 +400,14 @@ def video_display_dimensions(video_stream: dict) -> tuple[int, int, int]:
 
 def media_probe(path: Path) -> dict:
     return _core_media_probe(path)
+
+
+def parse_and_validate_media_probe(
+    path: Path,
+    data: dict[str, Any],
+) -> tuple[MediaProbeMetadata, list[str]]:
+    """Extrai metadados do ffprobe e aplica os critérios conservadores do projeto."""
+    return _core_parse_and_validate_media_probe(path, data)
 
 
 def media_validate(path: Path, *, probe_data: dict | None = None) -> list[str]:
