@@ -162,10 +162,13 @@ class AsyncProgressBar(QFrame):
 class ActionBanner(QFrame):
     """Faixa inline de aviso, erro recuperável ou confirmação com botão de ação opcional."""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    dismissed = Signal()
+
+    def __init__(self, parent: QWidget | None = None, *, dismissible: bool = False) -> None:
         super().__init__(parent)
         self.setObjectName('CardAlt')
         self._on_action: Callable[[], object] | None = None
+        self._dismissible = dismissible
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(14, 10, 14, 10)
@@ -177,11 +180,22 @@ class ActionBanner(QFrame):
         self.btn_action = QPushButton('')
         self.btn_action.setObjectName('PrimaryButton')
         self.btn_action.setVisible(False)
+        self.btn_dismiss = QPushButton('✕')
+        self.btn_dismiss.setAccessibleName('Fechar aviso')
+        self.btn_dismiss.setFixedSize(28, 28)
+        self.btn_dismiss.setStyleSheet(
+            f'QPushButton {{ background: transparent; color: {PALETTE["text_secondary"]}; '
+            'border: none; padding: 0px; font-weight: 600; }'
+            f'QPushButton:hover {{ color: {PALETTE["text"]}; }}'
+        )
+        self.btn_dismiss.setVisible(False)
 
         lay.addWidget(self.lbl_message, 1)
         lay.addWidget(self.btn_action)
+        lay.addWidget(self.btn_dismiss)
 
         self.btn_action.clicked.connect(self._handle_action)
+        self.btn_dismiss.clicked.connect(self._handle_dismiss)
         self.setVisible(False)
 
     def show_message(
@@ -198,6 +212,13 @@ class ActionBanner(QFrame):
             'info': PALETTE['primary'],
         }
         fg = color_map.get(tone, PALETTE['attention'])
+        if tone == 'success':
+            self.setStyleSheet(
+                f'QFrame#CardAlt {{ background-color: {PALETTE["success_bg"]}; '
+                f'border: 1px solid {PALETTE["success"]}; border-radius: 10px; }}'
+            )
+        else:
+            self.setStyleSheet('')
         self.lbl_message.setStyleSheet(f'color: {fg}; font-weight: 600;')
         self.lbl_message.setText(text)
         self._on_action = on_action
@@ -206,17 +227,24 @@ class ActionBanner(QFrame):
             self.btn_action.setVisible(True)
         else:
             self.btn_action.setVisible(False)
+        self.btn_dismiss.setVisible(self._dismissible)
         self.setVisible(True)
 
     def hide_banner(self) -> None:
         self._on_action = None
         self.lbl_message.setText('')
         self.btn_action.setVisible(False)
+        self.btn_dismiss.setVisible(False)
+        self.setStyleSheet('')
         self.setVisible(False)
 
     def _handle_action(self) -> None:
         if self._on_action is not None:
             self._on_action()
+
+    def _handle_dismiss(self) -> None:
+        self.hide_banner()
+        self.dismissed.emit()
 
 
 class EmptyStateCard(QFrame):
@@ -570,7 +598,10 @@ class FramingDialog(QDialog):
             self.btn_apply.setEnabled(False)
             self._set_primary_action(False)
             self.btn_preview_copy.setVisible(False)
+            self.status_label.setStyleSheet('')
             self.status_label.setText('Ajuste alterado; gere uma nova cópia local para confirmar.')
+        elif self.status_label.styleSheet():
+            self.status_label.setStyleSheet('')
 
     def _start_render(self) -> None:
         if self._worker is not None and self._worker.isRunning():
@@ -605,6 +636,7 @@ class FramingDialog(QDialog):
         self._reset_status_style()
         if self._cancel_event is not None:
             self._cancel_event.set()
+            self.status_label.setStyleSheet('')
             self.status_label.setText('Cancelando renderização…')
 
     def _on_render_done(self, res: FramedCopyResult) -> None:
