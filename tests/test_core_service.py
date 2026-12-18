@@ -21,6 +21,7 @@ from stories_app.core import (
     RuntimeConfig,
     build_runtime_config,
     claim_one,
+    clear_media_inspect_cache,
     database,
     ensure_cycle,
     execute_staged_publish,
@@ -223,7 +224,8 @@ class CoreServiceLayerTests(unittest.TestCase):
             self.assertEqual(issues, [])
             self.assertEqual(len(calls), 1)
 
-            # 3. engine.inspect_media_file -> 1 chamada
+            # 3. engine.inspect_media_file (cache limpo) -> 1 chamada
+            clear_media_inspect_cache()
             calls.clear()
             with patch.object(stories, 'media_probe', side_effect=counting_probe):
                 meta2 = engine_inspect_media_file(clip)

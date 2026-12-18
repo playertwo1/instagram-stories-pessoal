@@ -32,9 +32,19 @@ from stories_app.engine import compute_next_scheduled_run
 from stories_app.framing import FramedCopyResult, compute_crop_rect, render_framed_copy
 from stories_app.ui.theme import PALETTE
 
+_TRAY_ICON_CACHE: dict[str, QIcon] = {}
+
+
+def clear_tray_icon_cache() -> None:
+    """Limpa o cache em memória de ícones da bandeja."""
+    _TRAY_ICON_CACHE.clear()
+
 
 def create_tray_icon(state: str = 'ready') -> QIcon:
-    """Desenha ícone vetorial de bandeja sem depender de arquivos externos."""
+    """Desenha ícone vetorial de bandeja sem depender de arquivos externos (em cache por estado)."""
+    cached = _TRAY_ICON_CACHE.get(state)
+    if cached is not None:
+        return cached
     color_map = {
         'ready': PALETTE['success'],
         'paused': PALETTE['paused'],
@@ -60,7 +70,9 @@ def create_tray_icon(state: str = 'ready') -> QIcon:
     p.setPen(Qt.PenStyle.NoPen)
     p.drawEllipse(42, 42, 14, 14)
     p.end()
-    return QIcon(pm)
+    icon = QIcon(pm)
+    _TRAY_ICON_CACHE[state] = icon
+    return icon
 
 
 def update_badge(lbl: QLabel, text: str, fg: str, bg: str) -> None:

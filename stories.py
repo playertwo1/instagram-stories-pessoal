@@ -410,7 +410,7 @@ def parse_and_validate_media_probe(
     return _core_parse_and_validate_media_probe(path, data)
 
 
-def media_validate(path: Path, *, probe_data: dict | None = None) -> list[str]:
+def media_validate(path: Path, *, probe_data: dict[str, Any] | None = None) -> list[str]:
     """Critérios conservadores do projeto, não limites garantidos da plataforma."""
     return _core_media_validate(path, probe_data=probe_data, probe_fn=media_probe)
 

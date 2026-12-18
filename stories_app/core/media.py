@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import stat
 import subprocess
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +20,22 @@ MEDIA_MIN_DURATION_SECONDS = 1
 MEDIA_MAX_DURATION_SECONDS = 60
 MEDIA_MAX_SIZE_BYTES = 100 * 1024 * 1024
 MEDIA_REQUIRED_CODEC = 'h264'
+
+_MEDIA_INSPECT_CACHE_MAX = 256
+_MEDIA_INSPECT_LOCK = threading.Lock()
+_MEDIA_INSPECT_CACHE: dict[tuple[str, int, int], dict] = {}
+
+
+def clear_media_inspect_cache() -> None:
+    """Limpa o cache em memória de inspect_media_file."""
+    with _MEDIA_INSPECT_LOCK:
+        _MEDIA_INSPECT_CACHE.clear()
+
+
+def _copy_media_info(info: dict) -> dict:
+    copied = dict(info)
+    copied['issues'] = list(info.get('issues') or [])
+    return copied
 
 
 @dataclass(frozen=True)
@@ -161,7 +179,11 @@ def inspect_media_file(
     probe_fn: Callable[[Path], dict] | None = None,
 ) -> dict:
     """Inspeção somente leitura com ffprobe em passagem única. Nunca altera o original."""
-    if not path.is_file():
+    try:
+        st = path.stat()
+    except OSError:
+        st = None
+    if st is None or not stat.S_ISREG(st.st_mode):
         return {
             'checked': False,
             'ok': False,
@@ -178,6 +200,16 @@ def inspect_media_file(
             'summary': 'Arquivo ausente no cache local',
             'needs_framing': False,
         }
+    try:
+        resolved = str(path.resolve())
+    except OSError:
+        resolved = str(path)
+    cache_key = (resolved, st.st_mtime_ns, st.st_size)
+    with _MEDIA_INSPECT_LOCK:
+        cached = _MEDIA_INSPECT_CACHE.get(cache_key)
+    if cached is not None:
+        return _copy_media_info(cached)
+
     try:
         data = (probe_fn or media_probe)(path)
         meta, issues = parse_and_validate_media_probe(path, data)
@@ -204,7 +236,7 @@ def inspect_media_file(
             summary = f'Vídeo {orientation} ({width} × {height}) · exige enquadramento 9:16 ou ajuste na V2'
         else:
             summary = '; '.join(issues)
-        return {
+        result = {
             'checked': True,
             'ok': ok,
             'status': status,
@@ -220,6 +252,11 @@ def inspect_media_file(
             'summary': summary,
             'needs_framing': orientation != 'vertical',
         }
+        with _MEDIA_INSPECT_LOCK:
+            if len(_MEDIA_INSPECT_CACHE) >= _MEDIA_INSPECT_CACHE_MAX:
+                _MEDIA_INSPECT_CACHE.pop(next(iter(_MEDIA_INSPECT_CACHE)))
+            _MEDIA_INSPECT_CACHE[cache_key] = _copy_media_info(result)
+        return result
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         msg = sanitize_text(str(exc))
         return {
