@@ -137,11 +137,14 @@ class UiModularizationTests(unittest.TestCase):
             )
             cfg = ConfigTab(svc)
             self.addCleanup(cfg.wait)
+            cfg.wait()
+            self.app.processEvents()
             saved_events: list[bool] = []
             cfg.saved.connect(lambda: saved_events.append(True))
             cfg.ed_user.setText('usuario_publico')
             cfg.chk_drive.setChecked(False)
             cfg.save()
+            self._pump_until(lambda: len(saved_events) == 1 and not cfg._saving)
             self.assertEqual(len(saved_events), 1)
             self.assertEqual(svc.settings()['IG_USERNAME'], 'usuario_publico')
 

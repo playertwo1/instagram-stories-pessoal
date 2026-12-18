@@ -1,8 +1,6 @@
 """Checklist inline de configuração inicial (4 etapas)."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
@@ -13,12 +11,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from stories_app import settings_store
 from stories_app.ui.theme import PALETTE
 from stories_app.ui.widgets import make_badge
-
-if TYPE_CHECKING:
-    from stories_app.ui.backend import AppBackend
 
 
 class OnboardingChecklistWidget(QWidget):
@@ -113,13 +107,11 @@ class OnboardingChecklistWidget(QWidget):
         setup_outer.addStretch(1)
 
     @staticmethod
-    def compute_steps(backend: AppBackend, snap: dict) -> list[dict]:
-        service = backend.health_service
-        cfg = service.settings()
-        errors = settings_store.validate(cfg)
-        username = cfg.get('IG_USERNAME', '').strip()
-        user_valid = bool(username) and 'IG_USERNAME' not in errors
-        pwd_ok = user_valid and service.has_password()
+    def compute_steps(snap: dict) -> list[dict]:
+        setup = snap.get('setup_state') or {}
+        username = str(setup.get('username') or '').strip()
+        user_valid = bool(setup.get('user_valid'))
+        pwd_ok = user_valid and bool(setup.get('has_password'))
         account_done = user_valid and pwd_ok
         if account_done:
             account_detail = f'@{username} · Senha guardada no cofre do Windows'
@@ -136,14 +128,7 @@ class OnboardingChecklistWidget(QWidget):
         )
 
         cand = snap.get('next_candidate')
-        try:
-            mp4_count = (
-                sum(1 for p in backend.video_dir.iterdir() if p.suffix.lower() == '.mp4')
-                if backend.video_dir.is_dir()
-                else 0
-            )
-        except OSError:
-            mp4_count = 0
+        mp4_count = int(setup.get('mp4_count') or 0)
         videos_done = cand is not None or mp4_count > 0
         if videos_done:
             videos_detail = f'{max(1, mp4_count)} vídeo(s) MP4 no cache local.'
@@ -151,7 +136,7 @@ class OnboardingChecklistWidget(QWidget):
             videos_detail = 'Nenhum vídeo MP4 no cache local ainda.'
 
         sched = snap.get('schedule') or {}
-        post_time = cfg.get('POST_TIME') or '09:00'
+        post_time = str(setup.get('post_time') or '09:00')
         task_name = sched.get('task_name') or 'InstagramStoriesPessoal'
         if not sched.get('supported', True):
             sched_done = True

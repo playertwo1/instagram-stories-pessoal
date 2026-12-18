@@ -11,6 +11,7 @@ from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
 
 import stories
+from stories_app import settings_store
 from stories_app.engine import (
     Clock,
     IncidentTracker,
@@ -128,6 +129,30 @@ class AppBackend:
                 if target_thumb and target_thumb.is_file():
                     thumb_file = str(target_thumb)
             notif = IncidentTracker(conn, clock=self.clock).pending_notification(snap)
+            if not self.is_demo:
+                service = self.health_service
+                cfg = service.settings()
+                errors = settings_store.validate(cfg)
+                username = cfg.get('IG_USERNAME', '').strip()
+                user_valid = bool(username) and 'IG_USERNAME' not in errors
+                pwd_ok = user_valid and service.has_password(username=username)
+                try:
+                    mp4_count = (
+                        sum(1 for p in self.video_dir.iterdir() if p.suffix.lower() == '.mp4')
+                        if self.video_dir.is_dir()
+                        else 0
+                    )
+                except OSError:
+                    mp4_count = 0
+                snap['setup_state'] = {
+                    'username': username,
+                    'user_valid': user_valid,
+                    'has_password': pwd_ok,
+                    'mp4_count': mp4_count,
+                    'post_time': cfg.get('POST_TIME') or '09:00',
+                }
+            else:
+                snap['setup_state'] = None
             return snap, thumb_file, notif
         finally:
             conn.close()

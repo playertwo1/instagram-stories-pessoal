@@ -214,15 +214,15 @@ class NextTab(QWidget):
             sync_txt += ' (em cache — última tentativa falhou)'
         self.lbl_next_sync.setText(sync_txt)
 
-        steps = self.onboarding.compute_steps(backend, snap)
-        incomplete_steps = any(not s['done'] for s in steps)
-        if not backend.is_demo and incomplete_steps:
-            subtitle = self.onboarding.apply_steps(steps, busy=busy)
-            self.stack.setCurrentIndex(0)
-            self.btn_watch.setEnabled(False)
-            self.btn_frame.setEnabled(False)
-            self.btn_publish.setEnabled(False)
-            return subtitle
+        if not backend.is_demo:
+            steps = self.onboarding.compute_steps(snap)
+            if any(not s['done'] for s in steps):
+                subtitle = self.onboarding.apply_steps(steps, busy=busy)
+                self.stack.setCurrentIndex(0)
+                self.btn_watch.setEnabled(False)
+                self.btn_frame.setEnabled(False)
+                self.btn_publish.setEnabled(False)
+                return subtitle
 
         self.stack.setCurrentIndex(1)
 
