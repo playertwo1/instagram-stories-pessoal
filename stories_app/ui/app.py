@@ -11,6 +11,7 @@ import tempfile
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from typing import TypeVar
 
 from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal, qInstallMessageHandler
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QPixmap, QShortcut
@@ -71,6 +72,9 @@ from stories_app.ui.widgets import (
     make_badge,
     update_badge,
 )
+from stories_app.ui.workers import CallableWorker
+
+_T = TypeVar('_T')
 
 
 class AppBackend:
@@ -313,36 +317,6 @@ class _SnapshotWorker(QThread):
             self.loaded.emit(self.request_id, snap, thumb_file, notif)
         except Exception as exc:  # noqa: BLE001  # UI boundary: surface snapshot load error without crashing thread
             self.failed.emit(self.request_id, str(exc))
-
-
-class _ActionWorker(QThread):
-    completed = Signal(dict)
-    failed = Signal(str)
-
-    def __init__(self, fn: Callable[[], dict]) -> None:
-        super().__init__()
-        self._fn = fn
-
-    def run(self) -> None:
-        try:
-            self.completed.emit(self._fn())
-        except Exception as exc:  # noqa: BLE001  # UI boundary: surface action error without crashing thread
-            self.failed.emit(str(exc))
-
-
-class _ObjectWorker(QThread):
-    completed = Signal(object)
-    failed = Signal(str)
-
-    def __init__(self, fn: Callable[[], object]) -> None:
-        super().__init__()
-        self._fn = fn
-
-    def run(self) -> None:
-        try:
-            self.completed.emit(self._fn())
-        except Exception as exc:  # noqa: BLE001  # UI boundary: surface worker error without crashing thread
-            self.failed.emit(str(exc))
 
 
 class MainWindow(QMainWindow):
@@ -916,6 +890,18 @@ class MainWindow(QMainWindow):
         self._workers.append(worker)
         worker.finished.connect(self._reap_workers)
         worker.start()
+
+    def _run_worker(
+        self,
+        fn: Callable[[], _T],
+        on_completed: Callable[[_T], None],
+        on_failed: Callable[[str], None] | None = None,
+    ) -> CallableWorker:
+        worker = CallableWorker(fn)
+        worker.completed.connect(on_completed)
+        worker.failed.connect(on_failed or self._on_action_failed)
+        self._track_worker(worker)
+        return worker
 
     def _reap_workers(self) -> None:
         for w in list(self._workers):
@@ -1568,10 +1554,11 @@ class MainWindow(QMainWindow):
                 )
                 return {'thumb_file': thumb_file, 'framed_copy': framed_copy}
 
-            worker = _ActionWorker(_postprocess)
-            worker.completed.connect(self._on_framing_postprocess_done)
-            worker.failed.connect(self._on_framing_postprocess_failed)
-            self._track_worker(worker)
+            self._run_worker(
+                _postprocess,
+                self._on_framing_postprocess_done,
+                self._on_framing_postprocess_failed,
+            )
 
     def _on_framing_postprocess_done(self, res: dict) -> None:
         self._framing_busy = False
@@ -1634,10 +1621,10 @@ class MainWindow(QMainWindow):
 
         allow_pause = bool(pause_state.get('active'))
         self._set_busy(True, 'Enviando vídeo confirmado…', publishing=True)
-        worker = _ActionWorker(lambda: self.backend.publish(identity, allow_during_pause=allow_pause))
-        worker.completed.connect(self._on_publish_done)
-        worker.failed.connect(self._on_action_failed)
-        self._track_worker(worker)
+        self._run_worker(
+            lambda: self.backend.publish(identity, allow_during_pause=allow_pause),
+            self._on_publish_done,
+        )
 
     def _on_publish_done(self, res: dict) -> None:
         self._set_busy(False)
@@ -1653,10 +1640,7 @@ class MainWindow(QMainWindow):
         if self._busy:
             return
         self._set_busy(True, 'Atualizando fila…', syncing=True)
-        worker = _ActionWorker(self.backend.sync_now)
-        worker.completed.connect(self._on_sync_done)
-        worker.failed.connect(self._on_action_failed)
-        self._track_worker(worker)
+        self._run_worker(self.backend.sync_now, self._on_sync_done)
 
     def _on_sync_done(self, res: dict) -> None:
         self._set_busy(False)
@@ -1674,10 +1658,7 @@ class MainWindow(QMainWindow):
         pause = self.snapshot.get('pause') or {}
         if pause.get('active'):
             self._set_busy(True, 'Retomando agendamento…')
-            worker = _ActionWorker(self.backend.resume)
-            worker.completed.connect(self._on_resume_done)
-            worker.failed.connect(self._on_action_failed)
-            self._track_worker(worker)
+            self._run_worker(self.backend.resume, self._on_resume_done)
             return
         dlg = PauseDialog(self.backend.clock.local_now(), stories.POST_TIME, parent=self)
         if dlg.exec() == PauseDialog.DialogCode.Accepted:
@@ -1685,10 +1666,7 @@ class MainWindow(QMainWindow):
                 return
             day_iso = dlg.selected_iso_day()
             self._set_busy(True, 'Salvando pausa do agendamento…')
-            worker = _ActionWorker(lambda: self.backend.pause_until(day_iso))
-            worker.completed.connect(self._on_pause_done)
-            worker.failed.connect(self._on_action_failed)
-            self._track_worker(worker)
+            self._run_worker(lambda: self.backend.pause_until(day_iso), self._on_pause_done)
 
     def _on_resume_done(self, _res: dict) -> None:
         self._set_busy(False)
@@ -1703,10 +1681,7 @@ class MainWindow(QMainWindow):
         if self._busy:
             return
         self._set_busy(True, 'Entrando no Instagram…')
-        worker = _ObjectWorker(self.backend.health_service.login)
-        worker.completed.connect(self._on_login_done)
-        worker.failed.connect(self._on_action_failed)
-        self._track_worker(worker)
+        self._run_worker(self.backend.health_service.login, self._on_login_done)
 
     def _on_login_done(self, result: object) -> None:
         self._set_busy(False)
@@ -1720,10 +1695,7 @@ class MainWindow(QMainWindow):
         if self._busy:
             return
         self._set_busy(True, 'Ativando agendamento diário no Windows…')
-        worker = _ObjectWorker(self.backend.health_service.register_task)
-        worker.completed.connect(self._on_register_task_done)
-        worker.failed.connect(self._on_action_failed)
-        self._track_worker(worker)
+        self._run_worker(self.backend.health_service.register_task, self._on_register_task_done)
 
     def _on_register_task_done(self, result: object) -> None:
         self._set_busy(False)
@@ -1761,10 +1733,7 @@ class MainWindow(QMainWindow):
             attempt_id = attempt['id']
             resolution = dlg.chosen_resolution
             self._set_busy(True, 'Registrando verificação…')
-            worker = _ActionWorker(lambda: self.backend.resolve(attempt_id, resolution))
-            worker.completed.connect(self._on_resolve_done)
-            worker.failed.connect(self._on_action_failed)
-            self._track_worker(worker)
+            self._run_worker(lambda: self.backend.resolve(attempt_id, resolution), self._on_resolve_done)
 
     def _on_resolve_done(self, res: dict) -> None:
         self._set_busy(False)

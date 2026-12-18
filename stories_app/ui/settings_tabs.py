@@ -5,7 +5,7 @@ import functools
 import threading
 from collections.abc import Callable, Iterable
 
-from PySide6.QtCore import QSignalBlocker, QThread, QUrl, Signal
+from PySide6.QtCore import QSignalBlocker, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from .. import health, settings_store, tools
 from .theme import PALETTE
 from .widgets import AsyncProgressBar, make_badge
+from .workers import CallableWorker, prune_finished_workers, track_worker
 
 _BADGES = {
     health.OK: ('Ok', PALETTE['success'], PALETTE['success_bg']),
@@ -31,32 +32,6 @@ _BADGES = {
     health.FAIL: ('Refazer', PALETTE['danger'], PALETTE['danger_bg']),
     health.SKIP: ('Pulado', PALETTE['text_secondary'], PALETTE['surface_alt']),
 }
-
-
-_RUNNING: set[_Worker] = set()
-_CONFIG_RUNNING: set[_Worker] = set()
-
-
-def _reap_running() -> None:
-    for t in list(_RUNNING):
-        if t.isFinished():
-            t.wait()
-            _RUNNING.discard(t)
-
-
-class _Worker(QThread):
-    done = Signal(object)
-    failed = Signal(str)
-
-    def __init__(self, fn: Callable[[], object]) -> None:
-        super().__init__()
-        self._fn = fn
-
-    def run(self) -> None:
-        try:
-            self.done.emit(self._fn())
-        except Exception as exc:  # noqa: BLE001  # UI boundary: a UI só mostra mensagem curta
-            self.failed.emit(str(exc))
 
 
 class ConfigTab(QWidget):
@@ -67,8 +42,8 @@ class ConfigTab(QWidget):
         super().__init__(parent)
         self.service = service
         self.task_time_fn = task_time_fn
-        self._worker: _Worker | None = None
-        self._workers: list[_Worker] = []
+        self._worker: CallableWorker | None = None
+        self._workers: list[CallableWorker] = []
         self._cached_settings: dict[str, str] = dict(settings_store.DEFAULTS)
         self._cached_has_password: bool = False
         self._request_seq: int = 0
@@ -211,24 +186,24 @@ class ConfigTab(QWidget):
         fn: Callable[[], object],
         on_done: Callable[[object], None],
         on_failed: Callable[[str], None],
-    ) -> _Worker:
-        w = _Worker(fn)
-        w.done.connect(on_done)
+    ) -> CallableWorker:
+        w = CallableWorker(fn)
+        w.completed.connect(on_done)
         w.failed.connect(on_failed)
         w.finished.connect(functools.partial(self._reap_worker, w))
-        _CONFIG_RUNNING.add(w)
+        track_worker(w)
         self._workers.append(w)
         self._worker = w
         w.start()
         return w
 
-    def _reap_worker(self, w: _Worker) -> None:
+    def _reap_worker(self, w: CallableWorker) -> None:
         w.wait()
         if w in self._workers:
             self._workers.remove(w)
         if self._worker is w:
             self._worker = None
-        _CONFIG_RUNNING.discard(w)
+        prune_finished_workers()
 
     def _apply_loaded_settings(self, s: dict[str, str]) -> None:
         with (
@@ -534,7 +509,7 @@ class DiagnosticsTab(QWidget):
         super().__init__(parent)
         self.service = service
         self.results: list[health.CheckResult] = []
-        self._worker: _Worker | None = None
+        self._worker: CallableWorker | None = None
         self._cancel_event: threading.Event | None = None
         self._on_done: Callable[[object], None] = lambda _r: None
         self._action_buttons: list[QPushButton] = []
@@ -620,14 +595,13 @@ class DiagnosticsTab(QWidget):
             return
         self._cancel_event = cancel_event if cancellable else None
         self._set_running(True, status_text=status_text, cancellable=cancellable)
-        w = _Worker(fn)
+        w = CallableWorker(fn)
         self._on_done = on_done
-        w.done.connect(self._worker_done)
+        w.completed.connect(self._worker_done)
         w.failed.connect(self._worker_failed)
         # Mantém a thread referenciada até terminar, mesmo que a aba seja destruída antes.
         # Só é solto aqui, na thread principal e já parada; soltar de dentro da própria thread aborta o Qt.
-        _reap_running()
-        _RUNNING.add(w)
+        track_worker(w)
         self._worker = w
         w.start()
 
@@ -642,6 +616,7 @@ class DiagnosticsTab(QWidget):
         self._set_running(False)
         if self._worker is not None:
             self._worker.wait()  # já saiu do run(); libera para encadear outro teste
+        prune_finished_workers()
         self._cancel_event = None
         if was_canceled:
             self.summary.setStyleSheet(f'font-size: 12pt; font-weight: 600; padding: 4px 2px; color: {PALETTE["text_secondary"]};')
@@ -654,6 +629,7 @@ class DiagnosticsTab(QWidget):
         self._set_running(False)
         if self._worker is not None:
             self._worker.wait()
+        prune_finished_workers()
         self._cancel_event = None
         if was_canceled:
             self.summary.setStyleSheet(f'font-size: 12pt; font-weight: 600; padding: 4px 2px; color: {PALETTE["text_secondary"]};')
