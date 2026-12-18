@@ -1,6 +1,9 @@
 """Aba Fila: ordem da rodada atual, indisponíveis e próximos vídeos."""
 from __future__ import annotations
 
+import copy
+from collections.abc import Callable
+
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QFrame,
@@ -24,6 +27,8 @@ class QueueTab(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._last_queue_header_sig: object = None
+        self._last_queue_list_sig: object = None
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
 
@@ -54,20 +59,38 @@ class QueueTab(QWidget):
             if w is not None:
                 w.deleteLater()
 
-    def update_view(self, snap: dict) -> None:
-        self._clear_layout(self.queue_list_container)
+    def update_view(self, snap: dict, *, clear_layout: Callable[[QVBoxLayout], None] | None = None) -> None:
         q = snap.get('queue') or {}
         cyc = snap.get('cycle')
         sync_info = snap.get('last_sync') or {}
-        sync_txt = f'Última atualização: {sync_info.get("last_success_local") or "não registrada"}'
-        if sync_info.get('stale'):
-            sync_txt += ' (dados em cache — última tentativa falhou)'
-        if cyc:
-            self.lbl_queue_header.setText(
-                f'Rodada {cyc["id"]} · {cyc["remaining"]} restante(s) · {cyc["completed"]} publicado(s). {sync_txt}'
-            )
-        else:
-            self.lbl_queue_header.setText(f'{q.get("empty_message") or "Sem rodada ativa"}. {sync_txt}')
+        header_sig = (
+            cyc,
+            sync_info.get('last_success_local'),
+            bool(sync_info.get('stale')),
+            q.get('empty_message'),
+        )
+        if header_sig != self._last_queue_header_sig:
+            self._last_queue_header_sig = copy.deepcopy(header_sig)
+            sync_txt = f'Última atualização: {sync_info.get("last_success_local") or "não registrada"}'
+            if sync_info.get('stale'):
+                sync_txt += ' (dados em cache — última tentativa falhou)'
+            if cyc:
+                self.lbl_queue_header.setText(
+                    f'Rodada {cyc["id"]} · {cyc["remaining"]} restante(s) · {cyc["completed"]} publicado(s). {sync_txt}'
+                )
+            else:
+                self.lbl_queue_header.setText(f'{q.get("empty_message") or "Sem rodada ativa"}. {sync_txt}')
+
+        queue_list_sig = (
+            q.get('remaining') or [],
+            q.get('unavailable') or [],
+            q.get('pending_next_cycle') or [],
+            q.get('empty_message'),
+        )
+        if queue_list_sig == self._last_queue_list_sig:
+            return
+        self._last_queue_list_sig = copy.deepcopy(queue_list_sig)
+        (clear_layout or self._clear_layout)(self.queue_list_container)
 
         for idx, item in enumerate(q.get('remaining') or []):
             card = QFrame()

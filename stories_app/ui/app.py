@@ -12,7 +12,6 @@ from PySide6.QtGui import QAction, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
-    QMenu,
     QMessageBox,
     QSystemTrayIcon,
     QTabWidget,
@@ -22,16 +21,17 @@ from PySide6.QtWidgets import (
 
 import stories
 from stories_app.framing import FramedCopyResult
-from stories_app.scheduler_info import update_task_time
+from stories_app.scheduler_info import invalidate_windows_task_cache, update_task_time
 from stories_app.ui.actions import WindowActionsMixin
 from stories_app.ui.backend import AppBackend
 from stories_app.ui.crash_log import install_crash_log
 from stories_app.ui.demo import create_demo_backend
 from stories_app.ui.history_tab import HistoryTab
-from stories_app.ui.next_tab import NextTab
+from stories_app.ui.next_tab import NextTab, ThumbKey
 from stories_app.ui.queue_tab import QueueTab
+from stories_app.ui.refresh import WindowRefreshMixin
 from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
-from stories_app.ui.shell_widgets import FooterBar, HeaderBar, ShellBanners
+from stories_app.ui.shell_widgets import FooterBar, HeaderBar, ShellBanners, setup_tray
 from stories_app.ui.single_instance import SingleInstanceGuard
 from stories_app.ui.theme import APP_QSS, PALETTE
 from stories_app.ui.widgets import (
@@ -40,15 +40,21 @@ from stories_app.ui.widgets import (
     create_tray_icon,
     update_badge,
 )
-from stories_app.ui.workers import SnapshotWorker, WorkerPool
+from stories_app.ui.workers import WorkerPool
 
 __all__ = ['AppBackend', 'FramingDialog', 'MainWindow', 'QMessageBox', 'run_gui']
 
-_TAB_ATTR_ALIASES = {'next_stack': 'stack', '_setup_rows': 'rows'}
+_TAB_ATTR_ALIASES = {
+    '_setup_rows': 'rows',
+    '_clear_history_filters': 'clear_filters',
+    '_reset_history_page_and_refresh': '_reset_page_and_emit',
+    '_prev_history_page': '_prev_page',
+    '_next_history_page': '_next_page',
+}
 _WARN_NOTIF_KINDS = ('uncertain_attempt', 'session_expired', 'scheduled_failed')
 
 
-class MainWindow(WindowActionsMixin, QMainWindow):
+class MainWindow(WindowRefreshMixin, WindowActionsMixin, QMainWindow):
     """Painel principal com abas Próximo, Fila, Histórico, Configuração e Diagnóstico."""
 
     def __init__(self, backend: AppBackend, *, tray_available: bool = True) -> None:
@@ -57,11 +63,15 @@ class MainWindow(WindowActionsMixin, QMainWindow):
         self.snapshot: dict = {}
         self.current_thumb: QPixmap | None = None
         self.framed_thumb: QPixmap | None = None
+        self._current_thumb_key: ThumbKey | None = None
+        self._framed_thumb_key: ThumbKey | None = None
         self.active_framed_copy: FramedCopyResult | None = None
-        self._busy = self._framing_busy = self._shutting_down = self._snapshot_pending = False
-        self._snapshot_seq = self._applied_snapshot_seq = 0
-        self._snapshot_worker: SnapshotWorker | None = None
+        self._busy = self._framing_busy = self._shutting_down = False
+        self._init_refresh_state()
+        self._was_hidden_in_tray = self._needs_full_refresh_on_show = False
         self._tray: QSystemTrayIcon | None = None
+        self._last_tray_state: str | None = None
+        self._last_tray_tooltip: str | None = None
         self._tray_pause_status_action: QAction | None = None
         self._tray_pause_action: QAction | None = None
         self._last_notif_tab = 'history'
@@ -99,7 +109,7 @@ class MainWindow(WindowActionsMixin, QMainWindow):
         # Atualização periódica somente leitura (nunca cria rodada nem publica)
         self.poll_timer = QTimer(self)
         self.poll_timer.setInterval(60_000)
-        self.poll_timer.timeout.connect(self.refresh_snapshot)
+        self.poll_timer.timeout.connect(self._on_poll_timer)
         self.poll_timer.start()
 
         self.refresh_snapshot()
@@ -146,13 +156,14 @@ class MainWindow(WindowActionsMixin, QMainWindow):
         self.next_tab.watch_video_requested.connect(self._open_local_video)
         self.next_tab.frame_video_requested.connect(self._open_framing_dialog)
         self.next_tab.publish_requested.connect(self._open_publish_confirmation)
+        self.next_tab.setup_toggled.connect(self._on_setup_toggled)
 
         self.queue_tab = QueueTab()
         self.queue_tab.sync_requested.connect(self.trigger_sync)
         self.queue_tab.open_video_folder_requested.connect(self._open_video_folder)
 
         self.history_tab = HistoryTab()
-        self.history_tab.filters_changed.connect(self.refresh_snapshot)
+        self.history_tab.filters_changed.connect(self.refresh_history)
         self.history_tab.resolve_requested.connect(self._open_resolve_dialog)
         self.history_tab.goto_next_requested.connect(lambda: self.show_tab('next'))
 
@@ -178,12 +189,20 @@ class MainWindow(WindowActionsMixin, QMainWindow):
         }
 
     def _on_config_saved(self) -> None:
+        invalidate_windows_task_cache()
         self.diag_tab.run_offline()
         self.refresh_snapshot()
 
     def _on_diagnostics_finished(self, level: str) -> None:
         idx = self.tabs.indexOf(self.diag_tab)
         self.tabs.setTabText(idx, 'Diagnóstico' + {'fail': ' ⚠', 'warn': ' •'}.get(level, ''))
+
+    def _on_setup_toggled(self) -> None:
+        if not self._busy and self.snapshot and self.next_tab.onboarding.strip_collapsed:
+            self.header.lbl_subtitle.setText(self.snapshot.get('headline') or '')
+        if self.snapshot:
+            self._update_banner(self.snapshot)
+            self._update_footer(self.snapshot)
 
     def _setup_shortcuts(self) -> None:
         self._shortcuts: dict[str, QShortcut] = {}
@@ -219,16 +238,22 @@ class MainWindow(WindowActionsMixin, QMainWindow):
         self, tray: QSystemTrayIcon, *, pause_status_action: QAction | None = None, pause_action: QAction | None = None,
     ) -> None:
         self._tray = tray
+        self._last_tray_state = self._last_tray_tooltip = None
         self._tray_pause_status_action = pause_status_action
         self._tray_pause_action = pause_action
         self._tray.messageClicked.connect(lambda: self.show_tab(self._last_notif_tab))
         if self.snapshot:
             self._sync_tray_pause_menu(self.snapshot.get('pause') or {})
 
-    def _set_tray_status(self, state: str, label: str) -> None:
-        if self._tray is not None:
+    def _update_tray_appearance(self, state: str, tooltip: str) -> None:
+        if self._tray is None:
+            return
+        if state != self._last_tray_state:
             self._tray.setIcon(create_tray_icon(state))
-            self._tray.setToolTip(f'Stories Pessoal — {label}')
+            self._last_tray_state = state
+        if tooltip != self._last_tray_tooltip:
+            self._tray.setToolTip(tooltip)
+            self._last_tray_tooltip = tooltip
 
     def _sync_tray_pause_menu(self, pause: dict) -> None:
         is_paused = bool(pause.get('active'))
@@ -240,13 +265,24 @@ class MainWindow(WindowActionsMixin, QMainWindow):
             self._tray_pause_action.setText('Retomar agendamento' if is_paused else 'Pausar até…')
 
     def show_and_focus(self) -> None:
+        was_visible = self.isVisible()
         self.showNormal()
         self.raise_()
         self.activateWindow()
+        if was_visible and (self._was_hidden_in_tray or self._needs_full_refresh_on_show):
+            self._was_hidden_in_tray = self._needs_full_refresh_on_show = False
+            self.refresh_snapshot()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._was_hidden_in_tray or self._needs_full_refresh_on_show:
+            self._was_hidden_in_tray = self._needs_full_refresh_on_show = False
+            self.refresh_snapshot()
 
     def shutdown_workers(self, *, wait_for_completion: bool = False) -> None:
-        self._shutting_down = self._snapshot_pending = False
         self._shutting_down = True
+        self._snapshot_pending = self._history_pending = False
+        self._snapshot_pending_light = None
         self.poll_timer.stop()
         self._startup_diag_timer.stop()
         self.banners.stop_timers()
@@ -258,89 +294,84 @@ class MainWindow(WindowActionsMixin, QMainWindow):
     def closeEvent(self, event) -> None:
         if not self.allow_quit and self.tray_available and self._tray is not None and self._tray.isVisible():
             event.ignore()
+            self._was_hidden_in_tray = True
             self.hide()
             return
         self.shutdown_workers()
         event.accept()
 
-    def refresh_snapshot(self) -> int:
-        self._snapshot_seq += 1
-        req_id = self._snapshot_seq
-        if self._snapshot_worker is not None and self._snapshot_worker.isRunning():
-            self._snapshot_pending = True
-            return req_id
-        self._start_snapshot_worker(req_id)
-        return req_id
-
-    def _start_snapshot_worker(self, req_id: int) -> None:
-        self._snapshot_pending = False
-        worker = SnapshotWorker(
-            self.backend, self.history_tab.page, self.history_tab.status_filter(), self.history_tab.date_filter(),
-            request_id=req_id,
-        )
-        worker.loaded.connect(lambda rid, snap, thumb, notif: self._apply_snapshot(snap, thumb, notif, request_id=rid))
-        worker.failed.connect(self._on_snapshot_failed)
-        worker.finished.connect(self._on_snapshot_worker_finished)
-        self._snapshot_worker = worker
-        self._worker_pool.start(worker)
-
-    def _on_snapshot_worker_finished(self) -> None:
-        if self._snapshot_worker is not None and not self._snapshot_worker.isRunning():
-            self._snapshot_worker = None
-        if self._snapshot_pending and not self._shutting_down and self._snapshot_worker is None:
-            self._start_snapshot_worker(self._snapshot_seq)
-
-    def _on_snapshot_failed(self, request_id: int, msg: str) -> None:
-        if request_id < self._snapshot_seq:
-            return
-        if not self._busy:
-            self.header.lbl_subtitle.setText(f'Erro ao ler painel: {msg}')
-            update_badge(self.header.lbl_status_pill, 'Erro ao atualizar', PALETTE['attention'], PALETTE['attention_bg'])
-            self._set_tray_status('needs_attention', 'Erro ao atualizar')
-        self.banners.banner.show_message(
-            f'Não foi possível atualizar o painel: {msg}', tone='attention',
-            action_text='Tentar novamente', on_action=self.refresh_snapshot,
-        )
-
-    def _apply_snapshot(self, snap: dict, thumb_file: object, notif: object, *, request_id: int | None = None) -> None:
-        if request_id is not None and (request_id < self._snapshot_seq or request_id < self._applied_snapshot_seq):
-            return
-        if request_id is not None:
-            self._applied_snapshot_seq = request_id
-        self.snapshot = snap
-        self.current_thumb = QPixmap(str(thumb_file)) if thumb_file and Path(str(thumb_file)).is_file() else None
-        cand = snap.get('next_candidate')
-        if self.active_framed_copy is not None and (not cand or cand['sha256'] != self.active_framed_copy.original_sha256):
-            self.active_framed_copy = self.framed_thumb = None
-
-        if not self._busy:
-            self.header.lbl_subtitle.setText(snap.get('headline') or '')
-            self.header.update_status_badge(snap)
-        self._update_banner(snap)
-        self._update_next_tab(snap)
-        self.queue_tab.update_view(snap)
-        self.history_tab.update_view(snap)
-        self.footer.update_from_snapshot(snap)
-
-        pause = snap.get('pause') or {}
-        self.header.btn_pause.setText('Retomar agendamento' if pause.get('active') else 'Pausar até…')
-        self._sync_tray_pause_menu(pause)
-        self._set_tray_status(snap.get('tray_state', 'ready'), snap.get('tray_label', 'Pronto'))
+    def _emit_tray_notification(self, notif: object) -> None:
         if self._tray is not None and isinstance(notif, dict):
             self._last_notif_tab = notif.get('target_tab', 'history')
             icon = QSystemTrayIcon.MessageIcon.Warning if notif.get('kind') in _WARN_NOTIF_KINDS else QSystemTrayIcon.MessageIcon.Information
             self._tray.showMessage(notif['title'], notif['body'], icon, 8000)
 
+    def _apply_snapshot(
+        self, snap: dict, thumb_file: object, notif: object, *, request_id: int | None = None, light_poll: bool = False,
+    ) -> None:
+        if request_id is not None and (request_id < self._snapshot_seq or request_id < self._applied_snapshot_seq):
+            return
+        if request_id is not None:
+            self._applied_snapshot_seq = request_id
+        pause = snap.get('pause') or {}
+        if light_poll:
+            self._needs_full_refresh_on_show = True
+            self._sync_tray_pause_menu(pause)
+            self._update_tray_appearance(snap.get('tray_state', 'ready'), f'Stories Pessoal — {snap.get("tray_label", "Pronto")}')
+            self._emit_tray_notification(notif)
+            return
+
+        self.snapshot = snap
+        self.current_thumb, self._current_thumb_key = self.next_tab.load_cached_pixmap(thumb_file)
+        cand = snap.get('next_candidate')
+        if self.active_framed_copy is not None and (not cand or cand['sha256'] != self.active_framed_copy.original_sha256):
+            self.active_framed_copy = self.framed_thumb = self._framed_thumb_key = None
+
+        if not self._busy:
+            self.header.lbl_subtitle.setText(snap.get('headline') or '')
+            self.header.update_status_badge(snap)
+        self._update_next_tab(snap)
+        self._update_banner(snap)
+        self._update_queue_tab(snap)
+        self._update_history_tab(snap)
+        self._update_footer(snap)
+
+        self.header.btn_pause.setText('Retomar agendamento' if pause.get('active') else 'Pausar até…')
+        self._sync_tray_pause_menu(pause)
+        self._update_tray_appearance(snap.get('tray_state', 'ready'), f'Stories Pessoal — {snap.get("tray_label", "Pronto")}')
+        self._emit_tray_notification(notif)
+
+    def _clear_layout(self, lay: QVBoxLayout) -> None:
+        QueueTab._clear_layout(lay)
+
+    def _update_queue_tab(self, snap: dict) -> None:
+        self.queue_tab.update_view(snap, clear_layout=self._clear_layout)
+
+    def _update_history_tab(self, snap: dict) -> None:
+        self.history_tab.update_view(snap)
+
+    def _update_footer(self, snap: dict) -> None:
+        schedule_in_strip = (not self.backend.is_demo) and self.next_tab.onboarding.step_visible('schedule')
+        self.footer.update_from_snapshot(snap, schedule_in_strip=schedule_in_strip)
+
     def _update_banner(self, snap: dict) -> None:
+        suppress_session = False
+        if not self.backend.is_demo and snap.get('session_warning'):
+            ob = self.next_tab.onboarding
+            steps = ob.steps or ob.compute_steps(snap)
+            account_done = any(s['id'] == 'account' and s['done'] for s in steps)
+            suppress_session = (not account_done) or ob.step_visible('session')
         self.banners.update_from_snapshot(
             snap, tray_available=self.tray_available,
             on_resolve=self._open_blocking_resolution, on_login=self.trigger_login,
+            suppress_session_banner=suppress_session,
         )
 
     def _update_next_tab(self, snap: dict) -> None:
         subtitle = self.next_tab.update_view(
             snap, backend=self.backend, current_thumb=self.current_thumb, framed_thumb=self.framed_thumb,
             active_framed_copy=self.active_framed_copy, busy=self._busy, framing_busy=self._framing_busy,
+            current_thumb_key=self._current_thumb_key, framed_thumb_key=self._framed_thumb_key,
         )
         if subtitle is not None:
             self.header.lbl_subtitle.setText(subtitle)
@@ -358,7 +389,7 @@ class MainWindow(WindowActionsMixin, QMainWindow):
                 self.header.lbl_subtitle.setText(status_text)
             if publishing:
                 update_badge(self.header.lbl_status_pill, 'Em envio', PALETTE['scheduled'], PALETTE['scheduled_bg'])
-                self._set_tray_status('publishing', 'Em envio')
+                self._update_tray_appearance('publishing', 'Stories Pessoal — Em envio')
             elif syncing:
                 update_badge(self.header.lbl_status_pill, 'Sincronizando', PALETTE['scheduled'], PALETTE['scheduled_bg'])
             return
@@ -367,48 +398,13 @@ class MainWindow(WindowActionsMixin, QMainWindow):
             self.header.lbl_subtitle.setText(self.snapshot.get('headline') or '')
             self.header.update_status_badge(self.snapshot)
             self._update_next_tab(self.snapshot)
-            self._set_tray_status(self.snapshot.get('tray_state', 'ready'), self.snapshot.get('tray_label', 'Pronto'))
+            self._update_banner(self.snapshot)
+            self._update_footer(self.snapshot)
+            self._update_tray_appearance(self.snapshot.get('tray_state', 'ready'), f'Stories Pessoal — {self.snapshot.get("tray_label", "Pronto")}')
         else:
             self.header.lbl_subtitle.setText('')
             update_badge(self.header.lbl_status_pill, 'Pronto', PALETTE['success'], PALETTE['success_bg'])
-            self._set_tray_status('ready', 'Pronto')
-
-
-def _setup_tray(win: MainWindow, app: QApplication) -> QSystemTrayIcon:
-    tray = QSystemTrayIcon(create_tray_icon('ready'), parent=win)
-    menu = QMenu(win)
-    act_open, act_sync = QAction('Abrir painel', menu), QAction('Atualizar fila', menu)
-    act_pause_status, act_pause = QAction('Pausado até …', menu), QAction('Pausar até…', menu)
-    act_pause_status.setEnabled(False)
-    act_pause_status.setVisible(False)
-    act_config, act_test, act_quit = QAction('Configuração…', menu), QAction('Testar se está tudo ok', menu), QAction('Sair', menu)
-    for item in (act_open, act_sync, None, act_config, act_test, None, act_pause_status, act_pause, None, act_quit):
-        menu.addSeparator() if item is None else menu.addAction(item)
-
-    def _open_diagnostics() -> None:
-        win.show_tab('diagnostics')
-        win.diag_tab.run_all()
-
-    def _quit_app() -> None:
-        win.allow_quit = True
-        tray.hide()
-        app.quit()
-
-    act_open.triggered.connect(win.show_and_focus)
-    act_sync.triggered.connect(win.trigger_sync)
-    act_pause.triggered.connect(win.trigger_pause_or_resume)
-    act_config.triggered.connect(lambda: win.show_tab('config'))
-    act_test.triggered.connect(_open_diagnostics)
-    act_quit.triggered.connect(_quit_app)
-    tray.activated.connect(
-        lambda r: win.show_and_focus()
-        if r in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick)
-        else None
-    )
-    tray.setContextMenu(menu)
-    tray.show()
-    win.attach_tray(tray, pause_status_action=act_pause_status, pause_action=act_pause)
-    return tray
+            self._update_tray_appearance('ready', 'Stories Pessoal — Pronto')
 
 
 def run_gui(*, minimized: bool = False, demo: bool = False) -> int:
@@ -429,7 +425,7 @@ def run_gui(*, minimized: bool = False, demo: bool = False) -> int:
     win = MainWindow(backend, tray_available=tray_available)
     guard.activate_requested.connect(win.show_and_focus)
     if tray_available:
-        _setup_tray(win, app)
+        setup_tray(win, app)
     app.setQuitOnLastWindowClosed(not tray_available)
     if not minimized or not tray_available:
         win.show()

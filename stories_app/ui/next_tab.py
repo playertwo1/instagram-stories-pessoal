@@ -1,4 +1,4 @@
-"""Aba Próximo: checklist inicial e prévia vertical local com ações de publicação."""
+"""Aba Próximo: faixa recolhível de configuração e prévia vertical local com ações de publicação."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
-    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -27,9 +26,11 @@ from stories_app.ui.widgets import EmptyStateCard, make_badge
 if TYPE_CHECKING:
     from stories_app.ui.backend import AppBackend
 
+ThumbKey = tuple[str, int, int]
+
 
 class NextTab(QWidget):
-    """Aba Próximo contendo a checklist de setup inicial e a prévia do próximo vídeo."""
+    """Aba Próximo contendo a faixa recolhível de setup inicial e a prévia do próximo vídeo."""
 
     configure_account_requested = Signal()
     login_requested = Signal()
@@ -39,28 +40,38 @@ class NextTab(QWidget):
     watch_video_requested = Signal()
     frame_video_requested = Signal()
     publish_requested = Signal()
+    setup_toggled = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._pixmap_cache: dict[ThumbKey, QPixmap] = {}
+        self._scaled_thumb_cache: dict[tuple[ThumbKey, int, int], QPixmap] = {}
+        self._last_rendered_thumb_key: tuple[str, ThumbKey | None] | None = None
+
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        self.stack = QStackedWidget()
+        next_page = QWidget()
+        next_root = QVBoxLayout(next_page)
+        next_root.setContentsMargins(14, 14, 14, 14)
+        next_root.setSpacing(12)
 
-        # Página 0: Checklist inline de configuração inicial
+        # Faixa recolhível de configuração inicial acima da prévia
         self.onboarding = OnboardingChecklistWidget()
         self.onboarding.configure_account_requested.connect(self.configure_account_requested.emit)
         self.onboarding.login_requested.connect(self.login_requested.emit)
         self.onboarding.sync_requested.connect(self.sync_requested.emit)
         self.onboarding.register_task_requested.connect(self.register_task_requested.emit)
+        self.onboarding.toggled.connect(self._on_setup_toggled)
+        next_root.addWidget(self.onboarding)
 
-        # Página 1: Prévia vertical local + ações de publicação
+        # Prévia vertical local + ações de publicação (sempre acessível abaixo da faixa)
         container = QWidget()
         layout = QHBoxLayout(container)
         layout.setSpacing(18)
-        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setContentsMargins(0, 0, 0, 0)
 
         left_card = QFrame()
         left_card.setObjectName('CardAlt')
@@ -172,16 +183,74 @@ class NextTab(QWidget):
         right.addStretch(1)
 
         layout.addLayout(right, 1)
-        self.stack.addWidget(self.onboarding)
-        self.stack.addWidget(container)
-        self.stack.setCurrentIndex(1)
+        next_root.addWidget(container, 1)
 
-        scroll.setWidget(self.stack)
+        scroll.setWidget(next_page)
         root.addWidget(scroll)
 
         self.btn_watch.clicked.connect(self.watch_video_requested.emit)
         self.btn_frame.clicked.connect(self.frame_video_requested.emit)
         self.btn_publish.clicked.connect(self.publish_requested.emit)
+
+    def _on_setup_toggled(self) -> None:
+        self.sync_primary_buttons()
+        self.setup_toggled.emit()
+
+    def sync_primary_buttons(self) -> None:
+        strip_owns_primary = self.onboarding.owns_primary()
+        OnboardingChecklistWidget.set_button_primary(self.btn_publish, not strip_owns_primary)
+        if self.next_empty_card.buttons:
+            OnboardingChecklistWidget.set_button_primary(self.next_empty_card.buttons[0], not strip_owns_primary)
+
+    def load_cached_pixmap(self, thumb_file: object) -> tuple[QPixmap | None, ThumbKey | None]:
+        if not thumb_file:
+            return None, None
+        path = Path(str(thumb_file))
+        try:
+            st = path.stat()
+            resolved = str(path.resolve())
+        except OSError:
+            return None, None
+        key: ThumbKey = (resolved, st.st_mtime_ns, st.st_size)
+        cached = self._pixmap_cache.get(key)
+        if cached is not None:
+            return cached, key
+        pm = QPixmap(str(path))
+        if pm.isNull():
+            return None, None
+        if len(self._pixmap_cache) >= 32:
+            self._pixmap_cache.pop(next(iter(self._pixmap_cache)))
+        self._pixmap_cache[key] = pm
+        return pm, key
+
+    def _get_scaled_pixmap(
+        self,
+        pixmap: QPixmap,
+        key: ThumbKey | None,
+        width: int,
+        height: int,
+    ) -> QPixmap:
+        if key is None:
+            return pixmap.scaled(
+                width,
+                height,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        scaled_key = (key, width, height)
+        cached = self._scaled_thumb_cache.get(scaled_key)
+        if cached is not None:
+            return cached
+        scaled = pixmap.scaled(
+            width,
+            height,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        if len(self._scaled_thumb_cache) >= 32:
+            self._scaled_thumb_cache.pop(next(iter(self._scaled_thumb_cache)))
+        self._scaled_thumb_cache[scaled_key] = scaled
+        return scaled
 
     def set_busy(self, busy: bool) -> None:
         self.onboarding.set_busy(busy)
@@ -204,6 +273,8 @@ class NextTab(QWidget):
         active_framed_copy: FramedCopyResult | None,
         busy: bool,
         framing_busy: bool,
+        current_thumb_key: ThumbKey | None = None,
+        framed_thumb_key: ThumbKey | None = None,
     ) -> str | None:
         cand = snap.get('next_candidate')
         block = snap.get('blocking_reason')
@@ -214,19 +285,11 @@ class NextTab(QWidget):
             sync_txt += ' (em cache — última tentativa falhou)'
         self.lbl_next_sync.setText(sync_txt)
 
-        if not backend.is_demo:
-            steps = self.onboarding.compute_steps(snap)
-            if any(not s['done'] for s in steps):
-                subtitle = self.onboarding.apply_steps(steps, busy=busy)
-                self.stack.setCurrentIndex(0)
-                self.btn_watch.setEnabled(False)
-                self.btn_frame.setEnabled(False)
-                self.btn_publish.setEnabled(False)
-                return subtitle
-
-        self.stack.setCurrentIndex(1)
+        subtitle = self.onboarding.update_from_snapshot(snap, is_demo=backend.is_demo, busy=busy)
+        self.sync_primary_buttons()
 
         if cand is None:
+            self._last_rendered_thumb_key = None
             self.lbl_thumb.setPixmap(QPixmap())
             self.lbl_thumb.setText('Sem vídeo')
             self.lbl_duration.setText('')
@@ -248,20 +311,24 @@ class NextTab(QWidget):
             self.btn_publish.setEnabled(False)
             self.lbl_confirm_hint.setText('Publicação indisponível: não há vídeo elegível na fila.')
             self.lbl_framed_active.setVisible(False)
-            return None
+            return subtitle
 
         self.next_empty_card.setVisible(False)
 
-        active_thumb = (
-            framed_thumb
-            if (active_framed_copy is not None and framed_thumb and not framed_thumb.isNull())
-            else current_thumb
+        use_framed = active_framed_copy is not None and framed_thumb is not None and not framed_thumb.isNull()
+        active_thumb = framed_thumb if use_framed else current_thumb
+        active_thumb_key = framed_thumb_key if use_framed else current_thumb_key
+        render_key = (
+            (('framed' if use_framed else 'orig'), active_thumb_key)
+            if active_thumb and not active_thumb.isNull()
+            else None
         )
         if active_thumb and not active_thumb.isNull():
-            self.lbl_thumb.setPixmap(
-                active_thumb.scaled(216, 384, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-            )
+            if render_key is None or render_key != self._last_rendered_thumb_key or self.lbl_thumb.pixmap().isNull():
+                self.lbl_thumb.setPixmap(self._get_scaled_pixmap(active_thumb, active_thumb_key, 216, 384))
+                self._last_rendered_thumb_key = render_key
         else:
+            self._last_rendered_thumb_key = None
             self.lbl_thumb.setPixmap(QPixmap())
             self.lbl_thumb.setText('Prévia local\nindisponível')
 
@@ -301,6 +368,7 @@ class NextTab(QWidget):
             self.lbl_media_detail.setText(mc.get('summary') or '')
 
         file_ok = Path(cand['path']).is_file()
+        session_ok = backend.is_demo or bool(snap.get('session_ready'))
         self.btn_watch.setEnabled(file_ok)
         self.btn_frame.setEnabled(
             not busy
@@ -314,6 +382,7 @@ class NextTab(QWidget):
             and not framing_busy
             and file_ok
             and media_ready
+            and session_ok
             and not today_posted
             and (block is None or block.get('code') != 'uncertain_attempt')
         )
@@ -322,6 +391,8 @@ class NextTab(QWidget):
             self.lbl_confirm_hint.setText('Você confirma o vídeo e a conta antes de enviar.')
         elif busy:
             self.lbl_confirm_hint.setText('Aguarde a operação atual terminar para publicar.')
+        elif framing_busy:
+            self.lbl_confirm_hint.setText('Aguarde o enquadramento terminar para publicar.')
         elif block is not None and block.get('code') == 'uncertain_attempt':
             self.lbl_confirm_hint.setText('Publicação bloqueada: confirme primeiro a tentativa incerta no aviso acima.')
         elif today_posted:
@@ -330,7 +401,11 @@ class NextTab(QWidget):
             self.lbl_confirm_hint.setText('Publicação indisponível: o arquivo de vídeo não foi encontrado no cache.')
         elif not media_ready and mc.get('status') == 'warning':
             self.lbl_confirm_hint.setText('Publicação bloqueada: use "Enquadrar 9:16" para ajustar o vídeo antes de enviar.')
-        else:
+        elif not media_ready:
             detail = mc.get('summary') or 'verifique o arquivo de mídia.'
             self.lbl_confirm_hint.setText(f'Publicação bloqueada na validação local: {detail}')
-        return None
+        elif not session_ok:
+            self.lbl_confirm_hint.setText('Publicação bloqueada: entre no Instagram para validar a sessão antes de enviar.')
+        else:
+            self.lbl_confirm_hint.setText('Publicação indisponível no momento.')
+        return subtitle

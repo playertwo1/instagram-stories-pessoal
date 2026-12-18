@@ -335,6 +335,8 @@ class HealthService:
         saved = ss.save_settings(self.env_path, values)
         if self.stories_module is not None:
             ss.apply_to_runtime(saved, self.stories_module)
+        from .scheduler_info import invalidate_windows_task_cache
+        invalidate_windows_task_cache()
         return saved
 
     def has_password(self, username: str | None = None) -> bool:

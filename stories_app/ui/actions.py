@@ -45,6 +45,7 @@ class WindowActionsMixin:
         snapshot: dict
         current_thumb: QPixmap | None
         framed_thumb: QPixmap | None
+        _framed_thumb_key: tuple[str, int, int] | None
         active_framed_copy: FramedCopyResult | None
         _busy: bool
         _framing_busy: bool
@@ -130,6 +131,7 @@ class WindowActionsMixin:
             framed_copy = dlg.result_copy
             self.active_framed_copy = framed_copy
             self.framed_thumb = None
+            self._framed_thumb_key = None
             self._framing_busy = True
             self.next_tab.set_framing_busy(True)
             self._update_next_tab(self.snapshot)
@@ -152,8 +154,7 @@ class WindowActionsMixin:
         self._framing_busy = False
         self.next_tab.set_framing_busy(False)
         if self.active_framed_copy == res.get('framed_copy'):
-            thumb = res.get('thumb_file')
-            self.framed_thumb = QPixmap(str(thumb)) if thumb and Path(str(thumb)).is_file() else None
+            self.framed_thumb, self._framed_thumb_key = self.next_tab.load_cached_pixmap(res.get('thumb_file'))
         if self.snapshot:
             self._update_next_tab(self.snapshot)
 
@@ -218,6 +219,7 @@ class WindowActionsMixin:
         if res.get('ok'):
             self.active_framed_copy = None
             self.framed_thumb = None
+            self._framed_thumb_key = None
             msgbox.information(self._parent_widget(), 'Publicado', res.get('message') or 'Story publicado.')
         else:
             msgbox.warning(

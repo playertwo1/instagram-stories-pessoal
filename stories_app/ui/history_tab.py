@@ -1,6 +1,7 @@
 """Aba Histórico: filtros por situação/data, paginação e resolução de tentativas."""
 from __future__ import annotations
 
+import copy
 import re
 from datetime import datetime
 
@@ -32,6 +33,7 @@ class HistoryTab(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.page = 1
+        self._last_history_sig: object = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 14)
@@ -154,6 +156,16 @@ class HistoryTab(QWidget):
         self.filters_changed.emit()
 
     def update_view(self, snap: dict) -> None:
+        hist = snap.get('history') or {}
+        items = hist.get('items') or []
+        has_filter = self.status_filter() != 'all' or bool(self.date_filter())
+        total = int(hist.get('total') or 0)
+        psize = max(1, int(hist.get('page_size') or 10))
+        history_sig = (items, total, psize, self.page, has_filter)
+        if history_sig == self._last_history_sig:
+            return
+        self._last_history_sig = copy.deepcopy(history_sig)
+
         # Remove todos widgets exceto o stretch final
         while self.history_list_layout.count() > 1:
             item = self.history_list_layout.takeAt(0)
@@ -161,10 +173,7 @@ class HistoryTab(QWidget):
             if w is not None:
                 w.deleteLater()
 
-        hist = snap.get('history') or {}
-        items = hist.get('items') or []
         if not items:
-            has_filter = self.status_filter() != 'all' or bool(self.date_filter())
             if has_filter:
                 empty_card = EmptyStateCard(
                     'Nenhuma tentativa encontrada para este filtro.',

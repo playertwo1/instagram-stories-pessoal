@@ -1,4 +1,4 @@
-"""Checklist inline de configuração inicial (4 etapas)."""
+"""Faixa recolhível de configuração inicial (4 etapas) exibida acima da prévia."""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
@@ -16,18 +16,25 @@ from stories_app.ui.widgets import make_badge
 
 
 class OnboardingChecklistWidget(QWidget):
-    """Checklist de 4 passos exibida na aba Próximo enquanto a configuração inicial está pendente."""
+    """Faixa recolhível de 4 passos exibida acima da prévia na aba Próximo."""
 
     configure_account_requested = Signal()
     login_requested = Signal()
     sync_requested = Signal()
     register_task_requested = Signal()
+    toggled = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.steps: list[dict] = []
+        self.strip_visible = False
+        self.strip_collapsed = False
+        self.account_done = False
+        self.collapsible = False
+
         setup_outer = QVBoxLayout(self)
-        setup_outer.setContentsMargins(14, 14, 14, 14)
-        setup_outer.setSpacing(12)
+        setup_outer.setContentsMargins(0, 0, 0, 0)
+        setup_outer.setSpacing(0)
 
         self.setup_card = QFrame()
         self.setup_card.setObjectName('Card')
@@ -37,8 +44,11 @@ class OnboardingChecklistWidget(QWidget):
 
         hdr = QWidget()
         hdr.setObjectName('Row')
-        hdr_lay = QVBoxLayout(hdr)
-        hdr_lay.setContentsMargins(20, 18, 20, 16)
+        hdr_outer = QHBoxLayout(hdr)
+        hdr_outer.setContentsMargins(20, 14, 20, 14)
+        hdr_outer.setSpacing(12)
+
+        hdr_lay = QVBoxLayout()
         hdr_lay.setSpacing(4)
         self.lbl_setup_title = QLabel('Prepare o envio diário')
         self.lbl_setup_title.setObjectName('SectionTitle')
@@ -47,7 +57,20 @@ class OnboardingChecklistWidget(QWidget):
         self.lbl_setup_subtitle.setWordWrap(True)
         hdr_lay.addWidget(self.lbl_setup_title)
         hdr_lay.addWidget(self.lbl_setup_subtitle)
+        hdr_outer.addLayout(hdr_lay, 1)
+
+        self.btn_setup_toggle = QPushButton('Recolher')
+        self.btn_setup_toggle.setAccessibleName('Recolher ou expandir lista de configuração inicial')
+        self.btn_setup_toggle.setVisible(False)
+        self.btn_setup_toggle.clicked.connect(self.toggle)
+        hdr_outer.addWidget(self.btn_setup_toggle, 0, Qt.AlignmentFlag.AlignVCenter)
         card_lay.addWidget(hdr)
+
+        self.setup_body = QWidget()
+        self.setup_body.setObjectName('Row')
+        body_lay = QVBoxLayout(self.setup_body)
+        body_lay.setContentsMargins(0, 0, 0, 0)
+        body_lay.setSpacing(0)
 
         self.rows: dict[str, dict] = {}
         step_specs = (
@@ -59,12 +82,12 @@ class OnboardingChecklistWidget(QWidget):
         for step_id, num, title_txt, btn_txt, handler in step_specs:
             line = QFrame()
             line.setObjectName('Hairline')
-            card_lay.addWidget(line)
+            body_lay.addWidget(line)
 
             row_w = QWidget()
             row_w.setObjectName('Row')
             rlay = QHBoxLayout(row_w)
-            rlay.setContentsMargins(20, 14, 20, 14)
+            rlay.setContentsMargins(20, 12, 20, 12)
             rlay.setSpacing(14)
 
             indicator = QLabel(num)
@@ -92,7 +115,7 @@ class OnboardingChecklistWidget(QWidget):
             btn_action.clicked.connect(lambda _=False, fn=handler: fn())
             rlay.addWidget(btn_action)
 
-            card_lay.addWidget(row_w)
+            body_lay.addWidget(row_w)
             self.rows[step_id] = {
                 'row': row_w,
                 'num': num,
@@ -103,8 +126,36 @@ class OnboardingChecklistWidget(QWidget):
                 'button': btn_action,
             }
 
+        card_lay.addWidget(self.setup_body)
+        self.setup_card.setVisible(False)
         setup_outer.addWidget(self.setup_card)
-        setup_outer.addStretch(1)
+
+    @staticmethod
+    def set_button_primary(btn: QPushButton, is_primary: bool) -> None:
+        target = 'PrimaryButton' if is_primary else ''
+        if btn.objectName() != target:
+            btn.setObjectName(target)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def is_expanded(self) -> bool:
+        return self.strip_visible and not self.strip_collapsed
+
+    def step_visible(self, step_id: str) -> bool:
+        if not self.is_expanded():
+            return False
+        return any(s['id'] == step_id and not s['done'] for s in self.steps)
+
+    def owns_primary(self) -> bool:
+        return self.is_expanded() and any(not s['done'] for s in self.steps)
+
+    def toggle(self) -> None:
+        if not self.collapsible:
+            return
+        self.strip_collapsed = not self.strip_collapsed
+        if self.steps:
+            self.apply_steps(self.steps)
+        self.toggled.emit()
 
     @staticmethod
     def compute_steps(snap: dict) -> list[dict]:
@@ -159,12 +210,60 @@ class OnboardingChecklistWidget(QWidget):
         ]
 
     def set_busy(self, busy: bool) -> None:
-        for row_info in self.rows.values():
-            row_info['button'].setEnabled(not busy)
+        for step_id, row_info in self.rows.items():
+            row_info['button'].setEnabled((not busy) and (step_id != 'session' or self.account_done))
 
-    def apply_steps(self, steps: list[dict], *, busy: bool = False) -> str:
+    def update_from_snapshot(self, snap: dict, *, is_demo: bool, busy: bool = False) -> str | None:
+        if is_demo:
+            self.steps = []
+            self.strip_visible = False
+            self.strip_collapsed = False
+            self.collapsible = False
+            self.account_done = False
+            self.setup_card.setVisible(False)
+            return None
+
+        steps = self.compute_steps(snap)
+        self.steps = steps
+        incomplete_steps = any(not s['done'] for s in steps)
+        self.strip_visible = incomplete_steps
+        if incomplete_steps:
+            self.setup_card.setVisible(True)
+            return self.apply_steps(steps, busy=busy)
+
+        self.strip_collapsed = False
+        self.collapsible = False
+        self.account_done = any(s['id'] == 'account' and s['done'] for s in steps)
+        self.setup_card.setVisible(False)
+        return None
+
+    def apply_steps(self, steps: list[dict], *, busy: bool = False) -> str | None:
         done_count = sum(1 for s in steps if s['done'])
-        subtitle = f'Configuração inicial pendente · {done_count} de {len(steps)} etapas concluídas'
+        account_done = any(s['id'] == 'account' and s['done'] for s in steps)
+        self.account_done = account_done
+
+        required_pending = any(not s['done'] for s in steps if s['id'] != 'schedule')
+        self.collapsible = not required_pending
+        if not self.collapsible:
+            self.strip_collapsed = False
+
+        self.btn_setup_toggle.setVisible(self.collapsible)
+        self.btn_setup_toggle.setText('Mostrar passos' if self.strip_collapsed else 'Recolher')
+        self.setup_body.setVisible(not self.strip_collapsed)
+        if self.strip_collapsed:
+            self.lbl_setup_subtitle.setText(
+                f'{done_count} de {len(steps)} etapas concluídas · Agendamento diário opcional pendente.'
+            )
+        else:
+            self.lbl_setup_subtitle.setText(
+                'Conclua os passos abaixo para ativar a publicação automática no Windows.'
+            )
+
+        subtitle = (
+            f'Configuração inicial pendente · {done_count} de {len(steps)} etapas concluídas'
+            if (not busy and not self.strip_collapsed)
+            else None
+        )
 
         first_pending_seen = False
         for step in steps:
@@ -174,14 +273,16 @@ class OnboardingChecklistWidget(QWidget):
             if not done:
                 first_pending_seen = True
 
-            row_info['detail'].setText(step['detail'])
+            detail_txt = step['detail']
+            if step['id'] == 'session' and not done and not account_done:
+                detail_txt = 'Salve usuário e senha na etapa 1 para liberar o login.'
+            row_info['detail'].setText(detail_txt)
             row_info['badge'].setVisible(done)
             btn: QPushButton = row_info['button']
             btn.setVisible(not done)
-            btn.setEnabled(not busy)
-            btn.setObjectName('PrimaryButton' if is_next else '')
-            btn.style().unpolish(btn)
-            btn.style().polish(btn)
+            step_enabled = (not busy) and (step['id'] != 'session' or account_done)
+            btn.setEnabled(step_enabled)
+            self.set_button_primary(btn, is_next)
 
             ind: QLabel = row_info['indicator']
             if done:

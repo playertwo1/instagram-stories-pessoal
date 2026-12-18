@@ -5,6 +5,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -14,6 +16,24 @@ from .sanitizer import sanitize_text
 TASK_NAME = 'InstagramStoriesPessoal'
 RUN_KEY_PATH = r'Software\Microsoft\Windows\CurrentVersion\Run'
 RUN_VALUE_NAME = 'InstagramStoriesPessoalTray'
+DEFAULT_TASK_CACHE_TTL_SECONDS = 300.0
+
+_TASK_CACHE_LOCK = threading.Lock()
+_TASK_CACHE: dict[tuple[str, str], tuple[float, dict]] = {}
+
+
+def invalidate_windows_task_cache(task_name: str | None = None) -> None:
+    """Limpa entradas em cache de inspect_windows_task (todas ou de uma tarefa específica)."""
+    with _TASK_CACHE_LOCK:
+        if task_name is None:
+            _TASK_CACHE.clear()
+        else:
+            for key in [k for k in _TASK_CACHE if k[0] == task_name]:
+                _TASK_CACHE.pop(key, None)
+
+
+def _is_windows() -> bool:
+    return os.name == 'nt'
 
 
 def _to_iso_or_none(value: object) -> str | None:
@@ -28,10 +48,24 @@ def _to_iso_or_none(value: object) -> str | None:
 def inspect_windows_task(
     task_name: str = TASK_NAME,
     expected_timezone: str = 'America/Sao_Paulo',
+    *,
+    use_cache: bool = True,
+    max_age_seconds: float = DEFAULT_TASK_CACHE_TTL_SECONDS,
+    allow_subprocess: bool = True,
 ) -> dict:
     """Consulta somente leitura da tarefa agendada no Windows. Nunca cria nem altera tarefas."""
+    cache_key = (task_name, expected_timezone)
+    now_mono = time.monotonic()
+    if use_cache:
+        with _TASK_CACHE_LOCK:
+            cached = _TASK_CACHE.get(cache_key)
+        if cached is not None:
+            cached_at, cached_value = cached
+            if (not allow_subprocess) or (now_mono - cached_at) < max_age_seconds:
+                return dict(cached_value)
+
     tz_info = _inspect_timezone(expected_timezone)
-    if os.name != 'nt':
+    if not _is_windows():
         return {
             'supported': False,
             'task_name': task_name,
@@ -45,6 +79,22 @@ def inspect_windows_task(
             'system_timezone': tz_info['system_timezone'],
             'expected_timezone': expected_timezone,
             'stale': False,
+            'error': None,
+        }
+    if not allow_subprocess:
+        return {
+            'supported': True,
+            'task_name': task_name,
+            'exists': False,
+            'enabled': False,
+            'state': 'unknown',
+            'last_run_at': None,
+            'next_run_at': None,
+            'last_result': None,
+            'timezone_mismatch': tz_info['mismatch'],
+            'system_timezone': tz_info['system_timezone'],
+            'expected_timezone': expected_timezone,
+            'stale': True,
             'error': None,
         }
     ps_script = (
@@ -89,7 +139,7 @@ def inspect_windows_task(
         exists = bool(data.get('exists'))
         state = str(data.get('state') or ('Disabled' if exists and not data.get('enabled') else 'Missing'))
         enabled = bool(data.get('enabled')) and state.lower() != 'disabled'
-        return {
+        result = {
             'supported': True,
             'task_name': task_name,
             'exists': exists,
@@ -104,6 +154,9 @@ def inspect_windows_task(
             'stale': False,
             'error': None,
         }
+        with _TASK_CACHE_LOCK:
+            _TASK_CACHE[cache_key] = (time.monotonic(), dict(result))
+        return result
     except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
         return {
             'supported': True,
@@ -124,7 +177,7 @@ def inspect_windows_task(
 
 def update_task_time(hhmm: str, task_name: str = TASK_NAME) -> tuple[bool, str]:
     """Troca só o horário diário da tarefa já registrada (ação explícita do usuário ao salvar)."""
-    if os.name != 'nt':
+    if not _is_windows():
         return False, 'Só existe no Windows.'
     import re
     if not re.fullmatch(r'([01]\d|2[0-3]):[0-5]\d', hhmm or ''):
@@ -137,7 +190,9 @@ def update_task_time(hhmm: str, task_name: str = TASK_NAME) -> tuple[bool, str]:
                              check=False, capture_output=True, text=True, timeout=30,
                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     except (OSError, subprocess.SubprocessError) as exc:
+        invalidate_windows_task_cache(task_name)
         return False, sanitize_text(str(exc))
+    invalidate_windows_task_cache(task_name)
     if res.returncode != 0:
         return False, sanitize_text(res.stderr or 'O Agendador recusou a alteração.')
     return True, f'Tarefa agendada passou a rodar às {hhmm}.'
@@ -155,7 +210,7 @@ def register_windows_task(
     runner=None,
 ) -> tuple[bool, str]:
     """Registra (ou reativa) a tarefa diária do usuário atual no Agendador do Windows sem exigir admin."""
-    if os.name != 'nt':
+    if not _is_windows():
         return False, 'O agendamento automático só existe no Windows.'
     import re
     if not re.fullmatch(r'([01]\d|2[0-3]):[0-5]\d', hhmm or ''):
@@ -208,7 +263,9 @@ def register_windows_task(
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
         )
     except Exception as exc:  # noqa: BLE001  # subprocess boundary: return sanitized error to UI
+        invalidate_windows_task_cache(task_name)
         return False, sanitize_text(str(exc))
+    invalidate_windows_task_cache(task_name)
     if res.returncode != 0:
         return False, sanitize_text(res.stderr or 'Não foi possível registrar a tarefa no Agendador do Windows.')
     return True, f'Agendamento diário ativado às {hhmm}.'

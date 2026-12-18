@@ -707,6 +707,8 @@ class DiagnosticsTab(QWidget):
             QDesktopServices.openUrl(QUrl(url))
 
     def run_all(self) -> None:
+        from ..scheduler_info import invalidate_windows_task_cache
+        invalidate_windows_task_cache()
         self.summary.setText('Testando…')
         self._start(lambda: self.service.offline() + self.service.active(), self._show_results)
 

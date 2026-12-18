@@ -25,6 +25,7 @@ from stories_app.ui.app import AppBackend, MainWindow
 from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
 from stories_app.ui.theme import APP_QSS
 from stories_app.ui.widgets import PauseDialog, ResolveAttemptDialog
+from stories_app.ui.workers import CallableWorker, prune_finished_workers, track_worker
 
 TZ = ZoneInfo('America/Sao_Paulo')
 
@@ -655,11 +656,14 @@ class AsyncUiWorkersTests(unittest.TestCase):
             win.show()
             self.assertTrue(first_entered.wait(timeout=3))
 
-            # Trigger multiple overlapping filter/page changes while worker 1 is still in flight
+            # Trigger multiple overlapping snapshot refreshes while worker 1 is still in flight
             win.history_page = 2
             req2 = win.refresh_snapshot()
+            win.cmb_status.blockSignals(True)
             win.cmb_status.setCurrentIndex(win.cmb_status.findData('posted'))
-            req3 = win._snapshot_seq
+            win.cmb_status.blockSignals(False)
+            win.history_page = 1
+            req3 = win.refresh_snapshot()
             self.assertGreater(req3, req2)
             self.assertTrue(win._snapshot_pending)
 
@@ -679,6 +683,81 @@ class AsyncUiWorkersTests(unittest.TestCase):
             self.assertNotEqual(win.snapshot.get('headline'), 'STALE_HEADLINE')
             self.assertEqual(win.snapshot['history']['status_filter'], 'posted')
             win.close()
+
+    def test_callable_worker_emits_completed_off_main_thread(self) -> None:
+        main_tid = threading.get_ident()
+        worker_tids: list[int] = []
+        results: list[object] = []
+        errors: list[str] = []
+
+        def work() -> dict[str, int]:
+            worker_tids.append(threading.get_ident())
+            return {'count': 42}
+
+        worker = CallableWorker(work)
+        worker.completed.connect(results.append)
+        worker.failed.connect(errors.append)
+        worker.start()
+        self.addCleanup(worker.wait)
+        self._pump_until(lambda: len(results) == 1)
+        worker.wait()
+
+        self.assertEqual(results, [{'count': 42}])
+        self.assertEqual(errors, [])
+        self.assertEqual(len(worker_tids), 1)
+        self.assertNotEqual(worker_tids[0], main_tid)
+
+    def test_callable_worker_emits_failed_on_exception(self) -> None:
+        results: list[object] = []
+        errors: list[str] = []
+
+        def boom() -> object:
+            raise RuntimeError('falha simulada no worker')
+
+        worker = CallableWorker(boom)
+        worker.completed.connect(results.append)
+        worker.failed.connect(errors.append)
+        worker.start()
+        self.addCleanup(worker.wait)
+        self._pump_until(lambda: len(errors) == 1)
+        worker.wait()
+
+        self.assertEqual(results, [])
+        self.assertEqual(errors, ['falha simulada no worker'])
+
+    def test_track_worker_retains_active_and_prunes_finished_threads(self) -> None:
+        pool: set = set()
+        first = CallableWorker(lambda: 'ok')
+        track_worker(first, pool=pool)
+        self.assertIn(first, pool)
+        first.start()
+        self.addCleanup(first.wait)
+        first.wait()
+
+        entered = threading.Event()
+        release = threading.Event()
+
+        def slow_work() -> str:
+            entered.set()
+            release.wait(timeout=5)
+            return 'done'
+
+        second = CallableWorker(slow_work)
+        track_worker(second, pool=pool)
+        second.start()
+        self.addCleanup(lambda: (release.set(), second.wait()))
+        self.assertTrue(entered.wait(timeout=3))
+
+        # Finished first worker was pruned when tracking second; active second stays retained
+        self.assertNotIn(first, pool)
+        self.assertIn(second, pool)
+        self.assertEqual(prune_finished_workers(pool), 0)
+        self.assertIn(second, pool)
+
+        release.set()
+        second.wait()
+        self.assertEqual(prune_finished_workers(pool), 1)
+        self.assertEqual(pool, set())
 
     def test_health_service_has_password_with_username_skips_env_read(self) -> None:
         svc = _make_health_service(self.base)
@@ -775,7 +854,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             main_thread_io = [ev for ev in io_events if ev[1] == main_tid]
             self.assertEqual(main_thread_io, [], f'I/O síncrono na thread principal: {main_thread_io}')
             self.assertIsNotNone(win.snapshot.get('setup_state'))
-            self.assertEqual(win.next_stack.currentIndex(), 1)
+            self.assertTrue(win.setup_card.isHidden())
 
             # Subsequent UI refreshes, busy toggles, and framing callbacks must do ZERO I/O
             io_events.clear()

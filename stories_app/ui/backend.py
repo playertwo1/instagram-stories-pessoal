@@ -17,6 +17,7 @@ from stories_app.engine import (
     IncidentTracker,
     clear_pause,
     get_dashboard_snapshot,
+    get_history_page,
     get_protected_framed_hashes,
     publish_confirmed,
     resolve_attempt,
@@ -67,6 +68,7 @@ class AppBackend:
         self.register_task_fn = register_task_fn
         self.is_demo = is_demo
         self._health_service = health_service
+        self._cached_schedule: dict | None = None
 
     @property
     def health_service(self) -> HealthService:
@@ -102,9 +104,33 @@ class AppBackend:
         page_size: int = 20,
         status_filter: str | None = None,
         date_filter: str | None = None,
+        probe_media: bool = True,
+        light_poll: bool = False,
     ) -> tuple[dict, str | None, dict | None]:
         conn = self._connect()
         try:
+            effective_probe = False if light_poll else probe_media
+            allow_schedule_subprocess = not light_poll
+            effective_schedule_inspector = self.schedule_inspector
+            if light_poll and self.schedule_inspector is not None:
+                cached = self._cached_schedule
+                if cached is not None:
+                    cached_copy = dict(cached)
+                    effective_schedule_inspector = lambda: dict(cached_copy)  # noqa: E731
+                else:
+                    effective_schedule_inspector = lambda: {  # noqa: E731
+                        'supported': os.name == 'nt',
+                        'task_name': 'InstagramStoriesPessoal',
+                        'exists': False,
+                        'enabled': False,
+                        'state': 'unknown',
+                        'last_run_at': None,
+                        'next_run_at': None,
+                        'last_result': None,
+                        'timezone_mismatch': False,
+                        'stale': True,
+                        'error': None,
+                    }
             snap = get_dashboard_snapshot(
                 conn,
                 page=page,
@@ -113,21 +139,25 @@ class AppBackend:
                 date_filter=date_filter,
                 video_dir=self.video_dir,
                 clock=self.clock,
-                schedule_inspector=self.schedule_inspector,
-                probe_media=True,
+                schedule_inspector=effective_schedule_inspector,
+                probe_media=effective_probe,
+                allow_schedule_subprocess=allow_schedule_subprocess,
                 session_path=self.session_path,
             )
+            if not light_poll and isinstance(snap.get('schedule'), dict):
+                self._cached_schedule = dict(snap['schedule'])
             thumb_file: str | None = None
-            cand = snap.get('next_candidate')
-            if cand and Path(cand['path']).is_file():
-                target_thumb: Path | None = self.thumb_dir / f'{cand["sha256"][:16]}.jpg'
-                if target_thumb is not None and not target_thumb.is_file():
-                    try:
-                        stories.make_thumbnail(Path(cand['path']), output_path=target_thumb)
-                    except (OSError, RuntimeError, subprocess.SubprocessError):
-                        target_thumb = None
-                if target_thumb and target_thumb.is_file():
-                    thumb_file = str(target_thumb)
+            if not light_poll:
+                cand = snap.get('next_candidate')
+                if cand and Path(cand['path']).is_file():
+                    target_thumb: Path | None = self.thumb_dir / f'{cand["sha256"][:16]}.jpg'
+                    if target_thumb is not None and not target_thumb.is_file():
+                        try:
+                            stories.make_thumbnail(Path(cand['path']), output_path=target_thumb)
+                        except (OSError, RuntimeError, subprocess.SubprocessError):
+                            target_thumb = None
+                    if target_thumb and target_thumb.is_file():
+                        thumb_file = str(target_thumb)
             notif = IncidentTracker(conn, clock=self.clock).pending_notification(snap)
             if not self.is_demo:
                 service = self.health_service
@@ -154,6 +184,27 @@ class AppBackend:
             else:
                 snap['setup_state'] = None
             return snap, thumb_file, notif
+        finally:
+            conn.close()
+
+    def load_history_page(
+        self,
+        *,
+        page: int = 1,
+        page_size: int = 10,
+        status_filter: str | None = None,
+        date_filter: str | None = None,
+    ) -> dict:
+        conn = self._connect()
+        try:
+            return get_history_page(
+                conn,
+                page=page,
+                page_size=page_size,
+                status_filter=status_filter,
+                date_filter=date_filter,
+                clock=self.clock,
+            )
         finally:
             conn.close()
 

@@ -2,15 +2,20 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QPushButton,
     QSizePolicy,
+    QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
@@ -19,9 +24,13 @@ from stories_app.ui.theme import PALETTE
 from stories_app.ui.widgets import (
     ActionBanner,
     AsyncProgressBar,
+    create_tray_icon,
     make_badge,
     update_badge,
 )
+
+if TYPE_CHECKING:
+    from stories_app.ui.app import MainWindow
 
 _TRAY_BADGE_COLORS = {
     'needs_attention': (PALETTE['attention'], PALETTE['attention_bg']),
@@ -103,7 +112,7 @@ class FooterBar(QFrame):
         self.btn_register_task.clicked.connect(self.register_task_requested.emit)
         self.chk_startup.toggled.connect(self.startup_toggled.emit)
 
-    def update_from_snapshot(self, snap: dict) -> None:
+    def update_from_snapshot(self, snap: dict, *, schedule_in_strip: bool = False) -> None:
         sched = snap.get('schedule') or {}
         if sched.get('exists'):
             estado = 'Ativo' if sched.get('enabled') else 'Desabilitado'
@@ -113,10 +122,10 @@ class FooterBar(QFrame):
             )
             if sched.get('timezone_mismatch'):
                 txt += ' · ATENÇÃO: fuso horário do Windows diverge de Brasília!'
-            self.btn_register_task.setVisible(not bool(sched.get('enabled')))
+            self.btn_register_task.setVisible(not bool(sched.get('enabled')) and not schedule_in_strip)
         elif sched.get('supported'):
             txt = f'Agendamento do Windows ({sched.get("task_name")}): não registrado'
-            self.btn_register_task.setVisible(True)
+            self.btn_register_task.setVisible(not schedule_in_strip)
         else:
             txt = 'Agendamento do Windows: indisponível fora do Windows.'
             self.btn_register_task.setVisible(False)
@@ -162,6 +171,7 @@ class ShellBanners(QWidget):
         tray_available: bool,
         on_resolve: Callable[[], None],
         on_login: Callable[[], None],
+        suppress_session_banner: bool = False,
     ) -> None:
         block = snap.get('blocking_reason')
         if block and block.get('code') == 'uncertain_attempt':
@@ -171,17 +181,61 @@ class ShellBanners(QWidget):
                 action_text='Registrar verificação →',
                 on_action=on_resolve,
             )
-        elif snap.get('session_warning'):
+            return
+
+        if snap.get('session_warning') and not suppress_session_banner:
             self.banner.show_message(
                 snap['session_warning'],
                 tone='attention',
                 action_text='Entrar no Instagram',
                 on_action=on_login,
             )
-        elif not tray_available:
+            return
+
+        if not tray_available:
             self.banner.show_message(
                 'Bandeja do sistema indisponível neste ambiente; mantendo a janela principal acessível.',
                 tone='attention',
             )
         else:
             self.banner.hide_banner()
+
+
+def setup_tray(win: MainWindow, app: QApplication) -> QSystemTrayIcon:
+    """Cria e conecta o ícone da bandeja do sistema ao MainWindow."""
+    tray = QSystemTrayIcon(create_tray_icon('ready'), parent=win)
+    menu = QMenu(win)
+    act_open, act_sync = QAction('Abrir painel', menu), QAction('Atualizar fila', menu)
+    act_pause_status, act_pause = QAction('Pausado até …', menu), QAction('Pausar até…', menu)
+    act_pause_status.setEnabled(False)
+    act_pause_status.setVisible(False)
+    act_config = QAction('Configuração…', menu)
+    act_test = QAction('Testar se está tudo ok', menu)
+    act_quit = QAction('Sair', menu)
+    for item in (act_open, act_sync, None, act_config, act_test, None, act_pause_status, act_pause, None, act_quit):
+        menu.addSeparator() if item is None else menu.addAction(item)
+
+    def _open_diagnostics() -> None:
+        win.show_tab('diagnostics')
+        win.diag_tab.run_all()
+
+    def _quit_app() -> None:
+        win.allow_quit = True
+        tray.hide()
+        app.quit()
+
+    act_open.triggered.connect(win.show_and_focus)
+    act_sync.triggered.connect(win.trigger_sync)
+    act_pause.triggered.connect(win.trigger_pause_or_resume)
+    act_config.triggered.connect(lambda: win.show_tab('config'))
+    act_test.triggered.connect(_open_diagnostics)
+    act_quit.triggered.connect(_quit_app)
+    tray.activated.connect(
+        lambda r: win.show_and_focus()
+        if r in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick)
+        else None
+    )
+    tray.setContextMenu(menu)
+    tray.show()
+    win.attach_tray(tray, pause_status_action=act_pause_status, pause_action=act_pause)
+    return tray
