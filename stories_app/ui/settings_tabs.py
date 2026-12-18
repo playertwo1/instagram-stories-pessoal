@@ -4,10 +4,11 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable, Iterable
 
-from PySide6.QtCore import QThread, QUrl, Signal
+from PySide6.QtCore import Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFormLayout,
     QFrame,
     QHBoxLayout,
@@ -20,9 +21,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import health, tools
+from .. import health, settings_store, tools
 from .theme import PALETTE
-from .widgets import AsyncProgressBar, make_badge
+from .widgets import AsyncProgressBar, TechnicalDetailsDisclosure, make_badge
 
 _BADGES = {
     health.OK: ('Ok', PALETTE['success'], PALETTE['success_bg']),
@@ -82,19 +83,20 @@ class ConfigTab(QWidget):
         self.ed_user.setPlaceholderText('seu_usuario (sem @)')
         self.chk_drive = QCheckBox('Sincronizar vídeos do Google Drive (somente leitura)')
         self.ed_remote = QLineEdit()
-        self.ed_remote.setAccessibleName('Pasta do Drive no rclone')
-        self.ed_remote.setPlaceholderText('gdrive:InstagramStories/Entrada')
+        self.ed_remote.setAccessibleName('Pasta sincronizada no Google Drive')
+        self.ed_remote.setPlaceholderText('Ex.: MeuDrive:InstagramStories/Entrada')
         self.ed_time = QLineEdit()
         self.ed_time.setAccessibleName('Horário de publicação, HH:MM')
         self.ed_time.setMaximumWidth(110)
-        self.ed_tz = QLineEdit()
-        self.ed_tz.setAccessibleName('Fuso horário')
+        self.cmb_tz = QComboBox()
+        self.cmb_tz.setAccessibleName('Fuso horário')
+        self._populate_timezones()
 
         form.addRow('Usuário do Instagram', self.ed_user)
         form.addRow('', self.chk_drive)
         form.addRow('Pasta no Drive', self.ed_remote)
         form.addRow('Horário diário', self.ed_time)
-        form.addRow('Fuso horário', self.ed_tz)
+        form.addRow('Fuso horário', self.cmb_tz)
 
         self.lbl_error = QLabel('')
         self.lbl_error.setWordWrap(True)
@@ -144,7 +146,7 @@ class ConfigTab(QWidget):
         pwd.addRow('', self.btn_pwd)
         pwd.addRow('', self.lbl_pwd_feedback)
         note = QLabel('A senha vai direto para o Gerenciador de Credenciais do Windows. '
-                      'Ela não é salva no arquivo .env nem aparece depois.')
+                      'Ela não é salva nos arquivos de configuração nem aparece depois.')
         note.setObjectName('Muted')
         note.setWordWrap(True)
         pwd.addRow('', note)
@@ -155,7 +157,7 @@ class ConfigTab(QWidget):
         outer.addWidget(pwd_card)
         outer.addStretch(1)
 
-        for w in (self.ed_user, self.ed_remote, self.ed_time, self.ed_tz, self.ed_pwd):
+        for w in (self.ed_user, self.ed_remote, self.ed_time, self.cmb_tz, self.ed_pwd):
             w.setMinimumHeight(36)
         for b in (self.btn_save, self.btn_revert, self.btn_pwd):
             b.setMinimumHeight(38)
@@ -173,6 +175,13 @@ class ConfigTab(QWidget):
         lbl.setObjectName('GroupTitle')
         return lbl
 
+    def _populate_timezones(self, current_tz: str | None = None) -> None:
+        self.cmb_tz.clear()
+        for label, iana in settings_store.BRAZIL_TIMEZONES:
+            self.cmb_tz.addItem(label, iana)
+        if current_tz and self.cmb_tz.findData(current_tz) < 0:
+            self.cmb_tz.addItem(f'Personalizado ({current_tz})', current_tz)
+
     def load(self) -> None:
         s = self.service.settings()
         self.ed_user.setText(s['IG_USERNAME'])
@@ -180,7 +189,10 @@ class ConfigTab(QWidget):
         self.ed_remote.setText(s['DRIVE_REMOTE'])
         self.ed_remote.setEnabled(self.chk_drive.isChecked())
         self.ed_time.setText(s['POST_TIME'])
-        self.ed_tz.setText(s['TIMEZONE'])
+        tz = s['TIMEZONE']
+        self._populate_timezones(tz)
+        idx = self.cmb_tz.findData(tz)
+        self.cmb_tz.setCurrentIndex(idx if idx >= 0 else 0)
         self.lbl_error.setText('')
         self.lbl_error.setVisible(False)
         self.lbl_feedback.setText('')
@@ -195,7 +207,7 @@ class ConfigTab(QWidget):
             'DRIVE_ENABLED': 'true' if self.chk_drive.isChecked() else 'false',
             'DRIVE_REMOTE': self.ed_remote.text(),
             'POST_TIME': self.ed_time.text(),
-            'TIMEZONE': self.ed_tz.text(),
+            'TIMEZONE': str(self.cmb_tz.currentData() or 'America/Sao_Paulo'),
         }
 
     def _show_error(self, message: str) -> None:
@@ -301,7 +313,7 @@ class ConfigTab(QWidget):
             f' {detail}'
             if ok
             else f' Não consegui mudar o horário da tarefa agendada ({detail}). '
-            f'Use Ativar agendamento para atualizar InstagramStoriesPessoal para {new_time}.'
+            f'Use Ativar agendamento para atualizar o agendamento diário para {new_time}.'
         )
         self._show_feedback(msg)
         QMessageBox.information(self, 'Configuração salva', msg)
@@ -314,7 +326,7 @@ class ConfigTab(QWidget):
         _RUNNING.difference_update({t for t in _RUNNING if not t.isRunning()})
         msg = (
             f'{base_msg} Não consegui mudar o horário da tarefa agendada ({detail}). '
-            f'Use Ativar agendamento para atualizar InstagramStoriesPessoal para {new_time}.'
+            f'Use Ativar agendamento para atualizar o agendamento diário para {new_time}.'
         )
         self._show_feedback(msg)
         QMessageBox.warning(self, 'Configuração salva', msg)
@@ -505,8 +517,8 @@ class DiagnosticsTab(QWidget):
     def connect_drive(self) -> None:
         ans = QMessageBox.question(
             self, 'Conectar Google Drive',
-            'O navegador vai abrir para você entrar na sua conta Google e autorizar o rclone '
-            'com acesso somente leitura. Depois volte para cá.\n\nContinuar?',
+            'O navegador vai abrir para você entrar na sua conta Google e autorizar o acesso '
+            'somente leitura aos seus vídeos. Depois volte para cá.\n\nContinuar?',
         )
         if ans != QMessageBox.StandardButton.Yes:
             return
@@ -642,7 +654,7 @@ class DiagnosticsTab(QWidget):
         dot = QLabel('●')
         dot.setStyleSheet(f'color: {fg}; font-size: 11pt;')
         dot.setAccessibleName(word)
-        lay.addWidget(dot)
+        lay.addWidget(dot, 0, Qt.AlignmentFlag.AlignTop)
         col = QVBoxLayout()
         col.setSpacing(2)
         title = QLabel(r.label)
@@ -657,14 +669,21 @@ class DiagnosticsTab(QWidget):
             d.setWordWrap(True)
             d.setObjectName('Muted')
             col.addWidget(d)
+        if r.technical_detail:
+            col.addWidget(
+                TechnicalDetailsDisclosure(
+                    r.technical_detail,
+                    accessible_name=f'Detalhes técnicos de {r.label}',
+                )
+            )
         lay.addLayout(col, 1)
         if r.status in (health.FAIL, health.WARN):
             for btn in self._fix_buttons(r):
                 btn.setEnabled(not self._running)
                 self._action_buttons.append(btn)
-                lay.addWidget(btn)
+                lay.addWidget(btn, 0, Qt.AlignmentFlag.AlignTop)
         state = make_badge(word, fg, bg)
-        lay.addWidget(state)
+        lay.addWidget(state, 0, Qt.AlignmentFlag.AlignTop)
         return row
 
     def _fix_buttons(self, r: health.CheckResult) -> list[QPushButton]:

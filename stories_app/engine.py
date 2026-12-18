@@ -128,7 +128,7 @@ def inspect_media_file(path: Path) -> dict:
         if ok:
             summary = f'Vídeo vertical · {width} × {height} · {codec.upper() if codec else "MP4"}'
         elif only_aspect_issue:
-            summary = f'Vídeo {orientation} ({width} × {height}) · exige enquadramento 9:16 ou ajuste na V2'
+            summary = f'Vídeo {orientation} ({width} × {height}) · precisa de enquadramento 9:16 antes do envio'
         else:
             summary = '; '.join(issues)
         return {

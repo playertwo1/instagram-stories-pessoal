@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QDate, QObject, Signal
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
@@ -358,9 +358,10 @@ class V1UiIntegrityTests(unittest.TestCase):
             win.cmb_status.setCurrentIndex(idx_posted)
             self._pump_until(lambda: win.snapshot['history']['status_filter'] == 'posted' and win.snapshot['history']['total'] == 6)
 
-            # Filtro por data
-            win.txt_date.setText('2026-11-03')
-            win.txt_date.returnPressed.emit()
+            # Filtro por data (dd/MM/yyyy -> YYYY-MM-DD no backend)
+            win.chk_date_filter.setChecked(True)
+            win.date_filter_edit.setDate(QDate(2026, 11, 3))
+            win.btn_filter.click()
             self._pump_until(lambda: win.snapshot['history']['date_filter'] == '2026-11-03' and win.snapshot['history']['total'] == 1)
 
             # Estado 'Em envio' durante publicação
