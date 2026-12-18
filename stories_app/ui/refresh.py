@@ -24,7 +24,6 @@ class WindowRefreshMixin:
         banners: ShellBanners
         history_tab: HistoryTab
         _worker_pool: WorkerPool
-        _busy: bool
         _shutting_down: bool
         _snapshot_seq: int
         _applied_snapshot_seq: int
@@ -35,6 +34,9 @@ class WindowRefreshMixin:
         _applied_history_seq: int
         _history_worker: HistoryWorker | None
         _history_pending: bool
+
+        @property
+        def _busy(self) -> bool: ...
 
         def isVisible(self) -> bool: ...
         def _update_tray_appearance(self, state: str, tooltip: str) -> None: ...

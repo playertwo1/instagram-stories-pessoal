@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QScrollArea,
     QSizePolicy,
     QVBoxLayout,
@@ -29,6 +30,7 @@ class QueueTab(QWidget):
         super().__init__(parent)
         self._last_queue_header_sig: object = None
         self._last_queue_list_sig: object = None
+        self._queue_sync_buttons: list[QPushButton] = []
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
 
@@ -59,7 +61,17 @@ class QueueTab(QWidget):
             if w is not None:
                 w.deleteLater()
 
-    def update_view(self, snap: dict, *, clear_layout: Callable[[QVBoxLayout], None] | None = None) -> None:
+    def set_busy(self, busy: bool) -> None:
+        for btn in self._queue_sync_buttons:
+            btn.setEnabled(not busy)
+
+    def update_view(
+        self,
+        snap: dict,
+        *,
+        clear_layout: Callable[[QVBoxLayout], None] | None = None,
+        busy: bool = False,
+    ) -> None:
         q = snap.get('queue') or {}
         cyc = snap.get('cycle')
         sync_info = snap.get('last_sync') or {}
@@ -91,6 +103,7 @@ class QueueTab(QWidget):
             return
         self._last_queue_list_sig = copy.deepcopy(queue_list_sig)
         (clear_layout or self._clear_layout)(self.queue_list_container)
+        self._queue_sync_buttons.clear()
 
         for idx, item in enumerate(q.get('remaining') or []):
             card = QFrame()
@@ -144,3 +157,6 @@ class QueueTab(QWidget):
                 ],
             )
             self.queue_list_container.addWidget(empty_card)
+            if empty_card.buttons:
+                empty_card.buttons[0].setEnabled(not busy)
+                self._queue_sync_buttons.append(empty_card.buttons[0])

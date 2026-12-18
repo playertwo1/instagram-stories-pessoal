@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from PySide6.QtCore import QDate
 from PySide6.QtGui import QAction, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -489,8 +490,7 @@ class UiSmokeTests(unittest.TestCase):
         self._pump_until(lambda: cfg.ed_user.text() == 'conta_demo')
         cfg.ed_time.setText('11:30')
 
-        info_msgs: list[str] = []
-        with patch.object(QMessageBox, 'information', side_effect=lambda *args: info_msgs.append(str(args[2]))):
+        with patch.object(QMessageBox, 'information') as info_mock:
             cfg._save()
             # _save retorna imediatamente sem travar a thread principal enquanto task_time_fn roda
             self.assertTrue(entered.wait(timeout=3))
@@ -498,11 +498,12 @@ class UiSmokeTests(unittest.TestCase):
             self.assertTrue(cfg.progress_bar.isVisible())
             self.assertFalse(cfg.btn_save.isEnabled())
             gate.set()
-            self._pump_until(lambda: not cfg.progress_bar.isVisible() and len(info_msgs) == 1)
+            self._pump_until(lambda: not cfg.progress_bar.isVisible() and cfg.lbl_feedback.isVisible())
 
+        info_mock.assert_not_called()
         self.assertEqual(seen_times, ['11:30'])
-        self.assertTrue(cfg.btn_save.isEnabled())
-        self.assertIn('11:30', info_msgs[0])
+        self.assertFalse(cfg.btn_save.isEnabled())
+        self.assertIn('11:30', cfg.lbl_feedback.text())
 
         # Guardar senha pela primeira vez e depois atualizar mostram confirmação explícita
         cfg.ed_pwd.setText('senha-inicial')
@@ -739,17 +740,26 @@ class UiSmokeTests(unittest.TestCase):
             win.btn_banner_action.click()
         login_mock.assert_called_once()
 
-        # 4) Validação de data AAAA-MM-DD no Histórico e botão Limpar filtros
+        # 4) Filtro de data localizado (dd/MM/yyyy) no Histórico e botão Limpar filtros
         win.tabs.setCurrentIndex(2)
-        win.txt_date.setText('2026-99-99')
+        self.assertEqual(win.date_filter_edit.displayFormat(), 'dd/MM/yyyy')
+        self.assertTrue(win.date_filter_edit.calendarPopup())
+        self.assertFalse(win.chk_date_filter.isChecked())
+        self.assertFalse(win.date_filter_edit.isEnabled())
+
+        win.chk_date_filter.setChecked(True)
+        self.assertTrue(win.date_filter_edit.isEnabled())
+        win.date_filter_edit.setDate(QDate(2026, 12, 2))
+        self.assertEqual(win._selected_history_date_iso(), '2026-12-02')
         win.btn_filter.click()
         self.app.processEvents()
-        self.assertTrue(win.lbl_history_filter_error.isVisible())
-        self.assertIn('AAAA-MM-DD', win.lbl_history_filter_error.text())
+        self.assertFalse(win.lbl_history_filter_error.isVisible())
 
         win.btn_clear_filters.click()
         self.app.processEvents()
-        self.assertEqual(win.txt_date.text(), '')
+        self.assertFalse(win.chk_date_filter.isChecked())
+        self.assertFalse(win.date_filter_edit.isEnabled())
+        self.assertEqual(win._selected_history_date_iso(), '')
         self.assertFalse(win.lbl_history_filter_error.isVisible())
 
         # 5) Motivo exato de btn_publish desabilitado quando vídeo horizontal precisa de enquadramento

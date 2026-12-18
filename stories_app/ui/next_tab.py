@@ -10,7 +10,6 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QProgressBar,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -20,8 +19,14 @@ from PySide6.QtWidgets import (
 
 from stories_app.framing import FramedCopyResult
 from stories_app.ui.onboarding import OnboardingChecklistWidget
+from stories_app.ui.shell_widgets import badge_colors_for_tray_state
 from stories_app.ui.theme import PALETTE
-from stories_app.ui.widgets import EmptyStateCard, make_badge
+from stories_app.ui.widgets import (
+    AsyncProgressBar,
+    EmptyStateCard,
+    make_badge,
+    update_badge,
+)
 
 if TYPE_CHECKING:
     from stories_app.ui.backend import AppBackend
@@ -145,28 +150,18 @@ class NextTab(QWidget):
         self.lbl_framed_active.setVisible(False)
         right.addWidget(self.lbl_framed_active)
 
-        self.framing_progress_box = QWidget()
-        self.framing_progress_box.setStyleSheet('background: transparent;')
-        fp_lay = QVBoxLayout(self.framing_progress_box)
-        fp_lay.setContentsMargins(0, 2, 0, 2)
-        fp_lay.setSpacing(6)
-        self.lbl_framing_progress = QLabel('Atualizando prévia do vídeo enquadrado…')
-        self.lbl_framing_progress.setObjectName('Muted')
-        self.lbl_framing_progress.setWordWrap(True)
-        self.framing_progress = QProgressBar()
-        self.framing_progress.setRange(0, 0)
-        self.framing_progress.setTextVisible(False)
-        fp_lay.addWidget(self.lbl_framing_progress)
-        fp_lay.addWidget(self.framing_progress)
-        self.framing_progress_box.setVisible(False)
-        right.addWidget(self.framing_progress_box)
+        self.framing_progress_bar = AsyncProgressBar()
+        self.framing_progress_box = self.framing_progress_bar
+        self.lbl_framing_progress = self.framing_progress_bar.lbl_status
+        self.framing_progress = self.framing_progress_bar.progress
+        right.addWidget(self.framing_progress_bar)
 
         actions = QHBoxLayout()
         actions.setSpacing(8)
         self.btn_watch = QPushButton('Ver vídeo')
         self.btn_watch.setAccessibleName('Abrir vídeo local no player padrão')
         self.btn_frame = QPushButton('Enquadrar 9:16')
-        self.btn_frame.setAccessibleName('Abrir enquadramento 9 por 16 da V2')
+        self.btn_frame.setAccessibleName('Ajustar enquadramento 9 por 16')
         self.btn_publish = QPushButton('Publicar agora')
         self.btn_publish.setObjectName('PrimaryButton')
         self.btn_publish.setAccessibleName('Publicar agora com confirmação')
@@ -254,14 +249,18 @@ class NextTab(QWidget):
 
     def set_busy(self, busy: bool) -> None:
         self.onboarding.set_busy(busy)
+        if self.next_empty_card.buttons:
+            self.next_empty_card.buttons[0].setEnabled(not busy)
         if busy:
+            self.btn_watch.setEnabled(False)
             self.btn_publish.setEnabled(False)
             self.btn_frame.setEnabled(False)
 
     def set_framing_busy(self, busy: bool) -> None:
         if busy:
-            self.framing_progress.setRange(0, 0)
-        self.framing_progress_box.setVisible(busy)
+            self.framing_progress_bar.start('Atualizando prévia do vídeo enquadrado…', cancellable=False)
+        else:
+            self.framing_progress_bar.stop()
 
     def update_view(
         self,
@@ -293,7 +292,11 @@ class NextTab(QWidget):
             self.lbl_thumb.setPixmap(QPixmap())
             self.lbl_thumb.setText('Sem vídeo')
             self.lbl_duration.setText('')
-            self.lbl_next_badge.setText('FILA')
+            empty_state = snap.get('tray_state') or 'no_videos'
+            if empty_state == 'ready':
+                empty_state = 'no_videos'
+            fg, bg = badge_colors_for_tray_state(empty_state)
+            update_badge(self.lbl_next_badge, 'FILA', fg, bg)
             empty_msg = (snap.get('queue') or {}).get('empty_message') or 'Nenhum vídeo elegível'
             self.lbl_next_title.setText(empty_msg)
             self.lbl_next_account.setText(f'Conta de destino: @{snap.get("account", "")}')
@@ -335,18 +338,18 @@ class NextTab(QWidget):
         mc = cand['media_check']
         dur = mc.get('duration') or 0.0
         self.lbl_duration.setText(f'00:{int(dur):02d}' if dur < 60 else f'{int(dur)}s')
-        self.lbl_next_badge.setText(snap.get('tray_label', 'PRÓXIMO').upper())
+        fg, bg = badge_colors_for_tray_state(snap.get('tray_state', 'ready'))
+        update_badge(self.lbl_next_badge, snap.get('tray_label', 'PRÓXIMO').upper(), fg, bg)
         self.lbl_next_title.setText(cand['filename'])
         self.lbl_next_account.setText(f'Conta de destino  @{cand["account"]}')
         self.lbl_next_pos.setText(f'Vídeo {cand["position"]} de {cand["total_in_cycle"]}  ·  Rodada {cand["cycle_id"]}')
 
         if active_framed_copy is not None:
-            self.lbl_media_status.setText('Cópia local 9:16 validada')
+            self.lbl_media_status.setText('Cópia local 9:16 pronta')
             self.lbl_media_status.setStyleSheet(f'font-weight: 700; color: {PALETTE["success"]};')
             mode_pt = 'Encaixar' if active_framed_copy.mode == 'fit' else 'Preencher'
             self.lbl_media_detail.setText(
-                f'{mode_pt} · {active_framed_copy.width} × {active_framed_copy.height} · '
-                f'SHA-256 {active_framed_copy.copy_sha256[:12]}…'
+                f'{mode_pt} · {active_framed_copy.width} × {active_framed_copy.height} · pronto para envio'
             )
             self.lbl_framed_active.setText('Cópia local pronta para envio confirmado (original intacto).')
             self.lbl_framed_active.setVisible(True)
@@ -369,7 +372,7 @@ class NextTab(QWidget):
 
         file_ok = Path(cand['path']).is_file()
         session_ok = backend.is_demo or bool(snap.get('session_ready'))
-        self.btn_watch.setEnabled(file_ok)
+        self.btn_watch.setEnabled(not busy and not framing_busy and file_ok)
         self.btn_frame.setEnabled(
             not busy
             and not framing_busy

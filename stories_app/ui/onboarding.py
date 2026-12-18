@@ -188,19 +188,18 @@ class OnboardingChecklistWidget(QWidget):
 
         sched = snap.get('schedule') or {}
         post_time = str(setup.get('post_time') or '09:00')
-        task_name = sched.get('task_name') or 'InstagramStoriesPessoal'
         if not sched.get('supported', True):
             sched_done = True
             sched_detail = 'Agendamento automático disponível apenas no Windows.'
         elif sched.get('exists') and sched.get('enabled'):
             sched_done = True
-            sched_detail = f'Tarefa {task_name} ativa ({post_time}).'
+            sched_detail = f'Agendamento diário ativo ({post_time}).'
         elif sched.get('exists'):
             sched_done = False
-            sched_detail = f'Tarefa {task_name} está desativada ({post_time}).'
+            sched_detail = f'Agendamento diário está desativado ({post_time}).'
         else:
             sched_done = False
-            sched_detail = f'Tarefa {task_name} ainda não registrada ({post_time}).'
+            sched_detail = f'Agendamento diário ainda não registrado ({post_time}).'
 
         return [
             {'id': 'account', 'done': account_done, 'detail': account_detail},

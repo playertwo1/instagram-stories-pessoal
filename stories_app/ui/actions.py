@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QMessageBox, QWidget
 import stories
 from stories_app import health
 from stories_app.framing import FramedCopyResult, cleanup_abandoned_copies
+from stories_app.ui.controller import UIStateController, confirm_instagram_login
 from stories_app.ui.widgets import (
     ConfirmPublishDialog,
     FramingDialog,
@@ -21,13 +22,11 @@ from stories_app.ui.widgets import (
 from stories_app.ui.workers import CallableWorker
 
 if TYPE_CHECKING:
-    from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QCheckBox
 
     from stories_app.ui.backend import AppBackend
     from stories_app.ui.next_tab import NextTab
     from stories_app.ui.settings_tabs import DiagnosticsTab
-    from stories_app.ui.widgets import ActionBanner
     from stories_app.ui.workers import WorkerPool
 
 
@@ -47,14 +46,15 @@ class WindowActionsMixin:
         framed_thumb: QPixmap | None
         _framed_thumb_key: tuple[str, int, int] | None
         active_framed_copy: FramedCopyResult | None
-        _busy: bool
         _framing_busy: bool
         _worker_pool: WorkerPool
+        ui_controller: UIStateController
         next_tab: NextTab
         diag_tab: DiagnosticsTab
-        feedback_banner: ActionBanner
-        _feedback_timer: QTimer
         chk_startup: QCheckBox
+
+        @property
+        def _busy(self) -> bool: ...
 
         def show_tab(self, name: str) -> None: ...
         def refresh_snapshot(self) -> int: ...
@@ -64,9 +64,10 @@ class WindowActionsMixin:
             busy: bool,
             status_text: str | None = None,
             *,
+            op_id: str = 'main',
             publishing: bool = False,
             syncing: bool = False,
-        ) -> None: ...
+        ) -> bool: ...
 
     def _run_action(
         self,
@@ -74,14 +75,17 @@ class WindowActionsMixin:
         on_done: Callable[[Any], None],
         status_text: str,
         *,
+        op_id: str = 'main',
         publishing: bool = False,
         syncing: bool = False,
-    ) -> None:
-        self._set_busy(True, status_text, publishing=publishing, syncing=syncing)
+    ) -> bool:
+        if not self._set_busy(True, status_text, op_id=op_id, publishing=publishing, syncing=syncing):
+            return False
         worker = CallableWorker(fn)
         worker.completed.connect(on_done)
         worker.failed.connect(self._on_action_failed)
         self._worker_pool.start(worker)
+        return True
 
     def _parent_widget(self) -> QWidget | None:
         return self if isinstance(self, QWidget) else None
@@ -210,18 +214,19 @@ class WindowActionsMixin:
             lambda: self.backend.publish(identity, allow_during_pause=allow_pause),
             self._on_publish_done,
             'Enviando vídeo confirmado…',
+            op_id='publish',
             publishing=True,
         )
 
     def _on_publish_done(self, res: dict) -> None:
         self._set_busy(False)
-        msgbox = _app_symbol('QMessageBox', QMessageBox)
         if res.get('ok'):
             self.active_framed_copy = None
             self.framed_thumb = None
             self._framed_thumb_key = None
-            msgbox.information(self._parent_widget(), 'Publicado', res.get('message') or 'Story publicado.')
+            self.ui_controller.notify_feedback(res.get('message') or 'Story publicado.')
         else:
+            msgbox = _app_symbol('QMessageBox', QMessageBox)
             msgbox.warning(
                 self._parent_widget(),
                 'Atenção',
@@ -230,8 +235,13 @@ class WindowActionsMixin:
         self.refresh_snapshot()
 
     def trigger_sync(self) -> None:
-        if not self._busy:
-            self._run_action(self.backend.sync_now, self._on_sync_done, 'Atualizando fila…', syncing=True)
+        self._run_action(
+            self.backend.sync_now,
+            self._on_sync_done,
+            'Atualizando fila…',
+            op_id='sync',
+            syncing=True,
+        )
 
     def _on_sync_done(self, res: dict) -> None:
         self._set_busy(False)
@@ -243,43 +253,44 @@ class WindowActionsMixin:
                 res.get('message') or 'Falha ao atualizar fila.',
             )
         else:
-            self.feedback_banner.show_message(res.get('message') or 'Fila atualizada com sucesso.', tone='success')
-            self._feedback_timer.start(6000)
+            self.ui_controller.notify_feedback(res.get('message') or 'Fila atualizada com sucesso.')
         self.refresh_snapshot()
 
     def trigger_pause_or_resume(self) -> None:
         if self._busy:
             return
         if (self.snapshot.get('pause') or {}).get('active'):
-            self._run_action(self.backend.resume, self._on_resume_done, 'Retomando agendamento…')
+            self._run_action(self.backend.resume, self._on_resume_done, 'Retomando agendamento…', op_id='resume')
             return
         post_time = self.backend.health_service.settings().get('POST_TIME') or stories.POST_TIME
         dlg = PauseDialog(self.backend.clock.local_now(), post_time, parent=self._parent_widget())
-        if dlg.exec() == PauseDialog.DialogCode.Accepted and not self._busy:
+        if dlg.exec() == PauseDialog.DialogCode.Accepted:
             day_iso = dlg.selected_iso_day()
             self._run_action(
                 lambda: self.backend.pause_until(day_iso),
                 self._on_pause_done,
                 'Salvando pausa do agendamento…',
+                op_id='pause',
             )
 
     def _on_resume_done(self, _res: dict) -> None:
         self._set_busy(False)
-        msgbox = _app_symbol('QMessageBox', QMessageBox)
-        msgbox.information(
-            self._parent_widget(),
-            'Agendamento retomado',
-            'A pausa foi encerrada. Nenhum vídeo foi publicado agora.',
-        )
+        self.ui_controller.notify_feedback('Agendamento retomado. Nenhum vídeo foi publicado agora.')
         self.refresh_snapshot()
 
-    def _on_pause_done(self, _res: dict) -> None:
+    def _on_pause_done(self, res: dict) -> None:
         self._set_busy(False)
+        until = res.get('pause_until_display') if isinstance(res, dict) else ''
+        msg = f'Agendamento pausado até {until}.' if until else 'Agendamento pausado.'
+        self.ui_controller.notify_feedback(msg)
         self.refresh_snapshot()
 
     def trigger_login(self) -> None:
-        if not self._busy:
-            self._run_action(self.backend.health_service.login, self._on_login_done, 'Entrando no Instagram…')
+        if self._busy:
+            return
+        if not confirm_instagram_login(self._parent_widget()):
+            return
+        self._run_action(self.backend.health_service.login, self._on_login_done, 'Entrando no Instagram…', op_id='login')
 
     def _on_login_done(self, result: object) -> None:
         self._set_busy(False)
@@ -287,21 +298,30 @@ class WindowActionsMixin:
             msg = '\n\n'.join(p for p in (result.detail, result.fix) if p) or 'Não foi possível entrar no Instagram.'
             msgbox = _app_symbol('QMessageBox', QMessageBox)
             msgbox.warning(self._parent_widget(), 'Login no Instagram', msg)
+        else:
+            ok_msg = (
+                result.detail
+                if isinstance(result, health.CheckResult) and result.detail
+                else 'Login no Instagram validado e sessão salva.'
+            )
+            self.ui_controller.notify_feedback(ok_msg)
         self.diag_tab.run_offline()
         self.refresh_snapshot()
 
     def trigger_register_task(self) -> None:
-        if not self._busy:
-            self._run_action(
-                self.backend.health_service.register_task,
-                self._on_register_task_done,
-                'Ativando agendamento diário no Windows…',
-            )
+        self._run_action(
+            self.backend.health_service.register_task,
+            self._on_register_task_done,
+            'Ativando agendamento diário no Windows…',
+            op_id='register_task',
+        )
 
     def _on_register_task_done(self, result: object) -> None:
         self._set_busy(False)
         ok, message = result if isinstance(result, tuple) else (False, 'Falha ao ativar agendamento.')
-        if not ok:
+        if ok:
+            self.ui_controller.notify_feedback(str(message) or 'Agendamento diário ativado no Windows.')
+        else:
             msgbox = _app_symbol('QMessageBox', QMessageBox)
             msgbox.warning(self._parent_widget(), 'Agendamento do Windows', str(message))
         self.refresh_snapshot()
@@ -329,18 +349,27 @@ class WindowActionsMixin:
         if self._busy:
             return
         dlg = ResolveAttemptDialog(attempt, parent=self._parent_widget())
-        if dlg.exec() == ResolveAttemptDialog.DialogCode.Accepted and dlg.chosen_resolution and not self._busy:
+        if dlg.exec() == ResolveAttemptDialog.DialogCode.Accepted and dlg.chosen_resolution:
             attempt_id, resolution = attempt['id'], dlg.chosen_resolution
             self._run_action(
                 lambda: self.backend.resolve(attempt_id, resolution),
                 self._on_resolve_done,
                 'Registrando verificação…',
+                op_id='resolve',
             )
 
     def _on_resolve_done(self, res: dict) -> None:
         self._set_busy(False)
-        msgbox = _app_symbol('QMessageBox', QMessageBox)
-        msgbox.information(self._parent_widget(), 'Verificação registrada', res.get('message') or '')
+        if isinstance(res, dict) and res.get('ok') is False:
+            msgbox = _app_symbol('QMessageBox', QMessageBox)
+            msgbox.warning(
+                self._parent_widget(),
+                'Verificação',
+                res.get('message') or 'Não foi possível registrar a verificação.',
+            )
+        else:
+            msg = res.get('message') if isinstance(res, dict) else ''
+            self.ui_controller.notify_feedback(msg or 'Verificação registrada.')
         self.refresh_snapshot()
 
     def _on_action_failed(self, msg: str) -> None:

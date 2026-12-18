@@ -341,9 +341,11 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
                 ]
                 self.assertEqual([b.text() for b in visible_primary], ['Entrar no Instagram'])
 
-                # 3. Passo 2: login pelo botão do passo 2 na faixa
-                win._setup_rows['session']['button'].click()
-                self._pump_until(lambda: bool(win.snapshot.get('session_ready')) and not win._busy)
+                # 3. Passo 2: login pelo botão do passo 2 na faixa (confirmação compartilhada)
+                with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes) as q_mock:
+                    win._setup_rows['session']['button'].click()
+                    self._pump_until(lambda: bool(win.snapshot.get('session_ready')) and not win._busy)
+                q_mock.assert_called_once()
                 self.assertFalse(win.banner.isVisible())
                 self.assertTrue(win._setup_rows['session']['badge'].isVisible())
 

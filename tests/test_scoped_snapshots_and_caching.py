@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from PySide6.QtCore import QDate
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
@@ -343,7 +344,8 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
                 self.assertEqual(win.snapshot['history']['total'], 7)
 
                 # 4. Filter by date
-                win.txt_date.setText('2026-11-15')
+                win.chk_date_filter.setChecked(True)
+                win.date_filter_edit.setDate(QDate(2026, 11, 15))
                 win._reset_history_page_and_refresh()
                 self._pump_until(lambda: win._applied_history_seq == win._history_seq and win._history_worker is None)
                 self.assertEqual(win.snapshot['history']['date_filter'], '2026-11-15')

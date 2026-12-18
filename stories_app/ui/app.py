@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt, QThread, QTimer
-from PySide6.QtGui import QAction, QKeySequence, QPixmap, QShortcut
+from PySide6.QtGui import QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -24,6 +24,7 @@ from stories_app.framing import FramedCopyResult
 from stories_app.scheduler_info import invalidate_windows_task_cache, update_task_time
 from stories_app.ui.actions import WindowActionsMixin
 from stories_app.ui.backend import AppBackend
+from stories_app.ui.controller import UIStateController
 from stories_app.ui.crash_log import install_crash_log
 from stories_app.ui.demo import create_demo_backend
 from stories_app.ui.history_tab import HistoryTab
@@ -31,13 +32,18 @@ from stories_app.ui.next_tab import NextTab, ThumbKey
 from stories_app.ui.queue_tab import QueueTab
 from stories_app.ui.refresh import WindowRefreshMixin
 from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
-from stories_app.ui.shell_widgets import FooterBar, HeaderBar, ShellBanners, setup_tray
+from stories_app.ui.shell_widgets import (
+    FooterBar,
+    HeaderBar,
+    ShellBanners,
+    WindowTrayMixin,
+    setup_tray,
+)
 from stories_app.ui.single_instance import SingleInstanceGuard
 from stories_app.ui.theme import APP_QSS, PALETTE
 from stories_app.ui.widgets import (
     FramingDialog,
     TwoFactorBridge,
-    create_tray_icon,
     update_badge,
 )
 from stories_app.ui.workers import WorkerPool
@@ -50,11 +56,13 @@ _TAB_ATTR_ALIASES = {
     '_reset_history_page_and_refresh': '_reset_page_and_emit',
     '_prev_history_page': '_prev_page',
     '_next_history_page': '_next_page',
+    '_selected_history_date_iso': 'date_filter',
+    '_show_feedback_banner': 'show_feedback',
+    '_update_status_badge': 'update_status_badge',
 }
-_WARN_NOTIF_KINDS = ('uncertain_attempt', 'session_expired', 'scheduled_failed')
 
 
-class MainWindow(WindowRefreshMixin, WindowActionsMixin, QMainWindow):
+class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainWindow):
     """Painel principal com abas Próximo, Fila, Histórico, Configuração e Diagnóstico."""
 
     def __init__(self, backend: AppBackend, *, tray_available: bool = True) -> None:
@@ -66,15 +74,11 @@ class MainWindow(WindowRefreshMixin, WindowActionsMixin, QMainWindow):
         self._current_thumb_key: ThumbKey | None = None
         self._framed_thumb_key: ThumbKey | None = None
         self.active_framed_copy: FramedCopyResult | None = None
-        self._busy = self._framing_busy = self._shutting_down = False
+        self.ui_controller = UIStateController(self)
+        self._framing_busy = self._shutting_down = False
         self._init_refresh_state()
+        self._init_tray_state()
         self._was_hidden_in_tray = self._needs_full_refresh_on_show = False
-        self._tray: QSystemTrayIcon | None = None
-        self._last_tray_state: str | None = None
-        self._last_tray_tooltip: str | None = None
-        self._tray_pause_status_action: QAction | None = None
-        self._tray_pause_action: QAction | None = None
-        self._last_notif_tab = 'history'
         self._worker_pool = WorkerPool(self)
         self._two_factor_bridge = TwoFactorBridge(parent=self)
         if not self.backend.is_demo and self.backend.two_factor_code_provider is None:
@@ -104,6 +108,8 @@ class MainWindow(WindowRefreshMixin, WindowActionsMixin, QMainWindow):
         self.footer.startup_toggled.connect(self._on_startup_toggled)
         root.addWidget(self.footer)
 
+        self.ui_controller.busy_changed.connect(self._on_busy_changed)
+        self.ui_controller.feedback_requested.connect(self.banners.show_feedback)
         self._setup_shortcuts()
 
         # Atualização periódica somente leitura (nunca cria rodada nem publica)
@@ -117,6 +123,10 @@ class MainWindow(WindowRefreshMixin, WindowActionsMixin, QMainWindow):
         self._startup_diag_timer.setSingleShot(True)
         self._startup_diag_timer.timeout.connect(self.diag_tab.run_offline)
         self._startup_diag_timer.start(1500)
+
+    @property
+    def _busy(self) -> bool:
+        return self.ui_controller.is_busy
 
     @property
     def _workers(self) -> list[QThread]:
@@ -162,14 +172,18 @@ class MainWindow(WindowRefreshMixin, WindowActionsMixin, QMainWindow):
         self.queue_tab.sync_requested.connect(self.trigger_sync)
         self.queue_tab.open_video_folder_requested.connect(self._open_video_folder)
 
-        self.history_tab = HistoryTab()
+        self.history_tab = HistoryTab(initial_date=self.backend.clock.local_now().date())
         self.history_tab.filters_changed.connect(self.refresh_history)
         self.history_tab.resolve_requested.connect(self._open_resolve_dialog)
         self.history_tab.goto_next_requested.connect(lambda: self.show_tab('next'))
 
         service = self.backend.health_service
-        self.config_tab = ConfigTab(service, task_time_fn=None if self.backend.is_demo else update_task_time)
-        self.diag_tab = DiagnosticsTab(service)
+        self.config_tab = ConfigTab(
+            service,
+            task_time_fn=None if self.backend.is_demo else update_task_time,
+            controller=self.ui_controller,
+        )
+        self.diag_tab = DiagnosticsTab(service, controller=self.ui_controller)
         self.diag_tab.request_sync.connect(self.trigger_sync)
         self.diag_tab.goto_config.connect(lambda: self.show_tab('config'))
         self.diag_tab.task_registered.connect(self.refresh_snapshot)
@@ -190,7 +204,8 @@ class MainWindow(WindowRefreshMixin, WindowActionsMixin, QMainWindow):
 
     def _on_config_saved(self) -> None:
         invalidate_windows_task_cache()
-        self.diag_tab.run_offline()
+        if not self._busy:
+            self.diag_tab.run_offline()
         self.refresh_snapshot()
 
     def _on_diagnostics_finished(self, level: str) -> None:
@@ -234,36 +249,6 @@ class MainWindow(WindowRefreshMixin, WindowActionsMixin, QMainWindow):
         self.show_and_focus()
         self.tabs.setCurrentWidget(self._tab_map.get(name, self.next_tab))
 
-    def attach_tray(
-        self, tray: QSystemTrayIcon, *, pause_status_action: QAction | None = None, pause_action: QAction | None = None,
-    ) -> None:
-        self._tray = tray
-        self._last_tray_state = self._last_tray_tooltip = None
-        self._tray_pause_status_action = pause_status_action
-        self._tray_pause_action = pause_action
-        self._tray.messageClicked.connect(lambda: self.show_tab(self._last_notif_tab))
-        if self.snapshot:
-            self._sync_tray_pause_menu(self.snapshot.get('pause') or {})
-
-    def _update_tray_appearance(self, state: str, tooltip: str) -> None:
-        if self._tray is None:
-            return
-        if state != self._last_tray_state:
-            self._tray.setIcon(create_tray_icon(state))
-            self._last_tray_state = state
-        if tooltip != self._last_tray_tooltip:
-            self._tray.setToolTip(tooltip)
-            self._last_tray_tooltip = tooltip
-
-    def _sync_tray_pause_menu(self, pause: dict) -> None:
-        is_paused = bool(pause.get('active'))
-        if self._tray_pause_status_action is not None:
-            self._tray_pause_status_action.setVisible(is_paused)
-            if is_paused:
-                self._tray_pause_status_action.setText(f'Pausado até {pause.get("pause_until_display") or ""}')
-        if self._tray_pause_action is not None:
-            self._tray_pause_action.setText('Retomar agendamento' if is_paused else 'Pausar até…')
-
     def show_and_focus(self) -> None:
         was_visible = self.isVisible()
         self.showNormal()
@@ -300,12 +285,6 @@ class MainWindow(WindowRefreshMixin, WindowActionsMixin, QMainWindow):
         self.shutdown_workers()
         event.accept()
 
-    def _emit_tray_notification(self, notif: object) -> None:
-        if self._tray is not None and isinstance(notif, dict):
-            self._last_notif_tab = notif.get('target_tab', 'history')
-            icon = QSystemTrayIcon.MessageIcon.Warning if notif.get('kind') in _WARN_NOTIF_KINDS else QSystemTrayIcon.MessageIcon.Information
-            self._tray.showMessage(notif['title'], notif['body'], icon, 8000)
-
     def _apply_snapshot(
         self, snap: dict, thumb_file: object, notif: object, *, request_id: int | None = None, light_poll: bool = False,
     ) -> None:
@@ -338,17 +317,18 @@ class MainWindow(WindowRefreshMixin, WindowActionsMixin, QMainWindow):
 
         self.header.btn_pause.setText('Retomar agendamento' if pause.get('active') else 'Pausar até…')
         self._sync_tray_pause_menu(pause)
-        self._update_tray_appearance(snap.get('tray_state', 'ready'), f'Stories Pessoal — {snap.get("tray_label", "Pronto")}')
+        if not self._busy:
+            self._update_tray_appearance(snap.get('tray_state', 'ready'), f'Stories Pessoal — {snap.get("tray_label", "Pronto")}')
         self._emit_tray_notification(notif)
 
     def _clear_layout(self, lay: QVBoxLayout) -> None:
         QueueTab._clear_layout(lay)
 
     def _update_queue_tab(self, snap: dict) -> None:
-        self.queue_tab.update_view(snap, clear_layout=self._clear_layout)
+        self.queue_tab.update_view(snap, clear_layout=self._clear_layout, busy=self._busy)
 
     def _update_history_tab(self, snap: dict) -> None:
-        self.history_tab.update_view(snap)
+        self.history_tab.update_view(snap, busy=self._busy)
 
     def _update_footer(self, snap: dict) -> None:
         schedule_in_strip = (not self.backend.is_demo) and self.next_tab.onboarding.step_visible('schedule')
@@ -377,21 +357,45 @@ class MainWindow(WindowRefreshMixin, WindowActionsMixin, QMainWindow):
             self.header.lbl_subtitle.setText(subtitle)
 
     def _set_busy(
-        self, busy: bool, status_text: str | None = None, *, publishing: bool = False, syncing: bool = False,
-    ) -> None:
-        self._busy = busy
-        for btn in (self.header.btn_sync, self.header.btn_pause, self.banners.btn_banner_action, self.footer.btn_register_task):
-            btn.setEnabled(not busy)
-        self.next_tab.set_busy(busy)
+        self,
+        busy: bool,
+        status_text: str | None = None,
+        *,
+        op_id: str = 'main',
+        publishing: bool = False,
+        syncing: bool = False,
+    ) -> bool:
         if busy:
-            self.banners.progress_bar.start(status_text or 'Processando em segundo plano…', cancellable=False)
-            if status_text:
-                self.header.lbl_subtitle.setText(status_text)
-            if publishing:
-                update_badge(self.header.lbl_status_pill, 'Em envio', PALETTE['scheduled'], PALETTE['scheduled_bg'])
-                self._update_tray_appearance('publishing', 'Stories Pessoal — Em envio')
-            elif syncing:
-                update_badge(self.header.lbl_status_pill, 'Sincronizando', PALETTE['scheduled'], PALETTE['scheduled_bg'])
+            pill = 'Em envio' if publishing else ('Sincronizando' if syncing else None)
+            return self.ui_controller.begin_operation(
+                op_id,
+                status_text or 'Processando em segundo plano…',
+                pill_label=pill,
+                tray_state='publishing' if publishing else None,
+                tray_label='Em envio' if publishing else None,
+                show_main_progress=True,
+                update_subtitle=True,
+            )
+        self.ui_controller.end_operation()
+        return True
+
+    def _on_busy_changed(self, busy: bool) -> None:
+        for w in (self.header.btn_sync, self.header.btn_pause, self.banners.btn_banner_action, self.footer.btn_register_task, self.footer.chk_startup):
+            w.setEnabled(not busy)
+        self._sync_tray_actions_enabled(busy)
+        self.next_tab.set_busy(busy)
+        self.queue_tab.set_busy(busy)
+        self.history_tab.set_busy(busy)
+        if busy:
+            ctrl = self.ui_controller
+            if ctrl.show_main_progress:
+                self.banners.progress_bar.start(ctrl.status_text or 'Processando em segundo plano…', cancellable=False)
+            if ctrl.status_text and ctrl.update_subtitle:
+                self.header.lbl_subtitle.setText(ctrl.status_text)
+            if ctrl.pill_label:
+                update_badge(self.header.lbl_status_pill, ctrl.pill_label, PALETTE['scheduled'], PALETTE['scheduled_bg'])
+            if ctrl.tray_state:
+                self._update_tray_appearance(ctrl.tray_state, f'Stories Pessoal — {ctrl.tray_label or "Processando"}')
             return
         self.banners.progress_bar.stop()
         if self.snapshot:

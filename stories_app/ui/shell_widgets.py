@@ -37,7 +37,13 @@ _TRAY_BADGE_COLORS = {
     'paused': (PALETTE['paused'], PALETTE['paused_bg']),
     'no_videos': (PALETTE['text_secondary'], PALETTE['surface_alt']),
     'offline': (PALETTE['text_secondary'], PALETTE['surface_alt']),
+    'publishing': (PALETTE['scheduled'], PALETTE['scheduled_bg']),
 }
+
+
+def badge_colors_for_tray_state(state: str) -> tuple[str, str]:
+    """Retorna o par (fg, bg) canônico para o estado da bandeja/pílula."""
+    return _TRAY_BADGE_COLORS.get(state, (PALETTE['success'], PALETTE['success_bg']))
 
 
 class HeaderBar(QWidget):
@@ -77,7 +83,7 @@ class HeaderBar(QWidget):
         self.btn_sync.clicked.connect(self.sync_requested.emit)
 
     def update_status_badge(self, snap: dict) -> None:
-        fg, bg = _TRAY_BADGE_COLORS.get(snap.get('tray_state', 'ready'), (PALETTE['success'], PALETTE['success_bg']))
+        fg, bg = badge_colors_for_tray_state(snap.get('tray_state', 'ready'))
         update_badge(self.lbl_status_pill, snap.get('tray_label', 'Pronto'), fg, bg)
 
 
@@ -117,17 +123,17 @@ class FooterBar(QFrame):
         if sched.get('exists'):
             estado = 'Ativo' if sched.get('enabled') else 'Desabilitado'
             txt = (
-                f'Agendamento do Windows ({sched.get("task_name")}): {estado} · '
+                f'Agendamento diário: {estado} · '
                 f'Próxima: {sched.get("next_run_at") or "—"} · Última: {sched.get("last_run_at") or "—"}'
             )
             if sched.get('timezone_mismatch'):
                 txt += ' · ATENÇÃO: fuso horário do Windows diverge de Brasília!'
             self.btn_register_task.setVisible(not bool(sched.get('enabled')) and not schedule_in_strip)
         elif sched.get('supported'):
-            txt = f'Agendamento do Windows ({sched.get("task_name")}): não registrado'
+            txt = 'Agendamento diário: não registrado'
             self.btn_register_task.setVisible(not schedule_in_strip)
         else:
-            txt = 'Agendamento do Windows: indisponível fora do Windows.'
+            txt = 'Agendamento diário: indisponível fora do Windows.'
             self.btn_register_task.setVisible(False)
         self.lbl_schedule.setText(txt)
         self.chk_startup.blockSignals(True)
@@ -149,11 +155,12 @@ class ShellBanners(QWidget):
         self.btn_banner_action = self.banner.btn_action
         lay.addWidget(self.banner)
 
-        self.feedback_banner = ActionBanner()
+        self.feedback_banner = ActionBanner(dismissible=True)
         lay.addWidget(self.feedback_banner)
         self._feedback_timer = QTimer(self)
         self._feedback_timer.setSingleShot(True)
         self._feedback_timer.timeout.connect(self.feedback_banner.hide_banner)
+        self.feedback_banner.dismissed.connect(self._feedback_timer.stop)
 
         self.progress_bar = AsyncProgressBar()
         self.busy_bar_card = self.progress_bar
@@ -163,6 +170,12 @@ class ShellBanners(QWidget):
 
     def stop_timers(self) -> None:
         self._feedback_timer.stop()
+
+    def show_feedback(self, message: str, tone: str = 'success', timeout_ms: int = 6000) -> None:
+        if not message:
+            return
+        self.feedback_banner.show_message(message, tone=tone)
+        self._feedback_timer.start(timeout_ms)
 
     def update_from_snapshot(
         self,
@@ -201,6 +214,82 @@ class ShellBanners(QWidget):
             self.banner.hide_banner()
 
 
+_WARN_NOTIF_KINDS = ('uncertain_attempt', 'session_expired', 'scheduled_failed')
+
+
+class WindowTrayMixin:
+    """Mixin com gerenciamento de ícone, menu e notificações da bandeja do sistema."""
+
+    if TYPE_CHECKING:
+        snapshot: dict
+
+        @property
+        def _busy(self) -> bool: ...
+        def show_tab(self, name: str) -> None: ...
+
+    def _init_tray_state(self) -> None:
+        self._tray: QSystemTrayIcon | None = None
+        self._last_tray_state: str | None = None
+        self._last_tray_tooltip: str | None = None
+        self._tray_sync_action: QAction | None = None
+        self._tray_pause_status_action: QAction | None = None
+        self._tray_pause_action: QAction | None = None
+        self._tray_test_action: QAction | None = None
+        self._last_notif_tab = 'history'
+
+    def attach_tray(
+        self,
+        tray: QSystemTrayIcon,
+        *,
+        sync_action: QAction | None = None,
+        pause_status_action: QAction | None = None,
+        pause_action: QAction | None = None,
+        test_action: QAction | None = None,
+    ) -> None:
+        self._tray = tray
+        self._tray_sync_action, self._tray_test_action = sync_action, test_action
+        self._last_tray_state = self._last_tray_tooltip = None
+        self._tray_pause_status_action, self._tray_pause_action = pause_status_action, pause_action
+        self._tray.messageClicked.connect(lambda: self.show_tab(self._last_notif_tab))
+        self._sync_tray_actions_enabled(self._busy)
+        if self.snapshot:
+            self._sync_tray_pause_menu(self.snapshot.get('pause') or {})
+
+    def _sync_tray_actions_enabled(self, busy: bool) -> None:
+        for action in (self._tray_sync_action, self._tray_pause_action, self._tray_test_action):
+            if action is not None:
+                action.setEnabled(not busy)
+
+    def _update_tray_appearance(self, state: str, tooltip: str) -> None:
+        if self._tray is None:
+            return
+        if state != self._last_tray_state:
+            self._tray.setIcon(create_tray_icon(state))
+            self._last_tray_state = state
+        if tooltip != self._last_tray_tooltip:
+            self._tray.setToolTip(tooltip)
+            self._last_tray_tooltip = tooltip
+
+    def _sync_tray_pause_menu(self, pause: dict) -> None:
+        is_paused = bool(pause.get('active'))
+        if self._tray_pause_status_action is not None:
+            self._tray_pause_status_action.setVisible(is_paused)
+            if is_paused:
+                self._tray_pause_status_action.setText(f'Pausado até {pause.get("pause_until_display") or ""}')
+        if self._tray_pause_action is not None:
+            self._tray_pause_action.setText('Retomar agendamento' if is_paused else 'Pausar até…')
+
+    def _emit_tray_notification(self, notif: object) -> None:
+        if self._tray is not None and isinstance(notif, dict):
+            self._last_notif_tab = notif.get('target_tab', 'history')
+            icon = (
+                QSystemTrayIcon.MessageIcon.Warning
+                if notif.get('kind') in _WARN_NOTIF_KINDS
+                else QSystemTrayIcon.MessageIcon.Information
+            )
+            self._tray.showMessage(notif['title'], notif['body'], icon, 8000)
+
+
 def setup_tray(win: MainWindow, app: QApplication) -> QSystemTrayIcon:
     """Cria e conecta o ícone da bandeja do sistema ao MainWindow."""
     tray = QSystemTrayIcon(create_tray_icon('ready'), parent=win)
@@ -237,5 +326,11 @@ def setup_tray(win: MainWindow, app: QApplication) -> QSystemTrayIcon:
     )
     tray.setContextMenu(menu)
     tray.show()
-    win.attach_tray(tray, pause_status_action=act_pause_status, pause_action=act_pause)
+    win.attach_tray(
+        tray,
+        sync_action=act_sync,
+        pause_status_action=act_pause_status,
+        pause_action=act_pause,
+        test_action=act_test,
+    )
     return tray

@@ -131,6 +131,9 @@ class UiAccessibilityLayoutTests(unittest.TestCase):
         self.assertRegex(APP_QSS, r'QTabBar::tab\s*\{[^}]*border:\s*2px solid transparent;[^}]*padding:\s*5px 14px;')
         self.assertRegex(APP_QSS, r'QCheckBox,\s*QRadioButton\s*\{[^}]*border:\s*2px solid transparent;')
         self.assertRegex(APP_QSS, r'QCheckBox:focus,\s*QRadioButton:focus\s*\{[^}]*border:\s*2px solid ')
+        self.assertRegex(APP_QSS, r'QSlider\s*\{[^}]*border:\s*2px solid transparent;')
+        self.assertRegex(APP_QSS, r'QSlider:focus\s*\{[^}]*border:\s*2px solid ')
+        self.assertRegex(APP_QSS, r'QSlider::handle:horizontal:focus\s*\{[^}]*border:\s*2px solid ')
 
         with (
             patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
@@ -171,6 +174,14 @@ class UiAccessibilityLayoutTests(unittest.TestCase):
             rb.setFocus(Qt.FocusReason.TabFocusReason)
             self.app.processEvents()
             self.assertEqual(before, rb.size())
+
+        # Enabled QSlider inside FramingDialog also has zero geometry shift on focus
+        fdlg.rb_fill.setChecked(True)
+        self.app.processEvents()
+        slider_before = fdlg.offset_slider.size()
+        fdlg.offset_slider.setFocus(Qt.FocusReason.TabFocusReason)
+        self.app.processEvents()
+        self.assertEqual(slider_before, fdlg.offset_slider.size())
 
     def test_mainwindow_wrapping_and_footer_at_min_size(self) -> None:
         with (
@@ -266,12 +277,15 @@ class UiAccessibilityLayoutTests(unittest.TestCase):
 
         meta_labels = [
             lbl for lbl in cdlg.findChildren(QLabel)
-            if lbl.text().startswith(('Vídeo:', 'Conta de destino:', 'Posição:', 'SHA-256 original:'))
+            if lbl.text().startswith(('Vídeo:', 'Conta de destino:', 'Posição:'))
         ]
-        self.assertEqual(len(meta_labels), 4)
+        self.assertEqual(len(meta_labels), 3)
         for lbl in meta_labels:
             self.assertTrue(lbl.wordWrap(), f'Label should wrap: {lbl.text()}')
             self.assertEqual(lbl.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Ignored)
+        self.assertFalse(cdlg.tech_details.is_expanded())
+        self.assertFalse(cdlg.tech_details.content_box.isVisible())
+        self.assertIn('SHA-256 original:', cdlg.tech_details.details_text())
         self.assertLessEqual(cdlg.width(), 520)
 
     def test_shortcuts_and_named_tab_routing(self) -> None:
@@ -348,11 +362,12 @@ class UiAccessibilityLayoutTests(unittest.TestCase):
         ):
             win = self._make_window()
             self.assertIs(win.lbl_status_filter.buddy(), win.cmb_status)
-            self.assertIs(win.lbl_date_filter.buddy(), win.txt_date)
+            self.assertIs(win.lbl_date_filter.buddy(), win.date_filter_edit)
 
             controls = [
                 win.cmb_status,
-                win.txt_date,
+                win.chk_date_filter,
+                win.date_filter_edit,
                 win.btn_filter,
                 win.btn_prev_page,
                 win.lbl_page,
