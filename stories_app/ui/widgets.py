@@ -247,6 +247,83 @@ class ActionBanner(QFrame):
         self.dismissed.emit()
 
 
+class TechnicalDetailsDisclosure(QWidget):
+    """Bloco colapsado por padrão para detalhes técnicos sob demanda."""
+
+    def __init__(
+        self,
+        details: str | list[str],
+        *,
+        title: str = 'Detalhes técnicos',
+        align_right: bool = False,
+        accessible_name: str | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._title = title
+        text = '\n'.join(line for line in details if line) if isinstance(details, list) else str(details).strip()
+        self._details_text = text
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 2, 0, 0)
+        lay.setSpacing(6)
+
+        hdr = QHBoxLayout()
+        hdr.setContentsMargins(0, 0, 0, 0)
+        if align_right:
+            hdr.addStretch(1)
+        self.btn_toggle = QPushButton(f'{self._title} ▸')
+        self.btn_toggle.setCheckable(True)
+        self.btn_toggle.setChecked(False)
+        self.btn_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_toggle.setAccessibleName(accessible_name or self._title)
+        self.btn_toggle.setStyleSheet(
+            f'QPushButton {{ background: transparent; color: {PALETTE["text_secondary"]}; '
+            'border: 2px solid transparent; border-radius: 6px; padding: 2px 6px; '
+            'font-size: 9pt; font-weight: 600; text-align: left; }'
+            f'QPushButton:hover {{ color: {PALETTE["text"]}; background-color: {PALETTE["surface_hover"]}; }}'
+            f'QPushButton:focus {{ border: 2px solid {PALETTE["primary"]}; }}'
+        )
+        hdr.addWidget(self.btn_toggle)
+        if not align_right:
+            hdr.addStretch(1)
+        lay.addLayout(hdr)
+
+        self.content_box = QFrame()
+        self.content_box.setStyleSheet(
+            f'QFrame {{ background-color: {PALETTE["surface_alt"]}; '
+            f'border: 1px solid {PALETTE["border"]}; border-radius: 8px; }}'
+        )
+        box_lay = QVBoxLayout(self.content_box)
+        box_lay.setContentsMargins(10, 8, 10, 8)
+        box_lay.setSpacing(2)
+
+        self.lbl_details = QLabel(text)
+        self.lbl_details.setObjectName('Subtle')
+        self.lbl_details.setWordWrap(True)
+        self.lbl_details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.lbl_details.setStyleSheet(f'background: transparent; border: none; color: {PALETTE["text_secondary"]}; font-size: 9pt;')
+        box_lay.addWidget(self.lbl_details)
+
+        self.content_box.setVisible(False)
+        lay.addWidget(self.content_box)
+
+        self.btn_toggle.toggled.connect(self._on_toggled)
+
+    def _on_toggled(self, expanded: bool) -> None:
+        self.content_box.setVisible(expanded)
+        self.btn_toggle.setText(f'{self._title} ▾' if expanded else f'{self._title} ▸')
+
+    def is_expanded(self) -> bool:
+        return self.btn_toggle.isChecked()
+
+    def set_expanded(self, expanded: bool) -> None:
+        self.btn_toggle.setChecked(expanded)
+
+    def details_text(self) -> str:
+        return self._details_text
+
+
 class EmptyStateCard(QFrame):
     """Cartão neutro de estado vazio com explicação e ações diretas de recuperação."""
 
@@ -530,7 +607,7 @@ class FramingDialog(QDialog):
         btn_row1 = QHBoxLayout()
         self.btn_render = QPushButton('Gerar cópia local')
         self.btn_render.setObjectName('PrimaryButton')
-        self.btn_cancel_render = QPushButton('Cancelar render')
+        self.btn_cancel_render = QPushButton('Cancelar')
         self.btn_cancel_render.setVisible(False)
         self.btn_preview_copy = QPushButton('Ver cópia')
         self.btn_preview_copy.setVisible(False)
@@ -616,7 +693,7 @@ class FramingDialog(QDialog):
         self.btn_cancel_render.setEnabled(True)
         self.btn_cancel_render.setVisible(True)
         self._reset_status_style()
-        self.status_label.setText('Gerando cópia local 1080×1920 com FFmpeg…')
+        self.status_label.setText('Preparando cópia local 1080×1920…')
         self._worker = _RenderWorker(
             self.source_path,
             self._current_mode(),
@@ -636,8 +713,7 @@ class FramingDialog(QDialog):
         self._reset_status_style()
         if self._cancel_event is not None:
             self._cancel_event.set()
-            self.status_label.setStyleSheet('')
-            self.status_label.setText('Cancelando renderização…')
+            self.status_label.setText('Cancelando preparação…')
 
     def _on_render_done(self, res: FramedCopyResult) -> None:
         self.result_copy = res
@@ -651,8 +727,7 @@ class FramingDialog(QDialog):
         self.btn_preview_copy.setVisible(self.open_video_fn is not None)
         audio_txt = 'com áudio' if res.has_audio else 'sem áudio'
         self.status_label.setText(
-            f'Cópia local validada ({res.width}×{res.height}, {res.duration:.1f}s, {audio_txt}). '
-            f'SHA-256: {res.copy_sha256[:12]}…'
+            f'Cópia local pronta ({res.width}×{res.height}, {res.duration:.1f}s, {audio_txt}).'
         )
         self.status_label.setStyleSheet(f'color: {PALETTE["success"]};')
 
@@ -723,11 +798,14 @@ class ConfirmPublishDialog(QDialog):
             f'Vídeo: {candidate["filename"]}',
             f'Conta de destino: @{candidate["account"]}',
             f'Posição: {candidate["position"]} de {candidate.get("total_in_cycle", "?")} · Rodada {candidate["cycle_id"]}',
+        ]
+        tech_lines = [
             f'SHA-256 original: {candidate["sha256"][:12]}…',
         ]
         if framed_copy is not None:
             mode_pt = 'Encaixar' if framed_copy.mode == 'fit' else 'Preencher'
-            meta_texts.append(f'Cópia local 9:16 ({mode_pt}): {framed_copy.copy_sha256[:12]}…')
+            meta_texts.append(f'Enquadramento 9:16: {mode_pt}')
+            tech_lines.append(f'Cópia local 9:16 ({mode_pt}): {framed_copy.copy_sha256[:12]}…')
         for text in meta_texts:
             lbl = QLabel(text)
             lbl.setWordWrap(True)
@@ -735,6 +813,12 @@ class ConfirmPublishDialog(QDialog):
             info.addWidget(lbl)
         card_lay.addLayout(info, 1)
         layout.addWidget(card)
+
+        self.tech_details = TechnicalDetailsDisclosure(
+            tech_lines,
+            accessible_name='Detalhes técnicos da verificação do vídeo',
+        )
+        layout.addWidget(self.tech_details)
 
         self.pause_checkbox: QCheckBox | None = None
         if pause_state and pause_state.get('active'):
@@ -845,7 +929,7 @@ class ResolveAttemptDialog(QDialog):
         layout.addWidget(badge, 0, Qt.AlignmentFlag.AlignLeft)
 
         info = QLabel(
-            f'Tentativa #{attempt["id"]} · {attempt["filename"]}\n'
+            f'{attempt["filename"]}\n'
             f'Data: {attempt.get("local_day", "")} {attempt.get("started_hhmm") or ""} · Origem: {attempt.get("origin_label", "Legado")}'
         )
         info.setWordWrap(True)

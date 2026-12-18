@@ -277,12 +277,15 @@ class UiAccessibilityLayoutTests(unittest.TestCase):
 
         meta_labels = [
             lbl for lbl in cdlg.findChildren(QLabel)
-            if lbl.text().startswith(('Vídeo:', 'Conta de destino:', 'Posição:', 'SHA-256 original:'))
+            if lbl.text().startswith(('Vídeo:', 'Conta de destino:', 'Posição:'))
         ]
-        self.assertEqual(len(meta_labels), 4)
+        self.assertEqual(len(meta_labels), 3)
         for lbl in meta_labels:
             self.assertTrue(lbl.wordWrap(), f'Label should wrap: {lbl.text()}')
             self.assertEqual(lbl.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Ignored)
+        self.assertFalse(cdlg.tech_details.is_expanded())
+        self.assertFalse(cdlg.tech_details.content_box.isVisible())
+        self.assertIn('SHA-256 original:', cdlg.tech_details.details_text())
         self.assertLessEqual(cdlg.width(), 520)
 
     def test_shortcuts_and_named_tab_routing(self) -> None:
@@ -359,11 +362,12 @@ class UiAccessibilityLayoutTests(unittest.TestCase):
         ):
             win = self._make_window()
             self.assertIs(win.lbl_status_filter.buddy(), win.cmb_status)
-            self.assertIs(win.lbl_date_filter.buddy(), win.txt_date)
+            self.assertIs(win.lbl_date_filter.buddy(), win.date_filter_edit)
 
             controls = [
                 win.cmb_status,
-                win.txt_date,
+                win.chk_date_filter,
+                win.date_filter_edit,
                 win.btn_filter,
                 win.btn_prev_page,
                 win.lbl_page,

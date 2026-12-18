@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from PySide6.QtCore import QDate
 from PySide6.QtGui import QAction, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -739,17 +740,26 @@ class UiSmokeTests(unittest.TestCase):
             win.btn_banner_action.click()
         login_mock.assert_called_once()
 
-        # 4) Validação de data AAAA-MM-DD no Histórico e botão Limpar filtros
+        # 4) Filtro de data localizado (dd/MM/yyyy) no Histórico e botão Limpar filtros
         win.tabs.setCurrentIndex(2)
-        win.txt_date.setText('2026-99-99')
+        self.assertEqual(win.date_filter_edit.displayFormat(), 'dd/MM/yyyy')
+        self.assertTrue(win.date_filter_edit.calendarPopup())
+        self.assertFalse(win.chk_date_filter.isChecked())
+        self.assertFalse(win.date_filter_edit.isEnabled())
+
+        win.chk_date_filter.setChecked(True)
+        self.assertTrue(win.date_filter_edit.isEnabled())
+        win.date_filter_edit.setDate(QDate(2026, 12, 2))
+        self.assertEqual(win._selected_history_date_iso(), '2026-12-02')
         win.btn_filter.click()
         self.app.processEvents()
-        self.assertTrue(win.lbl_history_filter_error.isVisible())
-        self.assertIn('AAAA-MM-DD', win.lbl_history_filter_error.text())
+        self.assertFalse(win.lbl_history_filter_error.isVisible())
 
         win.btn_clear_filters.click()
         self.app.processEvents()
-        self.assertEqual(win.txt_date.text(), '')
+        self.assertFalse(win.chk_date_filter.isChecked())
+        self.assertFalse(win.date_filter_edit.isEnabled())
+        self.assertEqual(win._selected_history_date_iso(), '')
         self.assertFalse(win.lbl_history_filter_error.isVisible())
 
         # 5) Motivo exato de btn_publish desabilitado quando vídeo horizontal precisa de enquadramento

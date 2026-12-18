@@ -211,7 +211,7 @@ class UiControllerTests(unittest.TestCase):
                 win.config_tab.chk_drive,
                 win.config_tab.ed_remote,
                 win.config_tab.ed_time,
-                win.config_tab.ed_tz,
+                win.config_tab.cmb_tz,
                 win.config_tab.ed_pwd,
                 win.config_tab.btn_save,
                 win.config_tab.btn_revert,
@@ -272,7 +272,7 @@ class UiControllerTests(unittest.TestCase):
             self.app.processEvents()
             self.assertTrue(win._busy)
             self.assertFalse(win.config_tab.ed_user.isEnabled())
-            self.assertFalse(win.config_tab.ed_tz.isEnabled())
+            self.assertFalse(win.config_tab.cmb_tz.isEnabled())
             self.assertFalse(win.config_tab.chk_drive.isEnabled())
             self.assertFalse(win.btn_sync.isEnabled())
             self.assertFalse(tray_actions['sync'].isEnabled())

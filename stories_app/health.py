@@ -30,6 +30,14 @@ class CheckResult:
     fix: str = ''
     tab: str = ''  # aba onde o ajuste é feito: 'config' | ''
     action: str = ''  # conserto que o app faz sozinho: install:<tool> | drive_auth | login | sync
+    technical_detail: str = ''
+
+
+_TOOL_LABELS: dict[str, str] = {
+    'ffmpeg': 'Processador de vídeo',
+    'ffprobe': 'Leitor de vídeo',
+    'rclone': 'Conector do Google Drive',
+}
 
 
 def _r(id_: str, label: str, ok: bool, detail_ok: str = '', fix: str = '', *, fail_status: str = FAIL, tab: str = '') -> CheckResult:
@@ -54,18 +62,25 @@ def run_offline_checks(
     settings = ss.read_settings(env_path)
     errors = ss.validate(settings)
 
-    res.append(_r('env', 'Arquivo de configuração (.env)', env_path.is_file(),
-                  'Encontrado.', 'Abra a aba Configuração, preencha e salve.', tab='config'))
+    res.append(_r('env', 'Configuração salva', env_path.is_file(),
+                  'Encontrada.', 'Abra a aba Configuração, preencha e salve.', tab='config'))
     for key, label, hint in (
         ('IG_USERNAME', 'Usuário do Instagram', 'Informe o usuário na aba Configuração.'),
         ('POST_TIME', 'Horário de publicação', 'Use HH:MM na aba Configuração.'),
-        ('TIMEZONE', 'Fuso horário', 'Use um fuso válido, como America/Sao_Paulo.'),
+        ('TIMEZONE', 'Fuso horário', 'Escolha um fuso horário válido na aba Configuração.'),
     ):
         if key in errors:
             res.append(CheckResult(key.lower(), label, FAIL, errors[key], hint, 'config'))
         else:
             val = settings[key]
-            res.append(CheckResult(key.lower(), label, OK, val if key != 'IG_USERNAME' else '@' + val))
+            if key == 'IG_USERNAME':
+                res.append(CheckResult(key.lower(), label, OK, '@' + val))
+            elif key == 'TIMEZONE':
+                friendly = ss.timezone_label(val)
+                tech = f'Identificador do fuso: {val}' if friendly != val else ''
+                res.append(CheckResult(key.lower(), label, OK, friendly, technical_detail=tech))
+            else:
+                res.append(CheckResult(key.lower(), label, OK, val))
     if settings['DRIVE_ENABLED'] == 'true':
         if 'DRIVE_REMOTE' in errors:
             res.append(CheckResult('drive_remote', 'Pasta do Google Drive', FAIL, errors['DRIVE_REMOTE'],
@@ -76,28 +91,53 @@ def run_offline_checks(
         res.append(CheckResult('drive_remote', 'Pasta do Google Drive', SKIP, 'Sincronização desligada (usa só o cache local).'))
 
     if settings['TIMEZONE'] != 'America/Sao_Paulo' and 'TIMEZONE' not in errors:
-        res.append(CheckResult('tz_contract', 'Fuso do contrato', WARN,
-                               f'O app foi desenhado para America/Sao_Paulo; está em {settings["TIMEZONE"]}.',
-                               'Volte para America/Sao_Paulo se a conta e o dia de publicação seguem Brasília.', 'config'))
+        tz_friendly = ss.timezone_label(settings['TIMEZONE'])
+        res.append(CheckResult(
+            'tz_contract',
+            'Fuso horário diferente de Brasília',
+            WARN,
+            f'O fuso configurado está em {tz_friendly}.',
+            'Volte para Brasília / São Paulo se sua conta segue o horário de Brasília.',
+            'config',
+            technical_detail=f'Fuso configurado: {settings["TIMEZONE"]} (padrão: America/Sao_Paulo)',
+        ))
 
     for tool, needed in (('ffmpeg', True), ('ffprobe', True), ('rclone', settings['DRIVE_ENABLED'] == 'true')):
+        tool_label = _TOOL_LABELS.get(tool, tool)
         found = which(tool)
         if found:
-            res.append(CheckResult(f'bin_{tool}', f'{tool} instalado', OK, 'No PATH.'))
+            res.append(CheckResult(
+                f'bin_{tool}',
+                tool_label,
+                OK,
+                'Instalado e pronto para uso.',
+                technical_detail=f'Ferramenta: {tool} ({found})',
+            ))
         else:
-            res.append(CheckResult(f'bin_{tool}', f'{tool} instalado', FAIL if needed else SKIP,
-                                   '' if needed else 'Não necessário com o Drive desligado.',
-                                   'Não encontrado. Clique em Instalar para baixar e configurar sozinho.' if needed else '',
-                                   action=f'install:{tool}' if needed else ''))
+            res.append(CheckResult(
+                f'bin_{tool}',
+                tool_label,
+                FAIL if needed else SKIP,
+                '' if needed else 'Não necessário com o Google Drive desligado.',
+                'Não encontrado. Clique em Instalar para baixar e configurar automaticamente.' if needed else '',
+                action=f'install:{tool}' if needed else '',
+                technical_detail=f'Ferramenta necessária: {tool}' if needed else '',
+            ))
 
     try:
         import filelock  # noqa: F401
         import instagrapi  # noqa: F401
         import keyring  # noqa: F401
-        res.append(CheckResult('deps', 'Bibliotecas Python', OK, 'Presentes.'))
+        res.append(CheckResult('deps', 'Componentes internos do aplicativo', OK, 'Presentes.'))
     except ImportError as exc:
-        res.append(CheckResult('deps', 'Bibliotecas Python', FAIL, sanitize_text(str(exc)),
-                               'Reinstale pelo pacote oficial ou rode pip install -r requirements.txt.'))
+        res.append(CheckResult(
+            'deps',
+            'Componentes internos do aplicativo',
+            FAIL,
+            'Faltam componentes necessários para o aplicativo funcionar.',
+            'Reinstale pelo pacote oficial do aplicativo.',
+            technical_detail=f'{sanitize_text(str(exc))}\nComando técnico: pip install -r requirements.txt',
+        ))
 
     for dir_id, label, path in (('dir_cache', 'Pasta do cache de vídeos', video_dir), ('dir_state', 'Pasta de estado', state_dir)):
         res.append(_writable(dir_id, label, path))
@@ -156,8 +196,14 @@ def _db_check(db_path: Path, *, deep: bool = False) -> CheckResult:
             conn.close()
         if result == 'ok':
             return CheckResult(id_, label, OK, 'Íntegro.' if deep else 'Abre e responde.')
-        return CheckResult(id_, label, FAIL, 'Verificação de integridade falhou.',
-                           'Feche o app, restaure o último backup em backups/ (scripts/backup_sqlite.ps1 gera backups).')
+        return CheckResult(
+            id_,
+            label,
+            FAIL,
+            'Verificação de integridade falhou.',
+            'Feche o aplicativo e restaure o último backup na pasta backups.',
+            technical_detail='Script de backup: scripts/backup_sqlite.ps1',
+        )
     except sqlite3.Error as exc:
         return CheckResult(id_, label, FAIL, sanitize_text(str(exc)),
                            'Se outro processo está usando, tente de novo; senão restaure o backup em backups/.')
@@ -187,15 +233,21 @@ def _schedule_check(inspector: Callable[[], dict]) -> CheckResult:
                            action='register_task')
     if not info.get('enabled', True):
         return CheckResult('schedule', 'Tarefa agendada do Windows', FAIL, 'Existe, mas está desativada.',
-                           'Clique em Ativar agendamento para reativar a tarefa InstagramStoriesPessoal.',
+                           'Clique em Ativar agendamento para reativar a publicação diária.',
                            action='register_task')
     if info.get('timezone_mismatch'):
         return CheckResult('schedule', 'Tarefa agendada do Windows', WARN, 'Ativa, mas o fuso do Windows difere do configurado.',
                            'Ajuste o fuso do Windows ou confirme o horário da tarefa.')
     last = info.get('last_result')
     if last not in (None, 0, 267011):  # 267011 = ainda não executou
-        return CheckResult('schedule', 'Tarefa agendada do Windows', WARN, f'Ativa; última execução terminou com código {last}.',
-                           'Veja logs/ e a aba Histórico para entender a última falha.')
+        return CheckResult(
+            'schedule',
+            'Tarefa agendada do Windows',
+            WARN,
+            'Ativa, mas a última execução terminou com erro.',
+            'Veja a aba Histórico para entender a última falha.',
+            technical_detail=f'Código de saída do Agendador do Windows: {last} (consulte logs/)',
+        )
     return CheckResult('schedule', 'Tarefa agendada do Windows', OK, 'Registrada e ativa.')
 
 
@@ -210,16 +262,50 @@ def run_active_checks(
 ) -> list[CheckResult]:
     res: list[CheckResult] = []
     for tool in ('ffmpeg', 'ffprobe'):
+        tool_label = _TOOL_LABELS.get(tool, tool)
         if not which(tool):
-            res.append(CheckResult(f'run_{tool}', f'{tool} executa', FAIL, '', f'Instale {tool}.', action=f'install:{tool}'))
+            res.append(CheckResult(
+                f'run_{tool}',
+                f'Teste do {tool_label.lower()}',
+                FAIL,
+                '',
+                'Clique em Instalar para baixar e configurar automaticamente.',
+                action=f'install:{tool}',
+                technical_detail=f'Ferramenta ausente: {tool}',
+            ))
             continue
         try:
             p = run([tool, '-version'], capture_output=True, text=True, timeout=20)
-            res.append(CheckResult(f'run_{tool}', f'{tool} executa', OK if p.returncode == 0 else FAIL,
-                                   (p.stdout or '').splitlines()[0][:80] if p.returncode == 0 else '',
-                                   '' if p.returncode == 0 else f'Reinstale {tool}.'))
+            first_line = (p.stdout or '').splitlines()[0][:120] if (p.stdout or '').splitlines() else ''
+            if p.returncode == 0:
+                res.append(CheckResult(
+                    f'run_{tool}',
+                    f'Teste do {tool_label.lower()}',
+                    OK,
+                    'Funcionando corretamente.',
+                    technical_detail=first_line,
+                ))
+            else:
+                err_line = sanitize_text((p.stderr or p.stdout or '')[:160])
+                res.append(CheckResult(
+                    f'run_{tool}',
+                    f'Teste do {tool_label.lower()}',
+                    FAIL,
+                    'A ferramenta não respondeu como esperado.',
+                    'Reinstale a ferramenta pelo botão Instalar.',
+                    action=f'install:{tool}',
+                    technical_detail=f'{tool} retornou código {p.returncode}' + (f': {err_line}' if err_line else ''),
+                ))
         except (OSError, subprocess.TimeoutExpired) as exc:
-            res.append(CheckResult(f'run_{tool}', f'{tool} executa', FAIL, sanitize_text(str(exc)), f'Reinstale {tool}.'))
+            res.append(CheckResult(
+                f'run_{tool}',
+                f'Teste do {tool_label.lower()}',
+                FAIL,
+                'Não foi possível executar a ferramenta de vídeo.',
+                'Reinstale a ferramenta pelo botão Instalar.',
+                action=f'install:{tool}',
+                technical_detail=f'{tool}: {sanitize_text(str(exc))}',
+            ))
 
     sample = None
     try:
@@ -230,19 +316,40 @@ def run_active_checks(
         try:
             p = run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,width,height',
                      '-of', 'csv=p=0', str(sample)], capture_output=True, text=True, timeout=30)
-            ok = p.returncode == 0 and bool((p.stdout or '').strip())
-            res.append(CheckResult('probe_sample', 'Leitura de um vídeo do cache', OK if ok else FAIL,
-                                   (p.stdout or '').strip()[:60] if ok else '',
-                                   '' if ok else 'O arquivo do cache não abre. Atualize a fila para baixar de novo.'))
+            stream_info = (p.stdout or '').strip()[:80]
+            ok = p.returncode == 0 and bool(stream_info)
+            res.append(CheckResult(
+                'probe_sample',
+                'Leitura de um vídeo do cache',
+                OK if ok else FAIL,
+                'Vídeo do cache lido com sucesso.' if ok else 'Não foi possível ler o vídeo de teste.',
+                '' if ok else 'O arquivo do cache não abre. Atualize a fila para baixar de novo.',
+                technical_detail=f'Arquivo: {sample.name} · Fluxo: {stream_info}' if ok else sanitize_text((p.stderr or '')[:160]),
+            ))
         except (OSError, subprocess.TimeoutExpired) as exc:
-            res.append(CheckResult('probe_sample', 'Leitura de um vídeo do cache', FAIL, sanitize_text(str(exc)), 'Atualize a fila.'))
+            res.append(CheckResult(
+                'probe_sample',
+                'Leitura de um vídeo do cache',
+                FAIL,
+                'Não foi possível ler o vídeo de teste.',
+                'Atualize a fila.',
+                technical_detail=sanitize_text(str(exc)),
+            ))
     else:
         res.append(CheckResult('probe_sample', 'Leitura de um vídeo do cache', SKIP, 'Sem vídeo no cache para testar.'))
 
     if settings.get('DRIVE_ENABLED') != 'true':
         res.append(CheckResult('drive_list', 'Acesso à pasta do Drive', SKIP, 'Sincronização desligada.'))
     elif not which('rclone'):
-        res.append(CheckResult('drive_list', 'Acesso à pasta do Drive', FAIL, '', 'Instale o rclone.', action='install:rclone'))
+        res.append(CheckResult(
+            'drive_list',
+            'Acesso à pasta do Drive',
+            FAIL,
+            '',
+            'Instale o conector do Google Drive para sincronizar vídeos.',
+            action='install:rclone',
+            technical_detail='Ferramenta ausente: rclone',
+        ))
     else:
         try:
             p = run(['rclone', 'lsf', settings['DRIVE_REMOTE'], '--files-only', '--include', '*.mp4', '--include', '*.MP4',
@@ -256,11 +363,20 @@ def run_active_checks(
                 _code, msg = classify_error('falha no rclone ' + (p.stderr or '')[-300:])
                 res.append(CheckResult('drive_list', 'Acesso à pasta do Drive', FAIL, msg,
                                        'Clique em Conectar Drive para autorizar de novo no navegador (somente leitura).',
-                                       action='drive_auth'))
+                                       action='drive_auth',
+                                       technical_detail=sanitize_text((p.stderr or '')[-200:])))
         except subprocess.TimeoutExpired:
             res.append(CheckResult('drive_list', 'Acesso à pasta do Drive', FAIL, 'Tempo esgotado (45 s).', 'Verifique a internet e tente de novo.'))
         except OSError as exc:
-            res.append(CheckResult('drive_list', 'Acesso à pasta do Drive', FAIL, sanitize_text(str(exc)), 'Reinstale o rclone.'))
+            res.append(CheckResult(
+                'drive_list',
+                'Acesso à pasta do Drive',
+                FAIL,
+                'Não foi possível acessar o Google Drive.',
+                'Reinstale o conector do Google Drive.',
+                action='install:rclone',
+                technical_detail=sanitize_text(str(exc)),
+            ))
     return res
 
 
@@ -378,7 +494,7 @@ class HealthService:
         if not self.enable_active:
             return False, 'Indisponível no modo de demonstração.'
         if not self.which('rclone'):
-            return False, 'Instale o rclone primeiro.'
+            return False, 'Instale o conector do Google Drive primeiro.'
         return tools.connect_drive(
             self.settings()['DRIVE_REMOTE'],
             run=self.runner,
