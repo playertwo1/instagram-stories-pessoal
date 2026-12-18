@@ -253,6 +253,15 @@ QProgressBar {{
 }}
 QProgressBar::chunk {{ background-color: {c['primary']}; border-radius: 4px; }}
 
+QSlider {{
+    border: 2px solid transparent;
+    border-radius: 6px;
+    padding: 2px 0;
+}}
+QSlider:focus {{
+    outline: none;
+    border: 2px solid {c['primary']};
+}}
 QSlider::groove:horizontal {{
     height: 6px;
     background-color: {c['border']};
@@ -275,6 +284,10 @@ QSlider::handle:horizontal {{
     border: 2px solid {c['surface']};
 }}
 QSlider::handle:horizontal:hover {{ background-color: {c['primary_hover']}; }}
+QSlider::handle:horizontal:focus {{
+    background-color: {c['primary_hover']};
+    border: 2px solid {c['primary']};
+}}
 QSlider::handle:horizontal:disabled {{ background-color: {c['text_muted']}; }}
 QSlider::sub-page:horizontal:disabled {{ background-color: {c['surface_hover']}; }}
 

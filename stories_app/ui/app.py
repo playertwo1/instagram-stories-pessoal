@@ -1304,24 +1304,26 @@ class MainWindow(QMainWindow):
                 )
                 self._tray.showMessage(notif['title'], notif['body'], icon_type, 8000)
 
+    @staticmethod
+    def _badge_colors_for_tray_state(state: str) -> tuple[str, str]:
+        if state == 'needs_attention':
+            return PALETTE['attention'], PALETTE['attention_bg']
+        if state == 'paused':
+            return PALETTE['paused'], PALETTE['paused_bg']
+        if state in ('no_videos', 'offline'):
+            return PALETTE['text_secondary'], PALETTE['surface_alt']
+        if state == 'publishing':
+            return PALETTE['scheduled'], PALETTE['scheduled_bg']
+        return PALETTE['success'], PALETTE['success_bg']
+
     def _set_status_pill(self, label: str, fg: str, bg: str) -> None:
-        self.lbl_status_pill.setText(label)
-        self.lbl_status_pill.setStyleSheet(
-            f'background-color: {bg}; color: {fg}; border-radius: 7px; padding: 4px 10px; font-weight: 700;'
-        )
+        update_badge(self.lbl_status_pill, label, fg, bg)
 
     def _update_status_badge(self, snap: dict) -> None:
         state = snap.get('tray_state', 'ready')
         label = snap.get('tray_label', 'Pronto')
-        if state == 'needs_attention':
-            fg, bg = PALETTE['attention'], PALETTE['attention_bg']
-        elif state == 'paused':
-            fg, bg = PALETTE['paused'], PALETTE['paused_bg']
-        elif state in ('no_videos', 'offline'):
-            fg, bg = PALETTE['text_secondary'], PALETTE['surface_alt']
-        else:
-            fg, bg = PALETTE['success'], PALETTE['success_bg']
-        update_badge(self.lbl_status_pill, label, fg, bg)
+        fg, bg = self._badge_colors_for_tray_state(state)
+        self._set_status_pill(label, fg, bg)
 
     @staticmethod
     def _set_button_primary(btn: QPushButton, is_primary: bool) -> None:
@@ -1548,7 +1550,11 @@ class MainWindow(QMainWindow):
             self.lbl_thumb.setPixmap(QPixmap())
             self.lbl_thumb.setText('Sem vídeo')
             self.lbl_duration.setText('')
-            self.lbl_next_badge.setText('FILA')
+            empty_state = snap.get('tray_state') or 'no_videos'
+            if empty_state == 'ready':
+                empty_state = 'no_videos'
+            fg, bg = self._badge_colors_for_tray_state(empty_state)
+            update_badge(self.lbl_next_badge, 'FILA', fg, bg)
             empty_msg = (snap.get('queue') or {}).get('empty_message') or 'Nenhum vídeo elegível'
             self.lbl_next_title.setText(empty_msg)
             self.lbl_next_account.setText(f'Conta de destino: @{snap.get("account", "")}')
@@ -1586,7 +1592,8 @@ class MainWindow(QMainWindow):
         mc = cand['media_check']
         dur = mc.get('duration') or 0.0
         self.lbl_duration.setText(f'00:{int(dur):02d}' if dur < 60 else f'{int(dur)}s')
-        self.lbl_next_badge.setText(snap.get('tray_label', 'PRÓXIMO').upper())
+        fg, bg = self._badge_colors_for_tray_state(snap.get('tray_state', 'ready'))
+        update_badge(self.lbl_next_badge, snap.get('tray_label', 'PRÓXIMO').upper(), fg, bg)
         self.lbl_next_title.setText(cand['filename'])
         self.lbl_next_account.setText(f'Conta de destino  @{cand["account"]}')
         self.lbl_next_pos.setText(f'Vídeo {cand["position"]} de {cand["total_in_cycle"]}  ·  Rodada {cand["cycle_id"]}')
