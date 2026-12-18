@@ -490,8 +490,7 @@ class UiSmokeTests(unittest.TestCase):
         self._pump_until(lambda: cfg.ed_user.text() == 'conta_demo')
         cfg.ed_time.setText('11:30')
 
-        info_msgs: list[str] = []
-        with patch.object(QMessageBox, 'information', side_effect=lambda *args: info_msgs.append(str(args[2]))):
+        with patch.object(QMessageBox, 'information') as info_mock:
             cfg._save()
             # _save retorna imediatamente sem travar a thread principal enquanto task_time_fn roda
             self.assertTrue(entered.wait(timeout=3))
@@ -499,11 +498,12 @@ class UiSmokeTests(unittest.TestCase):
             self.assertTrue(cfg.progress_bar.isVisible())
             self.assertFalse(cfg.btn_save.isEnabled())
             gate.set()
-            self._pump_until(lambda: not cfg.progress_bar.isVisible() and len(info_msgs) == 1)
+            self._pump_until(lambda: not cfg.progress_bar.isVisible() and cfg.lbl_feedback.isVisible())
 
+        info_mock.assert_not_called()
         self.assertEqual(seen_times, ['11:30'])
-        self.assertTrue(cfg.btn_save.isEnabled())
-        self.assertIn('11:30', info_msgs[0])
+        self.assertFalse(cfg.btn_save.isEnabled())
+        self.assertIn('11:30', cfg.lbl_feedback.text())
 
         # Guardar senha pela primeira vez e depois atualizar mostram confirmação explícita
         cfg.ed_pwd.setText('senha-inicial')
