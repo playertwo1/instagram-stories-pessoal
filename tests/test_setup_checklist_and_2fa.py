@@ -168,6 +168,9 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
                 schedule_inspector=lambda: {'supported': True, 'exists': False, 'enabled': False},
             )
             cfg = ConfigTab(svc)
+            self.addCleanup(cfg.wait)
+            cfg.wait()
+            self.app.processEvents()
             # Campo de senha já está habilitado desde o início
             self.assertTrue(cfg.ed_pwd.isEnabled())
             cfg.ed_user.setText('minha_conta')
@@ -177,6 +180,7 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
 
             with patch.object(QMessageBox, 'information') as info_mock:
                 cfg._save()
+                self._pump_until(lambda: not cfg._saving and not cfg.lbl_feedback.isHidden())
 
             info_mock.assert_not_called()
             self.assertEqual(svc.settings()['IG_USERNAME'], 'minha_conta')
