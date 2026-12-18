@@ -131,6 +131,9 @@ class UiAccessibilityLayoutTests(unittest.TestCase):
         self.assertRegex(APP_QSS, r'QTabBar::tab\s*\{[^}]*border:\s*2px solid transparent;[^}]*padding:\s*5px 14px;')
         self.assertRegex(APP_QSS, r'QCheckBox,\s*QRadioButton\s*\{[^}]*border:\s*2px solid transparent;')
         self.assertRegex(APP_QSS, r'QCheckBox:focus,\s*QRadioButton:focus\s*\{[^}]*border:\s*2px solid ')
+        self.assertRegex(APP_QSS, r'QSlider\s*\{[^}]*border:\s*2px solid transparent;')
+        self.assertRegex(APP_QSS, r'QSlider:focus\s*\{[^}]*border:\s*2px solid ')
+        self.assertRegex(APP_QSS, r'QSlider::handle:horizontal:focus\s*\{[^}]*border:\s*2px solid ')
 
         with (
             patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
@@ -171,6 +174,14 @@ class UiAccessibilityLayoutTests(unittest.TestCase):
             rb.setFocus(Qt.FocusReason.TabFocusReason)
             self.app.processEvents()
             self.assertEqual(before, rb.size())
+
+        # Enabled QSlider inside FramingDialog also has zero geometry shift on focus
+        fdlg.rb_fill.setChecked(True)
+        self.app.processEvents()
+        slider_before = fdlg.offset_slider.size()
+        fdlg.offset_slider.setFocus(Qt.FocusReason.TabFocusReason)
+        self.app.processEvents()
+        self.assertEqual(slider_before, fdlg.offset_slider.size())
 
     def test_mainwindow_wrapping_and_footer_at_min_size(self) -> None:
         with (

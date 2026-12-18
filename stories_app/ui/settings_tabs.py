@@ -297,14 +297,19 @@ class ConfigTab(QWidget):
             if isinstance(result, tuple) and len(result) == 2
             else (False, str(result))
         )
-        msg = base_msg + (
-            f' {detail}'
-            if ok
-            else f' Não consegui mudar o horário da tarefa agendada ({detail}). '
-            f'Use Ativar agendamento para atualizar InstagramStoriesPessoal para {new_time}.'
-        )
-        self._show_feedback(msg)
-        QMessageBox.information(self, 'Configuração salva', msg)
+        if ok:
+            msg = f'{base_msg} {detail}'
+            self._show_error('')
+            self._show_feedback(msg)
+            QMessageBox.information(self, 'Configuração salva', msg)
+        else:
+            msg = (
+                f'{base_msg} Não consegui mudar o horário da tarefa agendada ({detail}). '
+                f'Use Ativar agendamento para atualizar InstagramStoriesPessoal para {new_time}.'
+            )
+            self._show_feedback('')
+            self._show_error(msg)
+            QMessageBox.warning(self, 'Configuração salva', msg)
 
     def _on_task_time_failed(self, detail: str, new_time: str, base_msg: str) -> None:
         self._set_saving_schedule(False)
@@ -316,7 +321,8 @@ class ConfigTab(QWidget):
             f'{base_msg} Não consegui mudar o horário da tarefa agendada ({detail}). '
             f'Use Ativar agendamento para atualizar InstagramStoriesPessoal para {new_time}.'
         )
-        self._show_feedback(msg)
+        self._show_feedback('')
+        self._show_error(msg)
         QMessageBox.warning(self, 'Configuração salva', msg)
 
     def wait(self) -> None:
@@ -403,13 +409,18 @@ class DiagnosticsTab(QWidget):
         self.btn_run.clicked.connect(self.run_all)
         self.btn_login.clicked.connect(self._ask_login)
 
+    _SUMMARY_BASE_STYLE = 'font-size: 12pt; font-weight: 600; padding: 4px 2px;'
+
     # -- execução -------------------------------------------------------------------------
+    def _reset_summary_style(self) -> None:
+        self.summary.setStyleSheet(self._SUMMARY_BASE_STYLE)
+
     def _set_running(
         self,
         running: bool,
         *,
         status_text: str = '',
-        cancellable: bool = True,
+        cancellable: bool = False,
     ) -> None:
         self._running = running
         self.btn_run.setEnabled(not running)
@@ -431,13 +442,15 @@ class DiagnosticsTab(QWidget):
         on_done: Callable[[object], None],
         *,
         status_text: str = '',
-        cancellable: bool = True,
+        cancellable: bool = False,
         cancel_event: threading.Event | None = None,
     ) -> None:
         if self._worker is not None and self._worker.isRunning():
             return
-        self._cancel_event = cancel_event if cancel_event is not None else threading.Event()
-        self._set_running(True, status_text=status_text, cancellable=cancellable)
+        can_cancel = bool(cancellable and cancel_event is not None)
+        self._cancel_event = cancel_event if can_cancel else None
+        self._reset_summary_style()
+        self._set_running(True, status_text=status_text, cancellable=can_cancel)
         w = _Worker(fn)
         self._on_done = on_done
         w.done.connect(self._worker_done)
@@ -453,6 +466,7 @@ class DiagnosticsTab(QWidget):
         if self._cancel_event is not None:
             self._cancel_event.set()
         self.progress_bar.set_canceling('Cancelando operação…')
+        self._reset_summary_style()
         self.summary.setText('Cancelando operação…')
 
     def _worker_done(self, result: object) -> None:

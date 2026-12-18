@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtGui import QImage
+from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
@@ -22,8 +22,8 @@ from stories_app.engine import Clock
 from stories_app.framing import FramedCopyResult
 from stories_app.ui.app import AppBackend, MainWindow
 from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
-from stories_app.ui.theme import APP_QSS
-from stories_app.ui.widgets import PauseDialog, ResolveAttemptDialog
+from stories_app.ui.theme import APP_QSS, PALETTE
+from stories_app.ui.widgets import FramingDialog, PauseDialog, ResolveAttemptDialog
 
 TZ = ZoneInfo('America/Sao_Paulo')
 
@@ -461,6 +461,304 @@ class AsyncUiWorkersTests(unittest.TestCase):
             win._apply_snapshot(stale_snap, None, None, request_id=req2)
             self.assertNotEqual(win.snapshot.get('headline'), 'STALE_HEADLINE')
             self.assertEqual(win.snapshot['history']['status_filter'], 'posted')
+            win.close()
+
+    def test_diagnostics_cancel_defaults_and_neutral_summary_reset(self) -> None:
+        svc = _make_health_service(self.base)
+        svc.save({
+            'IG_USERNAME': 'conta_demo',
+            'POST_TIME': '09:00',
+            'TIMEZONE': 'America/Sao_Paulo',
+            'DRIVE_ENABLED': 'false',
+            'DRIVE_REMOTE': '',
+        })
+        diag = DiagnosticsTab(svc)
+        self.addCleanup(diag.wait)
+        diag.show()
+
+        def _assert_neutral_summary() -> None:
+            ss = diag.summary.styleSheet()
+            self.assertNotIn(PALETTE['danger'], ss)
+            self.assertNotIn(PALETTE['success'], ss)
+            self.assertNotIn(PALETTE['attention'], ss)
+
+        def _seed_colored_summary() -> None:
+            diag.summary.setStyleSheet(
+                f'font-size: 12pt; font-weight: 600; padding: 4px 2px; color: {PALETTE["danger"]};'
+            )
+
+        # 1. Non-cancellable methods hide btn_cancel and reset summary color while running
+        non_cancellable_cases = [
+            ('run_all', 'offline', lambda: diag.run_all(), [health.CheckResult('ok', 'Ok', health.OK, 'ok')]),
+            ('run_offline', 'offline', lambda: diag.run_offline(), [health.CheckResult('ok', 'Ok', health.OK, 'ok')]),
+            ('register_task', 'register_task', lambda: diag.register_task(), (True, 'ok')),
+            ('_after_register_task', 'offline', lambda: diag._after_register_task((True, 'ok')), [health.CheckResult('ok', 'Ok', health.OK, 'ok')]),
+            ('run_login', 'login', lambda: diag.run_login(), health.CheckResult('ig_login', 'Login', health.OK, 'ok')),
+        ]
+        for name, target_attr, trigger, ret in non_cancellable_cases:
+            with self.subTest(method=name):
+                _seed_colored_summary()
+                entered = threading.Event()
+                release = threading.Event()
+
+                def _slow(*_a, _entered=entered, _release=release, _ret=ret, **_kw):
+                    _entered.set()
+                    _release.wait(timeout=5)
+                    return _ret
+
+                patch_ctx = [
+                    patch.object(svc, target_attr, side_effect=_slow),
+                    patch.object(svc, 'active', return_value=[]),
+                ]
+                if target_attr != 'offline':
+                    patch_ctx.append(
+                        patch.object(svc, 'offline', return_value=[health.CheckResult('ok', 'Ok', health.OK, 'ok')])
+                    )
+                with patch_ctx[0], patch_ctx[1]:
+                    if len(patch_ctx) == 3:
+                        patch_ctx[2].start()
+                    try:
+                        trigger()
+                        self.assertTrue(entered.wait(timeout=3))
+                        self.app.processEvents()
+                        self.assertTrue(diag.progress_bar.isVisible())
+                        self.assertFalse(diag.progress_bar.btn_cancel.isVisible())
+                        _assert_neutral_summary()
+                        release.set()
+                        self._pump_until(lambda: not diag.progress_bar.isVisible())
+                        diag.wait()
+                    finally:
+                        if len(patch_ctx) == 3:
+                            patch_ctx[2].stop()
+
+        # 2. Cancellable methods (install, connect_drive) show btn_cancel and set cancel_event
+        for name, target_attr, trigger in (
+            ('install', 'install_tool', lambda: diag.install('rclone')),
+            ('connect_drive', 'connect_drive', lambda: diag.connect_drive()),
+        ):
+            with self.subTest(cancellable_method=name):
+                _seed_colored_summary()
+                entered = threading.Event()
+                seen_events: list[threading.Event] = []
+
+                def _cancellable(*_a, cancel_event=None, _entered=entered, _seen=seen_events, **_kw):
+                    assert cancel_event is not None
+                    _seen.append(cancel_event)
+                    _entered.set()
+                    cancel_event.wait(timeout=5)
+                    return False, 'Cancelado'
+
+                with (
+                    patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes),
+                    patch.object(svc, target_attr, side_effect=_cancellable),
+                    patch.object(diag, 'show_help'),
+                ):
+                    trigger()
+                    self.assertTrue(entered.wait(timeout=3))
+                    self.app.processEvents()
+                    self.assertTrue(diag.progress_bar.isVisible())
+                    self.assertTrue(diag.progress_bar.btn_cancel.isVisible())
+                    _assert_neutral_summary()
+                    diag.progress_bar.btn_cancel.click()
+                    self._pump_until(lambda: not diag.progress_bar.isVisible())
+                    diag.wait()
+                    self.assertEqual(len(seen_events), 1)
+                    self.assertTrue(seen_events[0].is_set())
+
+        diag.close()
+
+    def test_config_tab_schedule_failures_route_to_danger_lbl_error(self) -> None:
+        svc = _make_health_service(self.base)
+        svc.save({
+            'IG_USERNAME': 'conta_demo',
+            'POST_TIME': '09:00',
+            'TIMEZONE': 'America/Sao_Paulo',
+            'DRIVE_ENABLED': 'false',
+            'DRIVE_REMOTE': '',
+        })
+        cfg = ConfigTab(svc, task_time_fn=lambda _t: (False, 'acesso negado'))
+        self.addCleanup(cfg.wait)
+        cfg.show()
+
+        # 1. task_time_fn returns (False, detail)
+        cfg.ed_time.setText('10:15')
+        warnings: list[str] = []
+        with patch.object(QMessageBox, 'warning', side_effect=lambda *args: warnings.append(str(args[2]))):
+            cfg._save()
+            self._pump_until(lambda: len(warnings) == 1)
+        self.assertTrue(cfg.lbl_error.isVisible())
+        self.assertIn(PALETTE['danger'], cfg.lbl_error.styleSheet())
+        self.assertIn('acesso negado', cfg.lbl_error.text())
+        self.assertFalse(cfg.lbl_feedback.isVisible())
+
+        # 2. task_time_fn raises exception -> _on_task_time_failed
+        cfg.task_time_fn = lambda _t: (_ for _ in ()).throw(RuntimeError('schtasks falhou'))
+        cfg.ed_time.setText('11:45')
+        with patch.object(QMessageBox, 'warning', side_effect=lambda *args: warnings.append(str(args[2]))):
+            cfg._save()
+            self._pump_until(lambda: len(warnings) == 2)
+        self.assertTrue(cfg.lbl_error.isVisible())
+        self.assertIn(PALETTE['danger'], cfg.lbl_error.styleSheet())
+        self.assertIn('schtasks falhou', cfg.lbl_error.text())
+        self.assertFalse(cfg.lbl_feedback.isVisible())
+        cfg.close()
+
+    def test_framing_dialog_render_locks_primary_button_and_cancel_failure_states(self) -> None:
+        opened: list[Path] = []
+        dlg = FramingDialog(
+            self.vdir / 'video_a.mp4',
+            'video_a.mp4',
+            'a' * 64,
+            {'width': 1280, 'height': 720, 'orientation': 'horizontal'},
+            QPixmap(160, 90),
+            out_dir=self.wdir / 'framed',
+            open_video_fn=opened.append,
+        )
+        self.addCleanup(dlg._stop_worker)
+        self.addCleanup(dlg.close)
+        dlg.show()
+        self.app.processEvents()
+
+        def _assert_single_primary(expected_primary) -> None:
+            names = [dlg.btn_render.objectName(), dlg.btn_apply.objectName()]
+            self.assertEqual(names.count('PrimaryButton'), 1, f'Expected single PrimaryButton, got {names}')
+            self.assertEqual(expected_primary.objectName(), 'PrimaryButton')
+
+        # Initial: btn_render is the sole PrimaryButton
+        _assert_single_primary(dlg.btn_render)
+        dlg.rb_fill.setChecked(True)
+        self.app.processEvents()
+        self.assertTrue(dlg.offset_slider.isEnabled())
+
+        fake_copy = FramedCopyResult(
+            original_sha256='a' * 64,
+            copy_path=self.wdir / 'framed' / 'copy.mp4',
+            copy_sha256='c' * 64,
+            mode='fill',
+            offset=0.0,
+            width=1080,
+            height=1920,
+            duration=8.0,
+            has_audio=True,
+        )
+
+        # 1. During render: controls locked; on done: controls restored & btn_apply promoted
+        entered = threading.Event()
+        release = threading.Event()
+
+        def _slow_render(*_a, **_kw):
+            entered.set()
+            release.wait(timeout=5)
+            return fake_copy
+
+        with patch('stories_app.ui.widgets.render_framed_copy', side_effect=_slow_render):
+            dlg._start_render()
+            self.assertTrue(entered.wait(timeout=3))
+            self.app.processEvents()
+            self.assertFalse(dlg.rb_fit.isEnabled())
+            self.assertFalse(dlg.rb_fill.isEnabled())
+            self.assertFalse(dlg.offset_slider.isEnabled())
+            self.assertFalse(dlg.btn_preview_copy.isEnabled())
+            self.assertTrue(dlg.btn_cancel_render.isVisible())
+            self.assertTrue(dlg.btn_cancel_render.isEnabled())
+            self.assertEqual(dlg.status_label.styleSheet(), '')
+            _assert_single_primary(dlg.btn_render)
+
+            release.set()
+            self._pump_until(lambda: dlg.result_copy is not None)
+
+        self.assertTrue(dlg.rb_fit.isEnabled())
+        self.assertTrue(dlg.rb_fill.isEnabled())
+        self.assertTrue(dlg.offset_slider.isEnabled())
+        self.assertTrue(dlg.btn_preview_copy.isEnabled())
+        self.assertTrue(dlg.btn_preview_copy.isVisible())
+        self.assertTrue(dlg.btn_apply.isEnabled())
+        _assert_single_primary(dlg.btn_apply)
+        self.assertIn(PALETTE['success'], dlg.status_label.styleSheet())
+
+        # 2. Control change demotes btn_apply, restores btn_render as PrimaryButton, resets status style
+        dlg.offset_slider.setValue(25)
+        self.app.processEvents()
+        self.assertIsNone(dlg.result_copy)
+        self.assertFalse(dlg.btn_apply.isEnabled())
+        _assert_single_primary(dlg.btn_render)
+        self.assertEqual(dlg.status_label.styleSheet(), '')
+
+        # 3. Cancel disables btn_cancel_render immediately, hides progress, resets status style;
+        #    failure hides progress, restores controls, and shows red danger text
+        entered2 = threading.Event()
+        release2 = threading.Event()
+
+        def _failing_render(*_a, cancel_event=None, **_kw):
+            entered2.set()
+            release2.wait(timeout=5)
+            raise RuntimeError('ffmpeg cancelado')
+
+        with patch('stories_app.ui.widgets.render_framed_copy', side_effect=_failing_render):
+            dlg._start_render()
+            self.assertTrue(entered2.wait(timeout=3))
+            self.app.processEvents()
+            dlg.btn_cancel_render.click()
+            self.app.processEvents()
+            self.assertFalse(dlg.btn_cancel_render.isEnabled())
+            self.assertFalse(dlg.progress.isVisible())
+            self.assertEqual(dlg.status_label.styleSheet(), '')
+
+            release2.set()
+            self._pump_until(lambda: dlg.btn_render.isEnabled())
+
+        self.assertFalse(dlg.progress.isVisible())
+        self.assertTrue(dlg.rb_fit.isEnabled())
+        self.assertTrue(dlg.rb_fill.isEnabled())
+        self.assertTrue(dlg.offset_slider.isEnabled())
+        self.assertTrue(dlg.btn_preview_copy.isEnabled())
+        self.assertFalse(dlg.btn_preview_copy.isVisible())
+        self.assertIn(PALETTE['danger'], dlg.status_label.styleSheet())
+        _assert_single_primary(dlg.btn_render)
+
+    def test_mainwindow_status_pill_and_next_badge_use_update_badge_semantic_colors(self) -> None:
+        backend = self._make_backend()
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+        ):
+            win = MainWindow(backend, tray_available=False)
+            self.addCleanup(win.shutdown_workers)
+            win.show()
+            self._pump_until(lambda: bool(win.snapshot))
+
+            # _set_status_pill delegates to update_badge (11px pill radius)
+            win._set_status_pill('Sincronizando', PALETTE['scheduled'], PALETTE['scheduled_bg'])
+            self.assertIn('border-radius: 11px;', win.lbl_status_pill.styleSheet())
+            self.assertIn(PALETTE['scheduled'], win.lbl_status_pill.styleSheet())
+
+            base_snap = dict(win.snapshot)
+            cases = [
+                ('ready', 'Pronto', PALETTE['success'], PALETTE['success_bg']),
+                ('paused', 'Pausado', PALETTE['paused'], PALETTE['paused_bg']),
+                ('needs_attention', 'Atenção', PALETTE['attention'], PALETTE['attention_bg']),
+            ]
+            for state, label, fg, bg in cases:
+                with self.subTest(tray_state=state):
+                    snap = dict(base_snap, tray_state=state, tray_label=label)
+                    win._update_status_badge(snap)
+                    win._update_next_tab(snap)
+                    for badge in (win.lbl_status_pill, win.lbl_next_badge):
+                        ss = badge.styleSheet()
+                        self.assertIn('border-radius: 11px;', ss)
+                        self.assertIn(fg, ss)
+                        self.assertIn(bg, ss)
+
+            # Empty queue uses neutral semantic colors via update_badge
+            empty_snap = dict(base_snap, next_candidate=None, tray_state='no_videos', tray_label='Sem vídeos')
+            win._update_status_badge(empty_snap)
+            win._update_next_tab(empty_snap)
+            for badge in (win.lbl_status_pill, win.lbl_next_badge):
+                ss = badge.styleSheet()
+                self.assertIn('border-radius: 11px;', ss)
+                self.assertIn(PALETTE['text_secondary'], ss)
+                self.assertIn(PALETTE['surface_alt'], ss)
+
             win.close()
 
 
