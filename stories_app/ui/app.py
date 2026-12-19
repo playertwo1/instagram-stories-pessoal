@@ -271,6 +271,7 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
         self.poll_timer.stop()
         self._startup_diag_timer.stop()
         self.banners.stop_timers()
+        self.history_tab.stop_timers()
         self._two_factor_bridge.cancel_pending()
         self.config_tab.wait()
         self.diag_tab.wait()

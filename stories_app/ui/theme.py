@@ -241,7 +241,7 @@ QComboBox, QLineEdit, QDateEdit {{
     selection-color: {c['primary_text']};
 }}
 QComboBox:focus, QLineEdit:focus, QDateEdit:focus {{ border: 2px solid {c['primary']}; }}
-QLineEdit:disabled {{ color: {c['text_muted']}; }}
+QComboBox:disabled, QLineEdit:disabled, QDateEdit:disabled {{ color: {c['text_muted']}; }}
 
 QProgressBar {{
     background-color: {c['surface_alt']};
@@ -359,6 +359,9 @@ QCheckBox, QRadioButton {{
 QCheckBox:focus, QRadioButton:focus {{
     outline: none;
     border: 2px solid {c['primary']};
+}}
+QCheckBox:disabled, QRadioButton:disabled {{
+    color: {c['text_muted']};
 }}
 {check}
 QToolTip {{
