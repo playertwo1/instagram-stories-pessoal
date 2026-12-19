@@ -358,11 +358,14 @@ class V1UiIntegrityTests(unittest.TestCase):
             win.cmb_status.setCurrentIndex(idx_posted)
             self._pump_until(lambda: win.snapshot['history']['status_filter'] == 'posted' and win.snapshot['history']['total'] == 6)
 
-            # Filtro por data (dd/MM/yyyy -> YYYY-MM-DD no backend)
+            # Filtro por data (dd/MM/yyyy -> YYYY-MM-DD no backend, aplicado automaticamente)
             win.chk_date_filter.setChecked(True)
             win.date_filter_edit.setDate(QDate(2026, 11, 3))
-            win.btn_filter.click()
-            self._pump_until(lambda: win.snapshot['history']['date_filter'] == '2026-11-03' and win.snapshot['history']['total'] == 1)
+            self._pump_until(
+                lambda: win.snapshot['history']['date_filter'] == '2026-11-03'
+                and win.snapshot['history']['total'] == 1
+                and win._history_worker is None
+            )
 
             # Estado 'Em envio' durante publicação
             with patch.object(ConfirmPublishDialog, 'exec', return_value=QDialog.DialogCode.Accepted):
