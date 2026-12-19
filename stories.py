@@ -29,7 +29,7 @@ from dotenv import load_dotenv
 ROOT = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
 load_dotenv(ROOT / '.env')
 # A bandeja abre no login com o PATH da sessão; ferramentas instaladas depois (winget) ficariam invisíveis.
-from stories_app import pipeline  # noqa: E402
+from stories_app import health, pipeline  # noqa: E402
 from stories_app.tools import hide_child_consoles as _hide_child_consoles  # noqa: E402
 from stories_app.tools import refresh_path as _refresh_tools_path  # noqa: E402
 
@@ -702,38 +702,49 @@ def media_check() -> bool:
     return okay
 
 
+_DOCTOR_STATUS_TAGS: dict[str, str] = {
+    health.OK: '[OK]    ',
+    health.WARN: '[AVISO] ',
+    health.FAIL: '[FALTA] ',
+    health.SKIP: '[PULADO]',
+}
+
+
+def _format_doctor_result(result: health.CheckResult) -> str:
+    tag = _DOCTOR_STATUS_TAGS.get(result.status, f'[{result.status.upper()}]')
+    if result.status in (health.OK, health.SKIP):
+        extra = result.detail
+    elif result.detail and result.fix:
+        extra = f'{result.detail} — {result.fix}'
+    else:
+        extra = result.detail or result.fix
+    suffix = f': {extra}' if extra else ''
+    return f'  {tag} {result.label}{suffix}'
+
+
 def doctor() -> bool:
     print('DIAGNÓSTICO LOCAL (não realiza publicações nem autenticação):')
-    checks = []
-    checks.append(('Windows (necessário para o ambiente de produção)', os.name == 'nt'))
-    checks.append(('.env existe', (ROOT / '.env').is_file()))
-    user = os.getenv('IG_USERNAME', '').strip()
-    checks.append(('Usuário do Instagram preenchido', bool(user) and user != 'SEU_USUARIO'))
-    checks.append(('Caminho Drive configurado', ':' in DRIVE_REMOTE and bool(DRIVE_REMOTE.split(':', 1)[1].strip())))
-    checks.append(('Fuso configurado', TIMEZONE == 'America/Sao_Paulo'))
-    for binary in ['rclone','ffmpeg','ffprobe']:
-        checks.append((binary + ' no PATH', shutil.which(binary) is not None))
-    try:
-        import dotenv  # noqa: F401
-        import filelock  # noqa: F401
-        import instagrapi  # noqa: F401
-        import keyring
-        import tzdata  # noqa: F401
-        checks.append(('Dependências Python instaladas', True))
-    except ImportError:
-        checks.append(('Dependências Python instaladas', False))
-    checks.append(('Pasta de cache pronta', VIDEO_DIR.is_dir()))
-    checks.append(('Diretório de estado pronto', STATE_DIR.is_dir()))
-    if os.name == 'nt' and user and user != 'SEU_USUARIO':
-        try:
-            import keyring
-            checks.append(('Senha no cofre do usuário atual', bool(keyring.get_password('InstagramStoriesPessoal', user))))
-        except Exception:  # noqa: BLE001  # diagnostic: keyring backend errors report missing password
-            checks.append(('Senha no cofre do usuário atual', False))
-    for name, ok in checks:
-        print(('  [OK]   ' if ok else '  [FALTA]') + ' ' + name)
+    results = [
+        health.CheckResult(
+            'os_windows',
+            'Windows (necessário para o ambiente de produção)',
+            health.OK if os.name == 'nt' else health.FAIL,
+            'Windows detectado.' if os.name == 'nt' else 'Sistema operacional atual não é Windows.',
+        ),
+        *health.run_offline_checks(
+            env_path=ROOT / '.env',
+            video_dir=VIDEO_DIR,
+            state_dir=STATE_DIR,
+            session_path=SESSION_PATH,
+            db_path=DB_PATH,
+            which=shutil.which,
+            schedule_inspector=None,
+        ),
+    ]
+    for result in results:
+        print(_format_doctor_result(result))
     print('Conta Google e Instagram exigem autorização humana; doctor NÃO as verifica.')
-    return all(ok for _,ok in checks)
+    return not any(result.status == health.FAIL for result in results)
 
 
 def main() -> None:
