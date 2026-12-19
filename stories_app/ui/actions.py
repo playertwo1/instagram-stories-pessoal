@@ -13,20 +13,20 @@ import stories
 from stories_app import health
 from stories_app.framing import FramedCopyResult, cleanup_abandoned_copies
 from stories_app.ui.controller import UIStateController, confirm_instagram_login
-from stories_app.ui.widgets import (
+from stories_app.ui.dialogs import (
     ConfirmPublishDialog,
-    FramingDialog,
     PauseDialog,
     ResolveAttemptDialog,
 )
+from stories_app.ui.framing_dialog import FramingDialog
 from stories_app.ui.workers import CallableWorker
 
 if TYPE_CHECKING:
     from PySide6.QtWidgets import QCheckBox
 
     from stories_app.ui.backend import AppBackend
+    from stories_app.ui.diagnostics_tab import DiagnosticsTab
     from stories_app.ui.next_tab import NextTab
-    from stories_app.ui.settings_tabs import DiagnosticsTab
     from stories_app.ui.workers import WorkerPool
 
 
