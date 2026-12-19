@@ -19,6 +19,7 @@ from stories_app.engine import (
     get_dashboard_snapshot,
     get_history_page,
     get_protected_framed_hashes,
+    get_tray_status_snapshot,
     publish_confirmed,
     resolve_attempt,
     set_pause_until,
@@ -97,6 +98,49 @@ class AppBackend:
         else:
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
+    def _tray_schedule_inspector(self) -> Callable[[], dict] | None:
+        cached = self._cached_schedule
+        if cached is not None:
+            cached_copy = dict(cached)
+
+            def _cached_provider() -> dict:
+                return dict(cached_copy)
+
+            return _cached_provider
+        if self.schedule_inspector is not None:
+            def _unknown_provider() -> dict:
+                return {
+                    'supported': os.name == 'nt',
+                    'task_name': 'InstagramStoriesPessoal',
+                    'exists': False,
+                    'enabled': False,
+                    'state': 'unknown',
+                    'last_run_at': None,
+                    'next_run_at': None,
+                    'last_result': None,
+                    'timezone_mismatch': False,
+                    'stale': True,
+                    'error': None,
+                }
+
+            return _unknown_provider
+        return None
+
+    def load_tray_status(self) -> tuple[dict, str | None, dict | None]:
+        """Carrega apenas o estado leve da bandeja e notificações (sem disco, .env, keyring ou histórico)."""
+        conn = self._connect()
+        try:
+            status = get_tray_status_snapshot(
+                conn,
+                clock=self.clock,
+                schedule_inspector=self._tray_schedule_inspector(),
+                allow_schedule_subprocess=False,
+            )
+            notif = IncidentTracker(conn, clock=self.clock).pending_notification(status)
+            return status, None, notif
+        finally:
+            conn.close()
+
     def load_snapshot(
         self,
         *,
@@ -107,30 +151,10 @@ class AppBackend:
         probe_media: bool = True,
         light_poll: bool = False,
     ) -> tuple[dict, str | None, dict | None]:
+        if light_poll:
+            return self.load_tray_status()
         conn = self._connect()
         try:
-            effective_probe = False if light_poll else probe_media
-            allow_schedule_subprocess = not light_poll
-            effective_schedule_inspector = self.schedule_inspector
-            if light_poll and self.schedule_inspector is not None:
-                cached = self._cached_schedule
-                if cached is not None:
-                    cached_copy = dict(cached)
-                    effective_schedule_inspector = lambda: dict(cached_copy)  # noqa: E731
-                else:
-                    effective_schedule_inspector = lambda: {  # noqa: E731
-                        'supported': os.name == 'nt',
-                        'task_name': 'InstagramStoriesPessoal',
-                        'exists': False,
-                        'enabled': False,
-                        'state': 'unknown',
-                        'last_run_at': None,
-                        'next_run_at': None,
-                        'last_result': None,
-                        'timezone_mismatch': False,
-                        'stale': True,
-                        'error': None,
-                    }
             snap = get_dashboard_snapshot(
                 conn,
                 page=page,
@@ -139,25 +163,24 @@ class AppBackend:
                 date_filter=date_filter,
                 video_dir=self.video_dir,
                 clock=self.clock,
-                schedule_inspector=effective_schedule_inspector,
-                probe_media=effective_probe,
-                allow_schedule_subprocess=allow_schedule_subprocess,
+                schedule_inspector=self.schedule_inspector,
+                probe_media=probe_media,
+                allow_schedule_subprocess=True,
                 session_path=self.session_path,
             )
-            if not light_poll and isinstance(snap.get('schedule'), dict):
+            if isinstance(snap.get('schedule'), dict):
                 self._cached_schedule = dict(snap['schedule'])
             thumb_file: str | None = None
-            if not light_poll:
-                cand = snap.get('next_candidate')
-                if cand and Path(cand['path']).is_file():
-                    target_thumb: Path | None = self.thumb_dir / f'{cand["sha256"][:16]}.jpg'
-                    if target_thumb is not None and not target_thumb.is_file():
-                        try:
-                            stories.make_thumbnail(Path(cand['path']), output_path=target_thumb)
-                        except (OSError, RuntimeError, subprocess.SubprocessError):
-                            target_thumb = None
-                    if target_thumb and target_thumb.is_file():
-                        thumb_file = str(target_thumb)
+            cand = snap.get('next_candidate')
+            if cand and Path(cand['path']).is_file():
+                target_thumb: Path | None = self.thumb_dir / f'{cand["sha256"][:16]}.jpg'
+                if target_thumb is not None and not target_thumb.is_file():
+                    try:
+                        stories.make_thumbnail(Path(cand['path']), output_path=target_thumb)
+                    except (OSError, RuntimeError, subprocess.SubprocessError):
+                        target_thumb = None
+                if target_thumb and target_thumb.is_file():
+                    thumb_file = str(target_thumb)
             notif = IncidentTracker(conn, clock=self.clock).pending_notification(snap)
             if not self.is_demo:
                 service = self.health_service
