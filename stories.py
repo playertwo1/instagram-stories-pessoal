@@ -172,6 +172,41 @@ def database(path: Path | None = None) -> sqlite3.Connection:
         ON attempts(observed_local_day)
         WHERE status = 'posted' AND observed_local_day IS NOT NULL
     ''')
+    secondary_indexes = (
+        '''
+        CREATE INDEX IF NOT EXISTS idx_cycles_open
+        ON cycles(id DESC)
+        WHERE completed_at IS NULL
+        ''',
+        '''
+        CREATE INDEX IF NOT EXISTS idx_cycle_items_cycle_pos
+        ON cycle_items(cycle_id, position)
+        ''',
+        '''
+        CREATE INDEX IF NOT EXISTS idx_cycle_items_cycle_status_pos
+        ON cycle_items(cycle_id, status, position)
+        ''',
+        '''
+        CREATE INDEX IF NOT EXISTS idx_attempts_status_id
+        ON attempts(status, id DESC)
+        ''',
+        '''
+        CREATE INDEX IF NOT EXISTS idx_attempts_eff_day_id
+        ON attempts(COALESCE(observed_local_day, local_day), id DESC)
+        ''',
+        '''
+        CREATE INDEX IF NOT EXISTS idx_attempts_posted_local_day
+        ON attempts(local_day, id DESC)
+        WHERE status = 'posted' AND observed_local_day IS NULL
+        ''',
+        '''
+        CREATE INDEX IF NOT EXISTS idx_attempts_posted_plausible_day
+        ON attempts(plausible_end_day, id DESC)
+        WHERE status = 'posted' AND observed_local_day IS NULL AND plausible_end_day IS NOT NULL
+        ''',
+    )
+    for index_ddl in secondary_indexes:
+        conn.execute(index_ddl)
     conn.commit()
     return conn
 
