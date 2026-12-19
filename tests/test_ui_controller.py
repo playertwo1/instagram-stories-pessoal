@@ -524,6 +524,42 @@ class UiControllerTests(unittest.TestCase):
                 fdlg._start_render()
             self.assertEqual(fdlg.status_label.styleSheet(), '')
 
+    def test_config_tab_normal_save_routes_to_shared_banner_and_hides_inline_feedback(self) -> None:
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+        ):
+            win, _ = self._make_window()
+            cfg = win.config_tab
+            win.show_tab('config')
+            self.app.processEvents()
+
+            # Ensure feedback banner starts hidden
+            win.feedback_banner.btn_dismiss.click()
+            self.assertFalse(win.feedback_banner.isVisible())
+
+            # Normal save (without changing schedule time) -> top feedback_banner, inline lbl_feedback hidden
+            cfg.ed_user.setText('conta_atualizada')
+            cfg._save()
+            self._pump_until(lambda: not win._busy and not cfg._saving)
+            self.assertTrue(win.feedback_banner.isVisible())
+            self.assertIn('Configuração salva.', win.feedback_banner.lbl_message.text())
+            self.assertFalse(cfg.lbl_feedback.isVisible())
+
+            # Unsaved username + password save -> banner confirms and lbl_pwd shows saved status
+            win.feedback_banner.btn_dismiss.click()
+            cfg.ed_user.setText('conta_pendente')
+            cfg.ed_pwd.setText('senha-segura')
+            self.assertTrue(cfg.btn_pwd.isEnabled())
+            cfg._save_password()
+            self._pump_until(lambda: not win._busy and not cfg._saving)
+            self.assertTrue(win.feedback_banner.isVisible())
+            self.assertIn('cofre do Windows', win.feedback_banner.lbl_message.text())
+            self.assertFalse(cfg.lbl_pwd_feedback.isVisible())
+            self.assertNotEqual(cfg.lbl_pwd.text(), 'Ainda não guardada no cofre do Windows.')
+            self.assertIn('Guardada no cofre do Windows', cfg.lbl_pwd.text())
+            self.assertFalse(cfg.btn_pwd.isEnabled())
+
 
 if __name__ == '__main__':
     unittest.main()
