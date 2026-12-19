@@ -520,7 +520,7 @@ class UiControllerTests(unittest.TestCase):
 
             fdlg._on_render_failed('falha simulada 2')
             self.assertIn(PALETTE['danger'], fdlg.status_label.styleSheet())
-            with patch('stories_app.ui.widgets._RenderWorker.start'):
+            with patch('stories_app.ui.framing_dialog._RenderWorker.start'):
                 fdlg._start_render()
             self.assertEqual(fdlg.status_label.styleSheet(), '')
 

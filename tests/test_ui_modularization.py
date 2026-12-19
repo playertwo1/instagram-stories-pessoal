@@ -56,9 +56,22 @@ class UiModularizationTests(unittest.TestCase):
     def test_structural_invariants_and_reexports(self) -> None:
         app_path = UI_DIR / 'app.py'
         app_src = app_path.read_text(encoding='utf-8')
-        settings_src = (UI_DIR / 'settings_tabs.py').read_text(encoding='utf-8')
+        config_src = (UI_DIR / 'config_tab.py').read_text(encoding='utf-8')
+        diag_src = (UI_DIR / 'diagnostics_tab.py').read_text(encoding='utf-8')
 
-        self.assertLess(len(app_src.splitlines()), 450)
+        line_caps = {
+            'app.py': 450,
+            'widgets.py': 420,
+            'framing_dialog.py': 430,
+            'dialogs.py': 350,
+            'config_tab.py': 560,
+            'diagnostics_tab.py': 470,
+            'settings_tabs.py': 30,
+        }
+        for filename, limit in line_caps.items():
+            line_count = len((UI_DIR / filename).read_text(encoding='utf-8').splitlines())
+            self.assertLess(line_count, limit, f'{filename} exceeded {limit} lines ({line_count})')
+
         self.assertNotIn('import sqlite3', app_src)
         self.assertNotIn('_set_status_pill', app_src)
         self.assertNotIn('_ActionWorker', app_src)
@@ -66,8 +79,9 @@ class UiModularizationTests(unittest.TestCase):
         self.assertNotRegex(app_src, r'config_tab\._')
         self.assertNotRegex(app_src, r'diag_tab\._')
 
-        self.assertNotIn('class _Worker', settings_src)
-        self.assertNotIn('_RUNNING', settings_src)
+        for tab_name, tab_src in (('config_tab.py', config_src), ('diagnostics_tab.py', diag_src)):
+            self.assertNotIn('class _Worker', tab_src, f'class _Worker found in {tab_name}')
+            self.assertNotIn('_RUNNING', tab_src, f'_RUNNING found in {tab_name}')
 
         sql_re = re.compile(r'\b(SELECT|INSERT|UPDATE|DELETE)\b.+\b(FROM|INTO|SET)\b', re.IGNORECASE)
         for py_file in UI_DIR.glob('*.py'):
