@@ -5,9 +5,8 @@ import sys
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
-from PySide6.QtCore import Qt, QThread, QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -49,17 +48,6 @@ from stories_app.ui.widgets import (
 from stories_app.ui.workers import WorkerPool
 
 __all__ = ['AppBackend', 'FramingDialog', 'MainWindow', 'QMessageBox', 'run_gui']
-
-_TAB_ATTR_ALIASES = {
-    '_setup_rows': 'rows',
-    '_clear_history_filters': 'clear_filters',
-    '_reset_history_page_and_refresh': '_reset_page_and_emit',
-    '_prev_history_page': '_prev_page',
-    '_next_history_page': '_next_page',
-    '_selected_history_date_iso': 'date_filter',
-    '_show_feedback_banner': 'show_feedback',
-    '_update_status_badge': 'update_status_badge',
-}
 
 
 class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainWindow):
@@ -129,28 +117,12 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
         return self.ui_controller.is_busy
 
     @property
-    def _workers(self) -> list[QThread]:
-        return self._worker_pool.workers
-
-    @property
     def history_page(self) -> int:
         return self.history_tab.page
 
     @history_page.setter
     def history_page(self, value: int) -> None:
         self.history_tab.page = value
-
-    def __getattr__(self, name: str) -> Any:
-        target = _TAB_ATTR_ALIASES.get(name, name)
-        next_tab = self.__dict__.get('next_tab')
-        for src in (
-            self.__dict__.get('header'), self.__dict__.get('banners'), self.__dict__.get('footer'),
-            next_tab, getattr(next_tab, 'onboarding', None),
-            self.__dict__.get('queue_tab'), self.__dict__.get('history_tab'),
-        ):
-            if src is not None and hasattr(src, target):
-                return getattr(src, target)
-        raise AttributeError(f'{type(self).__name__!r} object has no attribute {name!r}')
 
     def _build_tabs(self, root: QVBoxLayout) -> None:
         self.tabs = QTabWidget()
@@ -321,11 +293,8 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
             self._update_tray_appearance(snap.get('tray_state', 'ready'), f'Stories Pessoal — {snap.get("tray_label", "Pronto")}')
         self._emit_tray_notification(notif)
 
-    def _clear_layout(self, lay: QVBoxLayout) -> None:
-        QueueTab._clear_layout(lay)
-
     def _update_queue_tab(self, snap: dict) -> None:
-        self.queue_tab.update_view(snap, clear_layout=self._clear_layout, busy=self._busy)
+        self.queue_tab.update_view(snap, busy=self._busy)
 
     def _update_history_tab(self, snap: dict) -> None:
         self.history_tab.update_view(snap, busy=self._busy)
