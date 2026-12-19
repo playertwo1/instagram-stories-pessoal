@@ -246,12 +246,16 @@ def cleanup_abandoned_copies(
     max_keep: int = 5,
     now_ts: float | None = None,
 ) -> list[Path]:
-    """Remove cópias temporárias abandonadas protegendo arquivos em uso ou em envio."""
+    """Remove cópias temporárias abandonadas protegendo arquivos em uso ou em envio.
+
+    ``protected_hashes`` deve conter hashes SHA-256 dos vídeos originais,
+    correspondentes ao prefixo ``{orig_sha[:12]}_`` gerado por ``render_framed_copy``.
+    """
     target = framed_dir or FRAMED_DIR
     if not target.is_dir():
         return []
     prot_resolved = {p.resolve() for p in (protected_paths or set()) if p}
-    prot_hashes = set(protected_hashes or set())
+    prot_prefixes = tuple(f'{h[:12]}_' for h in (protected_hashes or set()) if h)
     current_time = now_ts if now_ts is not None else time.time()
 
     candidates = sorted(
@@ -264,7 +268,7 @@ def cleanup_abandoned_copies(
     for path in candidates:
         if path.resolve() in prot_resolved:
             continue
-        if prot_hashes and any(path.name.startswith(h[:12]) for h in prot_hashes):
+        if prot_prefixes and path.name.startswith(prot_prefixes):
             continue
         age = current_time - path.stat().st_mtime
         if age > max_age_seconds or kept >= max_keep:

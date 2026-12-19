@@ -1003,11 +1003,17 @@ def resolve_attempt(
 
 
 def get_protected_framed_hashes(conn: sqlite3.Connection) -> set[str]:
-    """Retorna hashes de cópias enquadradas referenciadas por tentativas ativas ou incertas."""
+    """Retorna hashes SHA-256 dos vídeos originais com tentativas enquadradas ativas ou incertas."""
     rows = conn.execute(
-        "SELECT framed_copy_sha256 FROM attempts WHERE status IN ('claimed', 'unknown') AND framed_copy_sha256 IS NOT NULL"
+        '''
+        SELECT v.sha256
+        FROM attempts a
+        JOIN videos v ON v.id = a.video_id
+        WHERE a.status IN ('claimed', 'unknown')
+          AND a.framed_copy_sha256 IS NOT NULL
+        '''
     ).fetchall()
-    return {str(r['framed_copy_sha256']) for r in rows if r['framed_copy_sha256']}
+    return {str(r['sha256']) for r in rows if r['sha256']}
 
 
 class IncidentTracker:
