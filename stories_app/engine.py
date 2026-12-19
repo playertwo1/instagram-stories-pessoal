@@ -419,6 +419,187 @@ def get_history_page(
     }
 
 
+def _derive_dashboard_state(
+    *,
+    stuck_row: sqlite3.Row | None,
+    today_posted_row: sqlite3.Row | None,
+    pause: dict,
+    active_count: int,
+    has_next_candidate: bool,
+    cycle_id: int | None,
+    sync_stale: bool,
+    schedule: dict,
+    now_loc: datetime,
+    tz_name: str,
+    post_time: str,
+) -> tuple[str, str, dict | None, str, str]:
+    """Deriva tray_state, tray_label, blocking_reason, today_status e headline a partir dos mesmos predicados."""
+    blocking_reason: dict | None = None
+
+    if stuck_row is not None:
+        o_code, o_label = _format_origin(stuck_row['origin'])
+        blocking_reason = {
+            'code': 'uncertain_attempt',
+            'attempt_id': stuck_row['id'],
+            'status': stuck_row['status'],
+            'filename': stuck_row['filename'],
+            'local_day': stuck_row['local_day'],
+            'plausible_end_day': stuck_row['plausible_end_day'],
+            'started_hhmm': _format_local_hhmm(stuck_row['started_at'], tz_name),
+            'origin': o_code,
+            'origin_label': o_label,
+            'message': 'Possivelmente publicado; confira no Instagram antes de tentar novamente.',
+        }
+        tray_state = 'needs_attention'
+        tray_label = 'Aguardando verificação'
+        today_status = 'attention'
+        headline = 'Precisa de atenção'
+    elif today_posted_row is not None:
+        hhmm = (
+            _format_local_hhmm(
+                today_posted_row['observed_at'] or today_posted_row['finished_at'] or today_posted_row['started_at'],
+                tz_name,
+            )
+            or '--:--'
+        )
+        tray_state = 'ready'
+        tray_label = f'Publicado às {hhmm}'
+        today_status = 'posted'
+        headline = f'Publicado hoje às {hhmm}'
+    elif pause['active']:
+        tray_state = 'paused'
+        tray_label = f'Pausado até {pause["pause_until_display"]}'
+        today_status = 'paused'
+        headline = f'Pausado até {pause["pause_until_display"]}'
+    elif active_count == 0 or not has_next_candidate:
+        tray_state = 'no_videos'
+        tray_label = 'Sem vídeos'
+        today_status = 'idle'
+        headline = (
+            'Ordem da próxima rodada ainda não definida'
+            if (cycle_id is None and active_count > 0)
+            else 'Sem vídeos disponíveis na fila'
+        )
+        if active_count == 0:
+            blocking_reason = {
+                'code': 'empty_queue',
+                'message': 'Nenhum vídeo MP4 ativo no cache local. Sincronize o Google Drive ou adicione arquivos.',
+            }
+    elif sync_stale:
+        tray_state = 'offline'
+        tray_label = 'Sem conexão'
+        today_status = 'idle'
+        headline = 'Fila em cache (última sincronização falhou)'
+    elif schedule.get('exists') and schedule.get('enabled') and not schedule.get('timezone_mismatch'):
+        next_dt = compute_next_scheduled_run(now_loc, post_time, today_posted=False)
+        tray_state = 'ready'
+        tray_label = f'Próximo previsto às {post_time}'
+        today_status = 'scheduled'
+        day_label = 'hoje' if next_dt.date() == now_loc.date() else next_dt.strftime('%d/%m')
+        headline = f'Próximo previsto {day_label} às {post_time}'
+    else:
+        tray_state = 'ready'
+        tray_label = 'Pronto'
+        today_status = 'idle'
+        headline = 'Pronto para prévia e confirmação manual'
+
+    return tray_state, tray_label, blocking_reason, today_status, headline
+
+
+def get_tray_status_snapshot(
+    conn: sqlite3.Connection,
+    *,
+    clock: Clock | None = None,
+    schedule_inspector: Callable[[], dict] | None = None,
+    allow_schedule_subprocess: bool = False,
+) -> dict:
+    """Consulta leve e somente leitura apenas com os campos usados pela bandeja e IncidentTracker."""
+    clk = clock or Clock()
+    now_loc = clk.local_now()
+    today = now_loc.date().isoformat()
+    account = stories.current_profile_name()
+    tz_name = stories.TIMEZONE
+
+    cycle_id = stories.current_cycle(conn)
+    has_next_candidate = False
+    if cycle_id is not None:
+        has_next_candidate = (
+            conn.execute(
+                '''SELECT 1
+                   FROM cycle_items ci
+                   JOIN videos v ON v.id = ci.video_id
+                   WHERE ci.cycle_id=? AND ci.status='pending' AND v.active=1
+                   LIMIT 1''',
+                (cycle_id,),
+            ).fetchone()
+            is not None
+        )
+
+    stuck_row = conn.execute(
+        '''SELECT a.*, v.filename
+           FROM attempts a JOIN videos v ON v.id = a.video_id
+           WHERE a.status IN ('claimed', 'unknown')
+           ORDER BY a.id DESC LIMIT 1'''
+    ).fetchone()
+    today_posted_row = pipeline.find_posted_attempt_for_day(conn, today)
+    latest_attempt_row = conn.execute(
+        '''SELECT a.*
+           FROM attempts a
+           ORDER BY a.id DESC LIMIT 1'''
+    ).fetchone()
+    today_scheduled_row = conn.execute(
+        '''SELECT a.*
+           FROM attempts a
+           WHERE LOWER(COALESCE(a.origin, '')) = 'scheduled'
+             AND COALESCE(a.observed_local_day, a.local_day) = ?
+           ORDER BY a.id DESC LIMIT 1''',
+        (today,),
+    ).fetchone()
+
+    sync_row = conn.execute('SELECT stale FROM sync_metadata WHERE id=1').fetchone()
+    sync_stale = bool(sync_row['stale']) if sync_row else False
+    schedule = (
+        schedule_inspector()
+        if schedule_inspector is not None
+        else inspect_windows_task(expected_timezone=tz_name, allow_subprocess=allow_schedule_subprocess)
+    )
+    pause = get_pause_state(conn, profile=account, clock=clk)
+    active_count = conn.execute('SELECT COUNT(*) AS n FROM videos WHERE active=1').fetchone()['n']
+
+    tray_state, tray_label, blocking_reason, today_status, headline = _derive_dashboard_state(
+        stuck_row=stuck_row,
+        today_posted_row=today_posted_row,
+        pause=pause,
+        active_count=active_count,
+        has_next_candidate=has_next_candidate,
+        cycle_id=cycle_id,
+        sync_stale=sync_stale,
+        schedule=schedule,
+        now_loc=now_loc,
+        tz_name=tz_name,
+        post_time=stories.POST_TIME,
+    )
+
+    return {
+        'version': CONTRACT_VERSION,
+        'generated_at_utc': clk.utc_now_iso(),
+        'timezone': tz_name,
+        'local_now': now_loc.isoformat(timespec='seconds'),
+        'account': account,
+        'tray_state': tray_state,
+        'tray_label': tray_label,
+        'today_status': today_status,
+        'headline': headline,
+        'cycle': {'id': cycle_id} if cycle_id is not None else None,
+        'attempt_summary': {
+            'latest': _summarize_attempt_metadata(latest_attempt_row, tz_name),
+            'today_scheduled': _summarize_attempt_metadata(today_scheduled_row, tz_name),
+        },
+        'pause': pause,
+        'blocking_reason': blocking_reason,
+    }
+
+
 def get_dashboard_snapshot(
     conn: sqlite3.Connection,
     *,
@@ -627,65 +808,21 @@ def get_dashboard_snapshot(
 
     # 6. Estado consolidado e bloqueios
     active_count = conn.execute('SELECT COUNT(*) AS n FROM videos WHERE active=1').fetchone()['n']
-    blocking_reason = None
     session_missing = not sess_path.is_file()
 
-    if stuck_row is not None:
-        o_code, o_label = _format_origin(stuck_row['origin'])
-        blocking_reason = {
-            'code': 'uncertain_attempt',
-            'attempt_id': stuck_row['id'],
-            'status': stuck_row['status'],
-            'filename': stuck_row['filename'],
-            'local_day': stuck_row['local_day'],
-            'plausible_end_day': stuck_row['plausible_end_day'],
-            'started_hhmm': _format_local_hhmm(stuck_row['started_at'], tz_name),
-            'origin': o_code,
-            'origin_label': o_label,
-            'message': 'Possivelmente publicado; confira no Instagram antes de tentar novamente.',
-        }
-        tray_state = 'needs_attention'
-        tray_label = 'Aguardando verificação'
-        today_status = 'attention'
-        headline = 'Precisa de atenção'
-    elif today_posted_row is not None:
-        hhmm = _format_local_hhmm(today_posted_row['observed_at'] or today_posted_row['finished_at'] or today_posted_row['started_at'], tz_name) or '--:--'
-        tray_state = 'ready'
-        tray_label = f'Publicado às {hhmm}'
-        today_status = 'posted'
-        headline = f'Publicado hoje às {hhmm}'
-    elif pause['active']:
-        tray_state = 'paused'
-        tray_label = f'Pausado até {pause["pause_until_display"]}'
-        today_status = 'paused'
-        headline = f'Pausado até {pause["pause_until_display"]}'
-    elif active_count == 0 or next_candidate is None:
-        tray_state = 'no_videos'
-        tray_label = 'Sem vídeos'
-        today_status = 'idle'
-        headline = 'Ordem da próxima rodada ainda não definida' if (cycle_id is None and active_count > 0) else 'Sem vídeos disponíveis na fila'
-        if active_count == 0:
-            blocking_reason = {
-                'code': 'empty_queue',
-                'message': 'Nenhum vídeo MP4 ativo no cache local. Sincronize o Google Drive ou adicione arquivos.',
-            }
-    elif last_sync['stale']:
-        tray_state = 'offline'
-        tray_label = 'Sem conexão'
-        today_status = 'idle'
-        headline = 'Fila em cache (última sincronização falhou)'
-    elif schedule.get('exists') and schedule.get('enabled') and not schedule.get('timezone_mismatch'):
-        next_dt = compute_next_scheduled_run(now_loc, stories.POST_TIME, today_posted=False)
-        tray_state = 'ready'
-        tray_label = f'Próximo previsto às {stories.POST_TIME}'
-        today_status = 'scheduled'
-        day_label = 'hoje' if next_dt.date() == now_loc.date() else next_dt.strftime('%d/%m')
-        headline = f'Próximo previsto {day_label} às {stories.POST_TIME}'
-    else:
-        tray_state = 'ready'
-        tray_label = 'Pronto'
-        today_status = 'idle'
-        headline = 'Pronto para prévia e confirmação manual'
+    tray_state, tray_label, blocking_reason, today_status, headline = _derive_dashboard_state(
+        stuck_row=stuck_row,
+        today_posted_row=today_posted_row,
+        pause=pause,
+        active_count=active_count,
+        has_next_candidate=next_candidate is not None,
+        cycle_id=cycle_id,
+        sync_stale=bool(last_sync['stale']),
+        schedule=schedule,
+        now_loc=now_loc,
+        tz_name=tz_name,
+        post_time=stories.POST_TIME,
+    )
 
     if session_missing and (blocking_reason is None or blocking_reason.get('code') != 'uncertain_attempt'):
         session_warning = 'Sessão do Instagram ainda não validada neste computador.'
