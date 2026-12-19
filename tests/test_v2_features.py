@@ -18,6 +18,7 @@ from stories_app.engine import (
     clear_pause,
     get_dashboard_snapshot,
     get_pause_state,
+    get_protected_framed_hashes,
     inspect_media_file,
     publish_confirmed,
     set_pause_until,
@@ -794,6 +795,105 @@ class V2FeaturesTests(unittest.TestCase):
         self.assertEqual(res_bad['code'], 'framed_copy_invalid')
         self.assertIn('ffprobe rejeitou o arquivo', res_bad['message'])
         self.assertEqual(self.conn.execute('SELECT COUNT(*) FROM attempts').fetchone()[0], attempts_before)
+
+    def test_cleanup_abandoned_copies_protects_active_framed_attempts_by_original_hash(self) -> None:
+        self.fdir.mkdir(parents=True, exist_ok=True)
+        (self.vdir / 'claimed_vid.mp4').write_bytes(b'original-claimed-video-bytes')
+        (self.vdir / 'unknown_vid.mp4').write_bytes(b'original-unknown-video-bytes')
+        (self.vdir / 'other_vid.mp4').write_bytes(b'original-other-video-bytes')
+        stories.sync_files(self.conn, self.vdir)
+        videos = {
+            r['filename']: (r['id'], r['sha256'])
+            for r in self.conn.execute('SELECT id, filename, sha256 FROM videos').fetchall()
+        }
+        claimed_id, claimed_orig_sha = videos['claimed_vid.mp4']
+        unknown_id, unknown_orig_sha = videos['unknown_vid.mp4']
+        _other_id, other_orig_sha = videos['other_vid.mp4']
+
+        claimed_copy = self.fdir / f'{claimed_orig_sha[:12]}_fill_1700000001000.mp4'
+        unknown_copy = self.fdir / f'{unknown_orig_sha[:12]}_fill_1700000002000.mp4'
+        other_copy = self.fdir / f'{other_orig_sha[:12]}_fill_1700000003000.mp4'
+        claimed_copy.write_bytes(b'rendered-claimed-copy-bytes')
+        unknown_copy.write_bytes(b'rendered-unknown-copy-bytes')
+        other_copy.write_bytes(b'rendered-other-copy-bytes')
+
+        claimed_copy_sha = stories.sha256_file(claimed_copy)
+        unknown_copy_sha = stories.sha256_file(unknown_copy)
+        self.assertNotEqual(claimed_copy_sha[:12], claimed_orig_sha[:12])
+        self.assertNotEqual(unknown_copy_sha[:12], unknown_orig_sha[:12])
+
+        with self.conn:
+            cid = stories.ensure_cycle(self.conn)
+            self.conn.execute(
+                '''INSERT INTO attempts(local_day, cycle_id, video_id, status, started_at, origin, framed_copy_sha256)
+                   VALUES(?,?,?,?,?,?,?)''',
+                ('2026-12-01', cid, claimed_id, 'claimed', '2026-12-01T12:00:00+00:00', 'manual', claimed_copy_sha),
+            )
+            self.conn.execute(
+                '''INSERT INTO attempts(local_day, cycle_id, video_id, status, started_at, origin, framed_copy_sha256)
+                   VALUES(?,?,?,?,?,?,?)''',
+                ('2026-12-02', cid, unknown_id, 'unknown', '2026-12-02T12:00:00+00:00', 'manual', unknown_copy_sha),
+            )
+
+        # 1) Proteção sob expiração por max_age_seconds
+        os.utime(claimed_copy, (1000, 1000))
+        os.utime(unknown_copy, (1000, 1000))
+        os.utime(other_copy, (1000, 1000))
+        protected = get_protected_framed_hashes(self.conn)
+        self.assertEqual(protected, {claimed_orig_sha, unknown_orig_sha})
+
+        removed_age = cleanup_abandoned_copies(
+            self.fdir,
+            protected_hashes=protected,
+            max_age_seconds=3600,
+            max_keep=5,
+            now_ts=200000.0,
+        )
+        self.assertEqual(removed_age, [other_copy])
+        self.assertTrue(claimed_copy.exists())
+        self.assertTrue(unknown_copy.exists())
+        self.assertFalse(other_copy.exists())
+
+        # 2) Proteção sob estouro de max_keep com arquivos mais novos + strings vazias ignoradas
+        newer_files: list[Path] = []
+        for idx in range(3):
+            p = self.fdir / f'fffffffffff{idx}_fill_170000001{idx}000.mp4'
+            p.write_bytes(f'newer-{idx}'.encode())
+            os.utime(p, (199000 + idx * 10, 199000 + idx * 10))
+            newer_files.append(p)
+        os.utime(claimed_copy, (198000, 198000))
+        os.utime(unknown_copy, (198000, 198000))
+
+        removed_keep = cleanup_abandoned_copies(
+            self.fdir,
+            protected_hashes=protected | {''},
+            max_age_seconds=24 * 3600,
+            max_keep=1,
+            now_ts=200000.0,
+        )
+        self.assertTrue(claimed_copy.exists())
+        self.assertTrue(unknown_copy.exists())
+        self.assertTrue(newer_files[-1].exists())
+        self.assertEqual(set(removed_keep), {newer_files[0], newer_files[1]})
+
+        # 3) Remoção após transição de status para posted e failed
+        with self.conn:
+            self.conn.execute("UPDATE attempts SET status='posted' WHERE video_id=?", (claimed_id,))
+            self.conn.execute("UPDATE attempts SET status='failed' WHERE video_id=?", (unknown_id,))
+        self.assertEqual(get_protected_framed_hashes(self.conn), set())
+
+        os.utime(claimed_copy, (1000, 1000))
+        os.utime(unknown_copy, (1000, 1000))
+        removed_after = cleanup_abandoned_copies(
+            self.fdir,
+            protected_hashes=get_protected_framed_hashes(self.conn),
+            max_age_seconds=3600,
+            max_keep=5,
+            now_ts=200000.0,
+        )
+        self.assertEqual(set(removed_after), {claimed_copy, unknown_copy})
+        self.assertFalse(claimed_copy.exists())
+        self.assertFalse(unknown_copy.exists())
 
 
 if __name__ == '__main__':

@@ -88,25 +88,34 @@ class UiModularizationTests(unittest.TestCase):
             try:
                 vdir = Path(d) / 'v'
                 vdir.mkdir()
-                (vdir / 'a.mp4').write_bytes(b'abc')
+                video_specs = [
+                    ('claimed.mp4', b'video-claimed', '2026-12-01', 'claimed', 'copy-hash-claimed'),
+                    ('unknown.mp4', b'video-unknown', '2026-12-02', 'unknown', 'copy-hash-unknown'),
+                    ('posted.mp4', b'video-posted', '2026-12-03', 'posted', 'copy-hash-posted'),
+                    ('failed.mp4', b'video-failed', '2026-12-04', 'failed', 'copy-hash-failed'),
+                    ('unframed.mp4', b'video-unframed', '2026-12-05', 'claimed', None),
+                ]
+                for fname, payload, _day, _st, _h in video_specs:
+                    (vdir / fname).write_bytes(payload)
                 stories.sync_files(conn, vdir)
+                videos_by_name = {
+                    r['filename']: (r['id'], r['sha256'])
+                    for r in conn.execute('SELECT id, filename, sha256 FROM videos').fetchall()
+                }
                 with conn:
                     cid = stories.ensure_cycle(conn)
-                    vid = conn.execute('SELECT id FROM videos LIMIT 1').fetchone()['id']
-                    rows = [
-                        ('2026-12-01', cid, vid, 'claimed', 'hash-claimed'),
-                        ('2026-12-02', cid, vid, 'unknown', 'hash-unknown'),
-                        ('2026-12-03', cid, vid, 'posted', 'hash-posted'),
-                        ('2026-12-04', cid, vid, 'failed', 'hash-failed'),
-                        ('2026-12-05', cid, vid, 'claimed', None),
-                    ]
-                    for day, c, v, st, h in rows:
+                    for fname, _payload, day, st, copy_hash in video_specs:
+                        vid, _orig_sha = videos_by_name[fname]
                         conn.execute(
                             '''INSERT INTO attempts(local_day, cycle_id, video_id, status, started_at, origin, framed_copy_sha256)
                                VALUES(?,?,?,?,?,?,?)''',
-                            (day, c, v, st, f'{day}T12:00:00+00:00', 'manual', h),
+                            (day, cid, vid, st, f'{day}T12:00:00+00:00', 'manual', copy_hash),
                         )
-                self.assertEqual(get_protected_framed_hashes(conn), {'hash-claimed', 'hash-unknown'})
+                expected = {
+                    videos_by_name['claimed.mp4'][1],
+                    videos_by_name['unknown.mp4'][1],
+                }
+                self.assertEqual(get_protected_framed_hashes(conn), expected)
             finally:
                 conn.close()
 
