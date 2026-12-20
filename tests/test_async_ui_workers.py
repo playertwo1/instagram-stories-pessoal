@@ -1246,11 +1246,12 @@ class AsyncUiWorkersTests(unittest.TestCase):
             self.assertFalse(cfg._is_dirty())
             self.assertFalse(cfg.btn_save.isEnabled())
             self.assertFalse(cfg.btn_revert.isEnabled())
-            self.assertTrue(cfg.btn_pwd.isEnabled())
+            self.assertFalse(cfg.btn_pwd.isEnabled())
             self.assertTrue(all(t != main_tid for t in tids['save']))
 
             # _save_password runs in worker and disables save buttons while running
             cfg.ed_pwd.setText('nova-senha')
+            self.assertTrue(cfg.btn_pwd.isEnabled())
             cfg._save_password()
             self.assertTrue(pwd_entered.wait(timeout=3))
             self.app.processEvents()
@@ -1307,10 +1308,102 @@ class AsyncUiWorkersTests(unittest.TestCase):
         self.assertEqual(svc.settings()['IG_USERNAME'], 'usuario_novo')
         self.assertEqual(svc.settings()['POST_TIME'], '14:15')
         self.assertEqual(cfg.ed_pwd.text(), 'senha-que-falha')
-        self.assertFalse(cfg.lbl_error.isHidden())
-        self.assertIn('Configuração salva, mas não foi possível guardar a senha', cfg.lbl_error.text())
+        self.assertTrue(cfg.lbl_error.isHidden())
+        self.assertFalse(cfg.lbl_pwd_error.isHidden())
+        self.assertIn('Configuração salva, mas não foi possível guardar a senha', cfg.lbl_pwd_error.text())
         self.assertTrue(cfg.btn_save.isEnabled())
         cfg.close()
+
+    def test_config_tab_empty_password_guard_local_error_and_session_vault_status(self) -> None:
+        vault: dict[tuple[str, str], str] = {}
+        svc = _make_health_service(self.base)
+        svc._password_get = lambda s, u: vault.get((s, u))
+        svc._password_set = lambda s, u, p: vault.__setitem__((s, u), p)
+        svc.save({
+            'IG_USERNAME': 'usuario_inicial',
+            'POST_TIME': '09:00',
+            'TIMEZONE': 'America/Sao_Paulo',
+            'DRIVE_ENABLED': 'false',
+            'DRIVE_REMOTE': '',
+        })
+
+        cfg = ConfigTab(svc)
+        self.addCleanup(cfg.wait)
+        self.addCleanup(cfg.close)
+        cfg.show()
+        self._pump_until(lambda: cfg.ed_user.text() == 'usuario_inicial')
+
+        # 1) Empty password keeps btn_pwd disabled; typing one character enables it
+        self.assertEqual(cfg.ed_pwd.text(), '')
+        self.assertFalse(cfg.btn_pwd.isEnabled())
+        cfg.ed_pwd.setText('a')
+        self.assertTrue(cfg.btn_pwd.isEnabled())
+        cfg.ed_pwd.clear()
+        self.assertFalse(cfg.btn_pwd.isEnabled())
+
+        # 2) Programmatic _save_password with empty ed_pwd never locks controller or invokes save_password
+        with patch.object(svc, 'save_password') as save_pwd_mock:
+            cfg._save_password()
+            self.app.processEvents()
+        self.assertFalse(cfg._saving)
+        self.assertFalse(cfg.controller.is_busy)
+        self.assertIsNone(cfg._worker)
+        save_pwd_mock.assert_not_called()
+
+        # 3) Password save failure renders inside pwd_card (lbl_pwd_error), leaving top lbl_error hidden
+        cfg.ed_pwd.setText('segredo-123')
+        with patch.object(svc, 'save_password', side_effect=RuntimeError('cofre indisponível')):
+            cfg._save_password()
+            self._pump_until(lambda: not cfg._saving)
+        self.assertTrue(cfg.lbl_error.isHidden())
+        self.assertFalse(cfg.lbl_pwd_error.isHidden())
+        self.assertIn('cofre indisponível', cfg.lbl_pwd_error.text())
+        self.assertNotIn('segredo-123', cfg.lbl_pwd_error.text())
+
+        # Editing ed_pwd clears lbl_pwd_error
+        cfg.ed_pwd.setText('segredo-456')
+        self.assertTrue(cfg.lbl_pwd_error.isHidden())
+        self.assertEqual(cfg.lbl_pwd_error.text(), '')
+
+        # _revert clears lbl_pwd_error
+        with patch.object(svc, 'save_password', side_effect=RuntimeError('erro temporário')):
+            cfg._save_password()
+            self._pump_until(lambda: not cfg._saving)
+        self.assertFalse(cfg.lbl_pwd_error.isHidden())
+        cfg._revert()
+        self.assertTrue(cfg.lbl_pwd_error.isHidden())
+        cfg.wait()
+        self.app.processEvents()
+
+        # Starting a new save clears lbl_pwd_error even if form validation fails
+        cfg.ed_pwd.setText('segredo-789')
+        with patch.object(svc, 'save_password', side_effect=RuntimeError('erro 2')):
+            cfg._save_password()
+            self._pump_until(lambda: not cfg._saving)
+        self.assertFalse(cfg.lbl_pwd_error.isHidden())
+        cfg.ed_time.setText('99:99')
+        cfg._save()
+        self.assertTrue(cfg.lbl_pwd_error.isHidden())
+        self.assertFalse(cfg.lbl_error.isHidden())
+
+        # 4) Saving password for an unsaved username updates lbl_pwd immediately
+        cfg.ed_time.setText('09:00')
+        cfg.ed_user.setText('novo_usuario')
+        cfg.ed_pwd.setText('senha-nova')
+        cfg._save_password()
+        self._pump_until(lambda: not cfg._saving)
+        self.assertEqual(cfg.ed_pwd.text(), '')
+        self.assertFalse(cfg.btn_pwd.isEnabled())
+        self.assertNotEqual(cfg.lbl_pwd.text(), 'Ainda não guardada no cofre do Windows.')
+        self.assertIn('Guardada no cofre do Windows', cfg.lbl_pwd.text())
+        self.assertIn('novo_usuario', cfg.lbl_pwd.text())
+        self.assertTrue(cfg.lbl_pwd_feedback.isVisible())
+
+        # Saving settings afterwards keeps vault status as saved for the now-persisted user
+        cfg._save()
+        self._pump_until(lambda: not cfg._saving)
+        self.assertEqual(cfg.lbl_pwd.text(), 'Guardada no cofre do Windows.')
+        self.assertTrue(cfg.lbl_feedback.isVisible())
 
     def test_main_thread_wall_time_with_populated_cache_and_slow_keyring(self) -> None:
         for idx in range(250):
