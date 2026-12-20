@@ -20,11 +20,15 @@ MANUAL_POSTED_STORY_PK = 'confirmado-manualmente'
 MANUAL_POSTED_NOTE = 'Confirmado manualmente após verificação no aplicativo'
 MANUAL_NOT_POSTED_NOTE = 'Confirmado manualmente como não publicado'
 
-_POSTED_FOR_DAY_WHERE = (
-    "{prefix}status = 'posted' AND ("
-    "{prefix}observed_local_day = ? "
-    "OR ({prefix}observed_local_day IS NULL AND ({prefix}local_day = ? OR {prefix}plausible_end_day = ?))"
-    ")"
+_POSTED_FOR_DAY_ID_SQL = (
+    'SELECT id FROM ('
+    "SELECT id FROM attempts WHERE status = 'posted' AND observed_local_day = ? "
+    'UNION ALL '
+    "SELECT id FROM attempts WHERE status = 'posted' AND observed_local_day IS NULL AND local_day = ? "
+    'UNION ALL '
+    "SELECT id FROM attempts WHERE status = 'posted' AND observed_local_day IS NULL "
+    'AND plausible_end_day IS NOT NULL AND plausible_end_day = ?'
+    ') ORDER BY id DESC LIMIT 1'
 )
 
 
@@ -96,20 +100,16 @@ def find_posted_attempt_for_day(
     ``local_day`` e ``plausible_end_day`` quando ``observed_local_day`` for nulo.
     """
     if include_filename:
-        where = _POSTED_FOR_DAY_WHERE.format(prefix='a.')
         sql = (
             'SELECT a.*, v.filename '
             'FROM attempts a JOIN videos v ON v.id = a.video_id '
-            f'WHERE {where} '
-            'ORDER BY a.id DESC LIMIT 1'
+            f'WHERE a.id = ({_POSTED_FOR_DAY_ID_SQL})'
         )
     else:
-        where = _POSTED_FOR_DAY_WHERE.format(prefix='')
         sql = (
             'SELECT * '
             'FROM attempts '
-            f'WHERE {where} '
-            'ORDER BY id DESC LIMIT 1'
+            f'WHERE id = ({_POSTED_FOR_DAY_ID_SQL})'
         )
     return conn.execute(sql, (local_day, local_day, local_day)).fetchone()
 
