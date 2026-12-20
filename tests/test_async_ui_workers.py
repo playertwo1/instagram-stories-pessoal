@@ -13,16 +13,18 @@ from zoneinfo import ZoneInfo
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QSystemTrayIcon
 
 import stories
 from stories_app import health
 from stories_app.engine import Clock
 from stories_app.framing import FramedCopyResult
-from stories_app.ui.app import AppBackend, MainWindow
+from stories_app.ui.app import AppBackend, MainWindow, run_gui
 from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
+from stories_app.ui.shell_widgets import setup_tray
 from stories_app.ui.theme import APP_QSS, PALETTE
 from stories_app.ui.widgets import FramingDialog, PauseDialog, ResolveAttemptDialog
 from stories_app.ui.workers import CallableWorker, prune_finished_workers, track_worker
@@ -1419,6 +1421,213 @@ class AsyncUiWorkersTests(unittest.TestCase):
             # With 40ms keyring latency, 12 synchronous calls would take >480ms; cached/precomputed path stays fast.
             self.assertLess(elapsed_ms, 200.0, f'Main thread blocked for {elapsed_ms:.1f}ms')
             win.close()
+
+    def test_tray_quit_stops_timers_and_joins_active_snapshot_worker(self) -> None:
+        backend = self._make_backend()
+        entered = threading.Event()
+        release = threading.Event()
+        worker_finished = threading.Event()
+        orig_load = backend.load_snapshot
+
+        def gated_load(*args, **kwargs):
+            entered.set()
+            release.wait(timeout=5)
+            try:
+                return orig_load(*args, **kwargs)
+            finally:
+                worker_finished.set()
+
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+            patch.object(backend, 'load_snapshot', side_effect=gated_load),
+        ):
+            win = MainWindow(backend, tray_available=True)
+            self.addCleanup(lambda: (release.set(), win.shutdown_workers(wait_for_completion=True)))
+            tray = setup_tray(win, self.app)
+            win.show()
+            self.assertTrue(entered.wait(timeout=3))
+            self.assertTrue(win._worker_pool.workers)
+
+            # Closing window while allow_quit is False must still hide to tray without shutting down.
+            with patch.object(tray, 'isVisible', return_value=True):
+                win.close()
+            self.assertFalse(win.isVisible())
+            self.assertFalse(win._shutting_down)
+            self.assertTrue(win.poll_timer.isActive())
+
+            quit_action = next(a for a in tray.contextMenu().actions() if a.text() == 'Sair')
+            quit_states: list[tuple[bool, bool, int]] = []
+
+            def record_quit() -> None:
+                quit_states.append((worker_finished.is_set(), win._shutting_down, len(win._worker_pool.workers)))
+
+            releaser = threading.Timer(0.05, release.set)
+            releaser.start()
+            self.addCleanup(releaser.cancel)
+            with patch.object(self.app, 'quit', side_effect=record_quit) as quit_mock:
+                quit_action.trigger()
+
+            quit_mock.assert_called_once()
+            self.assertEqual(quit_states, [(True, True, 0)])
+            self.assertTrue(win.allow_quit)
+            self.assertTrue(win._shutting_down)
+            self.assertFalse(win.poll_timer.isActive())
+            self.assertFalse(win._startup_diag_timer.isActive())
+            self.assertEqual(win._worker_pool.workers, [])
+
+    def test_run_gui_normal_mode_teardown_shuts_down_workers_and_closes_guard(self) -> None:
+        backend = AppBackend(
+            db_path=self.db_path,
+            video_dir=self.vdir,
+            work_dir=self.wdir,
+            thumb_dir=self.tdir,
+            lock_path=self.base / 'process.lock',
+            session_path=self.session_path,
+            clock=self.clock,
+            drive_sync_fn=lambda: None,
+            uploader=lambda s, t, m: type('S', (), {'pk': 'pk-1'})(),
+            schedule_inspector=lambda: {
+                'supported': True,
+                'task_name': 'InstagramStoriesPessoal',
+                'exists': True,
+                'enabled': True,
+                'state': 'Ready',
+                'last_run_at': None,
+                'next_run_at': '2026-12-03T09:00:00-03:00',
+                'last_result': 0,
+                'timezone_mismatch': False,
+                'stale': False,
+                'error': None,
+            },
+            startup_toggle_fn=lambda enabled: enabled,
+            health_service=_make_health_service(self.base),
+            is_demo=False,
+        )
+        entered = threading.Event()
+        release = threading.Event()
+        worker_finished = threading.Event()
+        orig_load = backend.load_snapshot
+
+        def gated_load(*args, **kwargs):
+            entered.set()
+            release.wait(timeout=5)
+            try:
+                return orig_load(*args, **kwargs)
+            finally:
+                worker_finished.set()
+
+        class FakeGuard(QObject):
+            activate_requested = Signal()
+
+            def __init__(self, _name: str) -> None:
+                super().__init__()
+                self.closed = False
+
+            def try_acquire(self) -> bool:
+                return True
+
+            def close(self) -> None:
+                self.closed = True
+
+        guards: list[FakeGuard] = []
+        created_windows: list[MainWindow] = []
+        orig_main_window = MainWindow
+
+        def make_guard(name: str) -> FakeGuard:
+            g = FakeGuard(name)
+            guards.append(g)
+            return g
+
+        def make_window(*args, **kwargs) -> MainWindow:
+            w = orig_main_window(*args, **kwargs)
+            created_windows.append(w)
+            return w
+
+        def fake_exec() -> int:
+            self.assertTrue(entered.wait(timeout=3))
+            releaser = threading.Timer(0.05, release.set)
+            releaser.start()
+            self.addCleanup(releaser.cancel)
+            return 0
+
+        self.addCleanup(release.set)
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+            patch.object(backend, 'load_snapshot', side_effect=gated_load),
+            patch('stories_app.ui.app.install_crash_log'),
+            patch('stories_app.ui.app.AppBackend', return_value=backend),
+            patch('stories_app.ui.app.SingleInstanceGuard', side_effect=make_guard),
+            patch('stories_app.ui.app.MainWindow', side_effect=make_window),
+            patch.object(QSystemTrayIcon, 'isSystemTrayAvailable', return_value=True),
+            patch.object(self.app, 'exec', side_effect=fake_exec),
+        ):
+            rc = run_gui(demo=False)
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(created_windows), 1)
+        win = created_windows[0]
+        self.assertTrue(worker_finished.is_set())
+        self.assertTrue(win._shutting_down)
+        self.assertFalse(win.poll_timer.isActive())
+        self.assertFalse(win._startup_diag_timer.isActive())
+        self.assertEqual(win._worker_pool.workers, [])
+        self.assertEqual(len(guards), 1)
+        self.assertTrue(guards[0].closed)
+
+    def test_run_gui_closes_guard_even_when_shutdown_workers_raises(self) -> None:
+        backend = self._make_backend()
+
+        class FakeGuard(QObject):
+            activate_requested = Signal()
+
+            def __init__(self, _name: str) -> None:
+                super().__init__()
+                self.closed = False
+
+            def try_acquire(self) -> bool:
+                return True
+
+            def close(self) -> None:
+                self.closed = True
+
+        guards: list[FakeGuard] = []
+        created_windows: list[MainWindow] = []
+        orig_main_window = MainWindow
+
+        def make_guard(name: str) -> FakeGuard:
+            g = FakeGuard(name)
+            guards.append(g)
+            return g
+
+        def make_window(*args, **kwargs) -> MainWindow:
+            w = orig_main_window(*args, **kwargs)
+            created_windows.append(w)
+            return w
+
+        orig_shutdown = MainWindow.shutdown_workers
+
+        def failing_shutdown(win_self: MainWindow, *, wait_for_completion: bool = False) -> None:
+            orig_shutdown(win_self, wait_for_completion=wait_for_completion)
+            raise RuntimeError('teardown boom')
+
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+            patch('stories_app.ui.app.install_crash_log'),
+            patch('stories_app.ui.app.AppBackend', return_value=backend),
+            patch('stories_app.ui.app.SingleInstanceGuard', side_effect=make_guard),
+            patch('stories_app.ui.app.MainWindow', side_effect=make_window),
+            patch.object(MainWindow, 'shutdown_workers', failing_shutdown),
+            patch.object(QSystemTrayIcon, 'isSystemTrayAvailable', return_value=False),
+            patch.object(self.app, 'exec', return_value=0),
+            self.assertRaisesRegex(RuntimeError, 'teardown boom'),
+        ):
+            run_gui(demo=False)
+
+        self.assertEqual(len(guards), 1)
+        self.assertTrue(guards[0].closed)
 
 
 if __name__ == '__main__':
