@@ -190,7 +190,7 @@ class UiControllerTests(unittest.TestCase):
             patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
         ):
             win, tray_actions = self._make_window(drive_sync_fn=gated_sync)
-            self.assertTrue(win._history_resolve_buttons)
+            self.assertTrue(win.history_tab._history_resolve_buttons)
 
             # 1) Job iniciado na MainWindow bloqueia bandeja, Histórico, btn_watch, chk_startup, ConfigTab e DiagnosticsTab
             win.trigger_sync()
@@ -203,9 +203,9 @@ class UiControllerTests(unittest.TestCase):
             self.assertFalse(tray_actions['sync'].isEnabled())
             self.assertFalse(tray_actions['pause'].isEnabled())
             self.assertFalse(tray_actions['test'].isEnabled())
-            self.assertFalse(win.btn_watch.isEnabled())
-            self.assertFalse(win.chk_startup.isEnabled())
-            self.assertTrue(all(not b.isEnabled() for b in win._history_resolve_buttons))
+            self.assertFalse(win.next_tab.btn_watch.isEnabled())
+            self.assertFalse(win.footer.chk_startup.isEnabled())
+            self.assertTrue(all(not b.isEnabled() for b in win.history_tab._history_resolve_buttons))
             for widget in (
                 win.config_tab.ed_user,
                 win.config_tab.chk_drive,
@@ -226,8 +226,8 @@ class UiControllerTests(unittest.TestCase):
             self.assertTrue(tray_actions['sync'].isEnabled())
             self.assertTrue(tray_actions['pause'].isEnabled())
             self.assertTrue(tray_actions['test'].isEnabled())
-            self.assertTrue(win.chk_startup.isEnabled())
-            self.assertTrue(all(b.isEnabled() for b in win._history_resolve_buttons))
+            self.assertTrue(win.footer.chk_startup.isEnabled())
+            self.assertTrue(all(b.isEnabled() for b in win.history_tab._history_resolve_buttons))
 
             # 2) Job iniciado na DiagnosticsTab bloqueia MainWindow, bandeja e ConfigTab
             diag_entered = threading.Event()
@@ -244,10 +244,10 @@ class UiControllerTests(unittest.TestCase):
                 self.assertTrue(diag_entered.wait(timeout=3))
                 self.app.processEvents()
                 self.assertTrue(win._busy)
-                self.assertFalse(win.btn_sync.isEnabled())
-                self.assertFalse(win.btn_pause.isEnabled())
-                self.assertFalse(win.btn_watch.isEnabled())
-                self.assertFalse(win.chk_startup.isEnabled())
+                self.assertFalse(win.header.btn_sync.isEnabled())
+                self.assertFalse(win.header.btn_pause.isEnabled())
+                self.assertFalse(win.next_tab.btn_watch.isEnabled())
+                self.assertFalse(win.footer.chk_startup.isEnabled())
                 self.assertFalse(tray_actions['sync'].isEnabled())
                 self.assertFalse(tray_actions['pause'].isEnabled())
                 self.assertFalse(tray_actions['test'].isEnabled())
@@ -274,13 +274,13 @@ class UiControllerTests(unittest.TestCase):
             self.assertFalse(win.config_tab.ed_user.isEnabled())
             self.assertFalse(win.config_tab.cmb_tz.isEnabled())
             self.assertFalse(win.config_tab.chk_drive.isEnabled())
-            self.assertFalse(win.btn_sync.isEnabled())
+            self.assertFalse(win.header.btn_sync.isEnabled())
             self.assertFalse(tray_actions['sync'].isEnabled())
             self.assertFalse(win.diag_tab.btn_run.isEnabled())
             sched_release.set()
             self._pump_until(lambda: not win._busy)
-            self.assertTrue(win.feedback_banner.isVisible())
-            self.assertIn('19:30', win.feedback_banner.lbl_message.text())
+            self.assertTrue(win.banners.feedback_banner.isVisible())
+            self.assertIn('19:30', win.banners.feedback_banner.lbl_message.text())
             self.assertFalse(win.config_tab.lbl_feedback.isVisible())
 
     def test_snapshot_refresh_during_busy_does_not_overwrite_subtitle_on_incomplete_setup(self) -> None:
@@ -298,21 +298,21 @@ class UiControllerTests(unittest.TestCase):
             patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
         ):
             win, _ = self._make_window(drive_sync_fn=gated_sync, health_service=svc, is_demo=False)
-            self.assertFalse(win.setup_card.isHidden())  # faixa de configuração inicial (substitui next_stack)
-            self.assertIn('Configuração inicial pendente', win.lbl_subtitle.text())
+            self.assertFalse(win.next_tab.onboarding.setup_card.isHidden())  # faixa de configuração inicial (substitui next_stack)
+            self.assertIn('Configuração inicial pendente', win.header.lbl_subtitle.text())
 
             win.trigger_sync()
             self.assertTrue(sync_entered.wait(timeout=3))
             self.app.processEvents()
-            self.assertEqual(win.lbl_subtitle.text(), 'Atualizando fila…')
+            self.assertEqual(win.header.lbl_subtitle.text(), 'Atualizando fila…')
 
             # Simula snapshot polling chegando durante a operação ocupada
             win._apply_snapshot(dict(win.snapshot), None, None)
-            self.assertEqual(win.lbl_subtitle.text(), 'Atualizando fila…')
+            self.assertEqual(win.header.lbl_subtitle.text(), 'Atualizando fila…')
 
             sync_release.set()
             self._pump_until(lambda: not win._busy)
-            self.assertIn('Configuração inicial pendente', win.lbl_subtitle.text())
+            self.assertIn('Configuração inicial pendente', win.header.lbl_subtitle.text())
 
     def test_routine_completions_route_to_action_banner_and_failures_to_warning(self) -> None:
         # Remove tentativa incerta para permitir publicação limpa
@@ -336,25 +336,25 @@ class UiControllerTests(unittest.TestCase):
             ):
                 win.trigger_pause_or_resume()
                 self._pump_until(lambda: not win._busy and bool((win.snapshot.get('pause') or {}).get('active')))
-            self.assertTrue(win.feedback_banner.isVisible())
-            self.assertIn('pausado', win.feedback_banner.lbl_message.text().lower())
+            self.assertTrue(win.banners.feedback_banner.isVisible())
+            self.assertIn('pausado', win.banners.feedback_banner.lbl_message.text().lower())
 
             # Resume -> ActionBanner
             win.trigger_pause_or_resume()
             self._pump_until(lambda: not win._busy and not bool((win.snapshot.get('pause') or {}).get('active')))
-            self.assertTrue(win.feedback_banner.isVisible())
-            self.assertIn('retomado', win.feedback_banner.lbl_message.text().lower())
+            self.assertTrue(win.banners.feedback_banner.isVisible())
+            self.assertIn('retomado', win.banners.feedback_banner.lbl_message.text().lower())
 
             # Dismiss button hides banner and stops timer
-            win.feedback_banner.btn_dismiss.click()
-            self.assertFalse(win.feedback_banner.isVisible())
-            self.assertFalse(win._feedback_timer.isActive())
+            win.banners.feedback_banner.btn_dismiss.click()
+            self.assertFalse(win.banners.feedback_banner.isVisible())
+            self.assertFalse(win.banners._feedback_timer.isActive())
 
             # Publish -> ActionBanner (sem QMessageBox.information)
             with patch.object(ConfirmPublishDialog, 'exec', return_value=int(QDialog.DialogCode.Accepted)):
                 win._open_publish_confirmation()
                 self._pump_until(lambda: not win._busy and win.snapshot.get('today_status') == 'posted')
-            self.assertTrue(win.feedback_banner.isVisible())
+            self.assertTrue(win.banners.feedback_banner.isVisible())
 
             # Resolve -> ActionBanner
             with (
@@ -371,30 +371,30 @@ class UiControllerTests(unittest.TestCase):
             ):
                 win._open_resolve_dialog({'id': 1, 'filename': 'story_terca.mp4'})
                 self._pump_until(lambda: not win._busy)
-            self.assertIn('Tentativa confirmada', win.feedback_banner.lbl_message.text())
+            self.assertIn('Tentativa confirmada', win.banners.feedback_banner.lbl_message.text())
 
             # Login -> ActionBanner
             with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
                 win.trigger_login()
                 self._pump_until(lambda: not win._busy)
-            self.assertTrue(win.feedback_banner.isVisible())
+            self.assertTrue(win.banners.feedback_banner.isVisible())
 
             # Register task -> ActionBanner
             win.trigger_register_task()
             self._pump_until(lambda: not win._busy)
-            self.assertTrue(win.feedback_banner.isVisible())
-            self.assertIn('Tarefa ativada', win.feedback_banner.lbl_message.text())
+            self.assertTrue(win.banners.feedback_banner.isVisible())
+            self.assertIn('Tarefa ativada', win.banners.feedback_banner.lbl_message.text())
 
             # Settings save & password save -> ActionBanner sem duplicar labels inline na ConfigTab
             win.config_tab.ed_user.setText('nova_conta')
             win.config_tab._save()
-            self.assertTrue(win.feedback_banner.isVisible())
+            self.assertTrue(win.banners.feedback_banner.isVisible())
             self.assertFalse(win.config_tab.lbl_feedback.isVisible())
 
             win.config_tab.ed_pwd.setText('nova-senha')
             win.config_tab._save_password()
             self._pump_until(lambda: not win._busy)
-            self.assertTrue(win.feedback_banner.isVisible())
+            self.assertTrue(win.banners.feedback_banner.isVisible())
             self.assertFalse(win.config_tab.lbl_pwd_feedback.isVisible())
             self.assertFalse(win.config_tab.lbl_feedback.isVisible())
 
@@ -464,26 +464,26 @@ class UiControllerTests(unittest.TestCase):
             win, _ = self._make_window()
 
             # Next tab usa AsyncProgressBar compartilhado
-            self.assertIsInstance(win.framing_progress_box, AsyncProgressBar)
+            self.assertIsInstance(win.next_tab.framing_progress_box, AsyncProgressBar)
 
             # Status pill mantém mesma geometria/tipografia de update_badge em todos os estados
             expected_tokens = ('border-radius: 11px;', 'padding: 4px 12px;', 'font-weight: 600;', 'font-size: 9pt;')
             for token in expected_tokens:
-                self.assertIn(token, win.lbl_status_pill.styleSheet())
+                self.assertIn(token, win.header.lbl_status_pill.styleSheet())
 
             win._set_busy(True, 'Sincronizando…', op_id='sync', syncing=True)
             for token in expected_tokens:
-                self.assertIn(token, win.lbl_status_pill.styleSheet())
+                self.assertIn(token, win.header.lbl_status_pill.styleSheet())
             win._set_busy(False)
 
             win._set_busy(True, 'Enviando…', op_id='publish', publishing=True)
             for token in expected_tokens:
-                self.assertIn(token, win.lbl_status_pill.styleSheet())
+                self.assertIn(token, win.header.lbl_status_pill.styleSheet())
             win._set_busy(False)
 
             win._on_snapshot_failed(win._snapshot_seq, 'erro de leitura')
             for token in expected_tokens:
-                self.assertIn(token, win.lbl_status_pill.styleSheet())
+                self.assertIn(token, win.header.lbl_status_pill.styleSheet())
 
             # FramingDialog.status_label limpa estilo de sucesso/erro ao editar controles ou iniciar novo render
             fdlg = FramingDialog(
@@ -523,6 +523,42 @@ class UiControllerTests(unittest.TestCase):
             with patch('stories_app.ui.widgets._RenderWorker.start'):
                 fdlg._start_render()
             self.assertEqual(fdlg.status_label.styleSheet(), '')
+
+    def test_config_tab_normal_save_routes_to_shared_banner_and_hides_inline_feedback(self) -> None:
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+        ):
+            win, _ = self._make_window()
+            cfg = win.config_tab
+            win.show_tab('config')
+            self.app.processEvents()
+
+            # Ensure feedback banner starts hidden
+            win.banners.feedback_banner.btn_dismiss.click()
+            self.assertFalse(win.banners.feedback_banner.isVisible())
+
+            # Normal save (without changing schedule time) -> top feedback_banner, inline lbl_feedback hidden
+            cfg.ed_user.setText('conta_atualizada')
+            cfg._save()
+            self._pump_until(lambda: not win._busy and not cfg._saving)
+            self.assertTrue(win.banners.feedback_banner.isVisible())
+            self.assertIn('Configuração salva.', win.banners.feedback_banner.lbl_message.text())
+            self.assertFalse(cfg.lbl_feedback.isVisible())
+
+            # Unsaved username + password save -> banner confirms and lbl_pwd shows saved status
+            win.banners.feedback_banner.btn_dismiss.click()
+            cfg.ed_user.setText('conta_pendente')
+            cfg.ed_pwd.setText('senha-segura')
+            self.assertTrue(cfg.btn_pwd.isEnabled())
+            cfg._save_password()
+            self._pump_until(lambda: not win._busy and not cfg._saving)
+            self.assertTrue(win.banners.feedback_banner.isVisible())
+            self.assertIn('cofre do Windows', win.banners.feedback_banner.lbl_message.text())
+            self.assertFalse(cfg.lbl_pwd_feedback.isVisible())
+            self.assertNotEqual(cfg.lbl_pwd.text(), 'Ainda não guardada no cofre do Windows.')
+            self.assertIn('Guardada no cofre do Windows', cfg.lbl_pwd.text())
+            self.assertFalse(cfg.btn_pwd.isEnabled())
 
 
 if __name__ == '__main__':
