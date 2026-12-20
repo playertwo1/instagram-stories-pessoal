@@ -740,27 +740,38 @@ class UiSmokeTests(unittest.TestCase):
             win.banners.btn_banner_action.click()
         login_mock.assert_called_once()
 
-        # 4) Filtro de data localizado (dd/MM/yyyy) no Histórico e botão Limpar filtros
+        # 4) Filtro de data localizado (dd/MM/yyyy) com aplicação automática no Histórico e botão Limpar filtros
         win.tabs.setCurrentIndex(2)
+        self.assertFalse(hasattr(win.history_tab, 'btn_filter'))
+        self.assertFalse(hasattr(win.history_tab, 'lbl_history_filter_error'))
         self.assertEqual(win.history_tab.date_filter_edit.displayFormat(), 'dd/MM/yyyy')
         self.assertTrue(win.history_tab.date_filter_edit.calendarPopup())
         self.assertFalse(win.history_tab.chk_date_filter.isChecked())
         self.assertFalse(win.history_tab.date_filter_edit.isEnabled())
+        self.assertFalse(win.history_tab.btn_clear_filters.isEnabled())
 
         win.history_tab.chk_date_filter.setChecked(True)
+        self._pump_until(lambda: win._history_worker is None and not win.history_tab.is_loading())
         self.assertTrue(win.history_tab.date_filter_edit.isEnabled())
+        self.assertTrue(win.history_tab.btn_clear_filters.isEnabled())
         win.history_tab.date_filter_edit.setDate(QDate(2026, 12, 2))
         self.assertEqual(win.history_tab.date_filter(), '2026-12-02')
-        win.history_tab.btn_filter.click()
-        self.app.processEvents()
-        self.assertFalse(win.history_tab.lbl_history_filter_error.isVisible())
+        self._pump_until(
+            lambda: win.snapshot['history']['date_filter'] == '2026-12-02'
+            and win._history_worker is None
+            and not win.history_tab.is_loading()
+        )
 
         win.history_tab.btn_clear_filters.click()
-        self.app.processEvents()
+        self._pump_until(
+            lambda: win.snapshot['history']['date_filter'] is None
+            and win._history_worker is None
+            and not win.history_tab.is_loading()
+        )
         self.assertFalse(win.history_tab.chk_date_filter.isChecked())
         self.assertFalse(win.history_tab.date_filter_edit.isEnabled())
+        self.assertFalse(win.history_tab.btn_clear_filters.isEnabled())
         self.assertEqual(win.history_tab.date_filter(), '')
-        self.assertFalse(win.history_tab.lbl_history_filter_error.isVisible())
 
         # 5) Motivo exato de btn_publish desabilitado quando vídeo horizontal precisa de enquadramento
         horiz_snap = dict(win.snapshot)
@@ -789,6 +800,69 @@ class UiSmokeTests(unittest.TestCase):
         self.assertFalse(win.next_tab.btn_publish.isEnabled())
         self.assertIn('publicado hoje', win.next_tab.lbl_confirm_hint.text().lower())
         win.close()
+
+    def test_framing_dialog_finishes_worker_before_immediate_rerender(self) -> None:
+        from stories_app.framing import FramedCopyResult
+
+        class _FinishingWorker:
+            def __init__(self) -> None:
+                self._running = True
+                self.wait_calls = 0
+
+            def isRunning(self) -> bool:
+                return self._running
+
+            def wait(self, _timeout: int = 0) -> bool:
+                self.wait_calls += 1
+                self._running = False
+                return True
+
+        fake_started = []
+
+        class _NextWorker:
+            def __init__(self, *_args, **_kwargs) -> None:
+                self.progress_changed = type('S', (), {'connect': lambda *a, **k: None})()
+                self.render_done = type('S', (), {'connect': lambda *a, **k: None})()
+                self.render_failed = type('S', (), {'connect': lambda *a, **k: None})()
+
+            def isRunning(self) -> bool:
+                return False
+
+            def start(self) -> None:
+                fake_started.append(self)
+
+        horiz_path = self.vdir / 'praia_horiz.mp4'
+        fdlg = FramingDialog(
+            horiz_path,
+            'praia_horiz.mp4',
+            'b' * 64,
+            {'width': 640, 'height': 360, 'orientation': 'horizontal'},
+            None,
+            out_dir=self.base / 'framed_race',
+        )
+        self.addCleanup(fdlg._stop_worker)
+
+        finishing = _FinishingWorker()
+        fdlg._worker = finishing  # type: ignore[assignment]
+        dummy_res = FramedCopyResult(
+            copy_path=self.base / 'framed_race' / 'out.mp4',
+            original_sha256='b' * 64,
+            copy_sha256='c' * 64,
+            mode='fit',
+            offset=0.0,
+            width=1080,
+            height=1920,
+            duration=2.0,
+            has_audio=False,
+        )
+        fdlg._on_render_done(dummy_res)
+        self.assertEqual(finishing.wait_calls, 1)
+        self.assertIsNone(fdlg._worker)
+
+        fdlg.rb_fill.setChecked(True)
+        with patch('stories_app.ui.framing_dialog._RenderWorker', _NextWorker):
+            fdlg._start_render()
+        self.assertEqual(len(fake_started), 1)
 
 
 if __name__ == '__main__':

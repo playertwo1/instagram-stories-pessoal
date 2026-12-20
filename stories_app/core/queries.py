@@ -23,6 +23,17 @@ ALREADY_POSTED_FOR_DAY_ALIASED_SQL = (
     "OR (a.observed_local_day IS NULL AND (a.local_day = ? OR a.plausible_end_day = ?)))"
 )
 
+_POSTED_FOR_DAY_ID_SQL = (
+    'SELECT id FROM ('
+    "SELECT id FROM attempts WHERE status = 'posted' AND observed_local_day = ? "
+    'UNION ALL '
+    "SELECT id FROM attempts WHERE status = 'posted' AND observed_local_day IS NULL AND local_day = ? "
+    'UNION ALL '
+    "SELECT id FROM attempts WHERE status = 'posted' AND observed_local_day IS NULL "
+    'AND plausible_end_day IS NOT NULL AND plausible_end_day = ?'
+    ') ORDER BY id DESC LIMIT 1'
+)
+
 
 def parse_utc_iso_to_local(iso_utc: str | None, tz_name: str) -> datetime | None:
     """Converte string ISO UTC (com ou sem 'Z') para datetime no fuso informado."""
@@ -153,6 +164,41 @@ def database(path: Path | None = None, *, config: RuntimeConfig | None = None) -
         ON attempts(observed_local_day)
         WHERE status = 'posted' AND observed_local_day IS NOT NULL
     ''')
+    secondary_indexes = (
+        '''
+        CREATE INDEX IF NOT EXISTS idx_cycles_open
+        ON cycles(id DESC)
+        WHERE completed_at IS NULL
+        ''',
+        '''
+        CREATE INDEX IF NOT EXISTS idx_cycle_items_cycle_pos
+        ON cycle_items(cycle_id, position)
+        ''',
+        '''
+        CREATE INDEX IF NOT EXISTS idx_cycle_items_cycle_status_pos
+        ON cycle_items(cycle_id, status, position)
+        ''',
+        '''
+        CREATE INDEX IF NOT EXISTS idx_attempts_status_id
+        ON attempts(status, id DESC)
+        ''',
+        '''
+        CREATE INDEX IF NOT EXISTS idx_attempts_eff_day_id
+        ON attempts(COALESCE(observed_local_day, local_day), id DESC)
+        ''',
+        '''
+        CREATE INDEX IF NOT EXISTS idx_attempts_posted_local_day
+        ON attempts(local_day, id DESC)
+        WHERE status = 'posted' AND observed_local_day IS NULL
+        ''',
+        '''
+        CREATE INDEX IF NOT EXISTS idx_attempts_posted_plausible_day
+        ON attempts(plausible_end_day, id DESC)
+        WHERE status = 'posted' AND observed_local_day IS NULL AND plausible_end_day IS NOT NULL
+        ''',
+    )
+    for index_ddl in secondary_indexes:
+        conn.execute(index_ddl)
     conn.commit()
     return conn
 
@@ -220,16 +266,14 @@ def find_posted_for_day(
 ) -> sqlite3.Row | None:
     if include_video:
         return conn.execute(
-            f'''SELECT a.*, v.filename
-                FROM attempts a JOIN videos v ON v.id = a.video_id
-                WHERE {ALREADY_POSTED_FOR_DAY_ALIASED_SQL}
-                ORDER BY a.id DESC LIMIT 1''',
+            'SELECT a.*, v.filename '
+            'FROM attempts a JOIN videos v ON v.id = a.video_id '
+            f'WHERE a.id = ({_POSTED_FOR_DAY_ID_SQL})',
             (day, day, day),
         ).fetchone()
     return conn.execute(
-        f'''SELECT * FROM attempts
-            WHERE {ALREADY_POSTED_FOR_DAY_SQL}
-            ORDER BY id DESC LIMIT 1''',
+        'SELECT * FROM attempts '
+        f'WHERE id = ({_POSTED_FOR_DAY_ID_SQL})',
         (day, day, day),
     ).fetchone()
 

@@ -125,9 +125,11 @@ def run_offline_checks(
             ))
 
     try:
+        import dotenv  # noqa: F401
         import filelock  # noqa: F401
         import instagrapi  # noqa: F401
         import keyring  # noqa: F401
+        import tzdata  # noqa: F401
         res.append(CheckResult('deps', 'Componentes internos do aplicativo', OK, 'Presentes.'))
     except ImportError as exc:
         res.append(CheckResult(

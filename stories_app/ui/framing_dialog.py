@@ -372,7 +372,17 @@ class FramingDialog(QDialog):
             self._cancel_event.set()
             self.status_label.setText('Cancelando preparação…')
 
+    def _finish_worker(self) -> None:
+        worker = self._worker
+        if worker is None:
+            return
+        if worker.isRunning() and worker is not QThread.currentThread():
+            worker.wait(3000)
+        if not worker.isRunning():
+            self._worker = None
+
     def _on_render_done(self, res: FramedCopyResult) -> None:
+        self._finish_worker()
         self.result_copy = res
         self.progress.setValue(100)
         self._set_controls_locked(False)
@@ -389,6 +399,7 @@ class FramingDialog(QDialog):
         self.status_label.setStyleSheet(f'color: {PALETTE["success"]};')
 
     def _on_render_failed(self, message: str) -> None:
+        self._finish_worker()
         self.result_copy = None
         self.progress.setVisible(False)
         self.progress.setValue(0)
@@ -409,8 +420,7 @@ class FramingDialog(QDialog):
     def _stop_worker(self) -> None:
         if self._cancel_event is not None:
             self._cancel_event.set()
-        if self._worker is not None and self._worker.isRunning():
-            self._worker.wait(3000)
+        self._finish_worker()
 
     def reject(self) -> None:
         self._stop_worker()

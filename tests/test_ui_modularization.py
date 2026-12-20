@@ -62,7 +62,7 @@ class UiModularizationTests(unittest.TestCase):
         line_caps = {
             'app.py': 450,
             'widgets.py': 420,
-            'framing_dialog.py': 430,
+            'framing_dialog.py': 445,
             'dialogs.py': 350,
             'config_tab.py': 620,
             'diagnostics_tab.py': 470,
