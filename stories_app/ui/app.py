@@ -387,13 +387,11 @@ def run_gui(*, minimized: bool = False, demo: bool = False) -> int:
     app = inst if isinstance(inst, QApplication) else QApplication(sys.argv)
     app.setApplicationName('Stories Pessoal')
     app.setStyleSheet(APP_QSS)
-
     demo_tmp = tempfile.TemporaryDirectory(prefix='stories_demo_') if demo else None
     backend = create_demo_backend(Path(demo_tmp.name)) if demo_tmp else AppBackend()
     guard = SingleInstanceGuard('demo' if demo else stories.current_profile_name())
     if not guard.try_acquire():
         return 0
-
     tray_available = QSystemTrayIcon.isSystemTrayAvailable()
     win = MainWindow(backend, tray_available=tray_available)
     guard.activate_requested.connect(win.show_and_focus)
@@ -406,9 +404,11 @@ def run_gui(*, minimized: bool = False, demo: bool = False) -> int:
         return app.exec()
     finally:
         try:
-            if demo_tmp is not None:
+            try:
                 win.shutdown_workers(wait_for_completion=True)
-                demo_tmp.cleanup()
+            finally:
+                if demo_tmp is not None:
+                    demo_tmp.cleanup()
         finally:
             guard.close()
 
