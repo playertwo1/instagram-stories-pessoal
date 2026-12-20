@@ -296,10 +296,10 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
                 self._pump_until(lambda: bool(win.snapshot))
 
                 # 1. Fresh install mostra faixa recolhível expandida acima do Próximo, sem esconder EmptyStateCard
-                self.assertTrue(win.setup_card.isVisible())
-                self.assertTrue(win.setup_body.isVisible())
-                self.assertFalse(win.btn_setup_toggle.isVisible())
-                self.assertIn('0 de 4', win.lbl_subtitle.text())
+                self.assertTrue(win.next_tab.onboarding.setup_card.isVisible())
+                self.assertTrue(win.next_tab.onboarding.setup_body.isVisible())
+                self.assertFalse(win.next_tab.onboarding.btn_setup_toggle.isVisible())
+                self.assertIn('0 de 4', win.header.lbl_subtitle.text())
 
                 # Apenas o passo 1 "Configurar conta" é PrimaryButton visível; passo 2 fica desabilitado até salvar credenciais
                 visible_primary = [
@@ -307,16 +307,16 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
                     if b.objectName() == 'PrimaryButton' and b.isVisible()
                 ]
                 self.assertEqual([b.text() for b in visible_primary], ['Configurar conta'])
-                self.assertFalse(win._setup_rows['session']['button'].isEnabled())
+                self.assertFalse(win.next_tab.onboarding.rows['session']['button'].isEnabled())
 
                 # Banner de sessão e botão do rodapé ficam ocultos enquanto a faixa já exibe esses passos
-                self.assertFalse(win.banner.isVisible())
-                self.assertFalse(win.btn_register_task.isVisible())
-                self.assertNotIn('leitura apenas', win.lbl_schedule.text())
+                self.assertFalse(win.banners.banner.isVisible())
+                self.assertFalse(win.footer.btn_register_task.isVisible())
+                self.assertNotIn('leitura apenas', win.footer.lbl_schedule.text())
 
                 # EmptyStateCard continua acessível com "Abrir pasta de vídeos" clicável em modo não-demo
-                self.assertTrue(win.next_empty_card.isVisible())
-                empty_btns = {b.text(): b for b in win.next_empty_card.buttons}
+                self.assertTrue(win.next_tab.next_empty_card.isVisible())
+                empty_btns = {b.text(): b for b in win.next_tab.next_empty_card.buttons}
                 self.assertIn('Abrir pasta de vídeos', empty_btns)
                 empty_btns['Abrir pasta de vídeos'].click()
                 self.assertEqual(opened_folders, [vdir])
@@ -331,10 +331,10 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
                 win.config_tab.ed_pwd.setText('senha123')
                 win.config_tab.chk_drive.setChecked(False)
                 win.config_tab._save()
-                self._pump_until(lambda: '1 de 4' in win.lbl_subtitle.text())
-                self.assertTrue(win._setup_rows['account']['badge'].isVisible())
-                self.assertTrue(win._setup_rows['session']['button'].isEnabled())
-                self.assertFalse(win.banner.isVisible())
+                self._pump_until(lambda: '1 de 4' in win.header.lbl_subtitle.text())
+                self.assertTrue(win.next_tab.onboarding.rows['account']['badge'].isVisible())
+                self.assertTrue(win.next_tab.onboarding.rows['session']['button'].isEnabled())
+                self.assertFalse(win.banners.banner.isVisible())
                 visible_primary = [
                     b for b in win.findChildren(QPushButton)
                     if b.objectName() == 'PrimaryButton' and b.isVisible()
@@ -343,16 +343,16 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
 
                 # 3. Passo 2: login pelo botão do passo 2 na faixa (confirmação compartilhada)
                 with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes) as q_mock:
-                    win._setup_rows['session']['button'].click()
+                    win.next_tab.onboarding.rows['session']['button'].click()
                     self._pump_until(lambda: bool(win.snapshot.get('session_ready')) and not win._busy)
                 q_mock.assert_called_once()
-                self.assertFalse(win.banner.isVisible())
-                self.assertTrue(win._setup_rows['session']['badge'].isVisible())
+                self.assertFalse(win.banners.banner.isVisible())
+                self.assertTrue(win.next_tab.onboarding.rows['session']['badge'].isVisible())
 
                 # 4. Passo 3: sincronizar vídeos pelo botão do passo 3
-                win._setup_rows['videos']['button'].click()
-                self._pump_until(lambda: '3 de 4' in win.lbl_subtitle.text() and not win._busy)
-                self.assertTrue(win._setup_rows['videos']['badge'].isVisible())
+                win.next_tab.onboarding.rows['videos']['button'].click()
+                self._pump_until(lambda: '3 de 4' in win.header.lbl_subtitle.text() and not win._busy)
+                self.assertTrue(win.next_tab.onboarding.rows['videos']['badge'].isVisible())
 
                 # Cria rodada para haver candidato elegível na prévia mesmo sem agendamento Windows
                 conn = stories.database(db_path)
@@ -360,30 +360,30 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
                     stories.ensure_cycle(conn)
                 conn.close()
                 win.refresh_snapshot()
-                self._pump_until(lambda: win.lbl_next_title.text() == 'video_boas_vindas.mp4')
-                self.assertFalse(win.next_empty_card.isVisible())
-                self.assertTrue(win.btn_watch.isEnabled())
-                self.assertTrue(win.btn_frame.isEnabled())
-                self.assertTrue(win.btn_publish.isEnabled())
+                self._pump_until(lambda: win.next_tab.lbl_next_title.text() == 'video_boas_vindas.mp4')
+                self.assertFalse(win.next_tab.next_empty_card.isVisible())
+                self.assertTrue(win.next_tab.btn_watch.isEnabled())
+                self.assertTrue(win.next_tab.btn_frame.isEnabled())
+                self.assertTrue(win.next_tab.btn_publish.isEnabled())
 
                 # Como só resta o passo opcional de agendamento, a faixa pode ser recolhida
-                self.assertTrue(win.btn_setup_toggle.isVisible())
-                self.assertFalse(win.btn_register_task.isVisible())
-                win.btn_setup_toggle.click()
+                self.assertTrue(win.next_tab.onboarding.btn_setup_toggle.isVisible())
+                self.assertFalse(win.footer.btn_register_task.isVisible())
+                win.next_tab.onboarding.btn_setup_toggle.click()
                 self.app.processEvents()
-                self.assertTrue(win.setup_card.isVisible())
-                self.assertFalse(win.setup_body.isVisible())
-                self.assertTrue(win.btn_register_task.isVisible())
-                self.assertEqual(win.btn_publish.objectName(), 'PrimaryButton')
+                self.assertTrue(win.next_tab.onboarding.setup_card.isVisible())
+                self.assertFalse(win.next_tab.onboarding.setup_body.isVisible())
+                self.assertTrue(win.footer.btn_register_task.isVisible())
+                self.assertEqual(win.next_tab.btn_publish.objectName(), 'PrimaryButton')
 
                 # 5. Passo 4: ativar agendamento pelo rodapé -> faixa se oculta automaticamente
-                win.btn_register_task.click()
-                self._pump_until(lambda: not win.setup_card.isVisible() and not win._busy)
-                self.assertFalse(win.btn_register_task.isVisible())
-                self.assertIn('Ativo', win.lbl_schedule.text())
-                self.assertEqual(win.lbl_next_title.text(), 'video_boas_vindas.mp4')
-                self.assertTrue(win.btn_publish.isEnabled())
-                self.assertEqual(win.btn_publish.objectName(), 'PrimaryButton')
+                win.footer.btn_register_task.click()
+                self._pump_until(lambda: not win.next_tab.onboarding.setup_card.isVisible() and not win._busy)
+                self.assertFalse(win.footer.btn_register_task.isVisible())
+                self.assertIn('Ativo', win.footer.lbl_schedule.text())
+                self.assertEqual(win.next_tab.lbl_next_title.text(), 'video_boas_vindas.mp4')
+                self.assertTrue(win.next_tab.btn_publish.isEnabled())
+                self.assertEqual(win.next_tab.btn_publish.objectName(), 'PrimaryButton')
                 win.close()
 
     def test_expired_session_keeps_preview_watch_frame_enabled_and_gates_publish(self) -> None:
@@ -454,12 +454,12 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
                 win.show()
                 self._pump_until(lambda: bool(win.snapshot))
 
-                self.assertTrue(win.setup_card.isVisible())
-                self.assertEqual(win.lbl_next_title.text(), 'video_local.mp4')
-                self.assertTrue(win.btn_watch.isEnabled())
-                self.assertTrue(win.btn_frame.isEnabled())
-                self.assertFalse(win.btn_publish.isEnabled())
-                self.assertIn('sessão', win.lbl_confirm_hint.text().lower())
+                self.assertTrue(win.next_tab.onboarding.setup_card.isVisible())
+                self.assertEqual(win.next_tab.lbl_next_title.text(), 'video_local.mp4')
+                self.assertTrue(win.next_tab.btn_watch.isEnabled())
+                self.assertTrue(win.next_tab.btn_frame.isEnabled())
+                self.assertFalse(win.next_tab.btn_publish.isEnabled())
+                self.assertIn('sessão', win.next_tab.lbl_confirm_hint.text().lower())
                 win.close()
 
     def test_busy_subtitle_preserved_and_uncertain_banner_visible_with_setup_strip(self) -> None:
@@ -521,11 +521,11 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
             # Enquanto _busy está ativo, atualizações de snapshot não sobrescrevem lbl_subtitle
             win._set_busy(True, 'Sincronizando fila em segundo plano…', syncing=True)
             win._apply_snapshot(dict(win.snapshot), None, None)
-            self.assertEqual(win.lbl_subtitle.text(), 'Sincronizando fila em segundo plano…')
+            self.assertEqual(win.header.lbl_subtitle.text(), 'Sincronizando fila em segundo plano…')
 
             # Ao sair de _busy sem credenciais salvas, passo 2 permanece desabilitado
             win._set_busy(False)
-            self.assertFalse(win._setup_rows['session']['button'].isEnabled())
+            self.assertFalse(win.next_tab.onboarding.rows['session']['button'].isEnabled())
 
             # Incidente uncertain_attempt mantém ActionBanner visível mesmo com faixa de setup expandida
             uncertain_snap = dict(win.snapshot)
@@ -536,9 +536,9 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
                 'message': 'Confirme se o Story foi publicado.',
             }
             win._apply_snapshot(uncertain_snap, None, None)
-            self.assertTrue(win.setup_card.isVisible())
-            self.assertTrue(win.banner.isVisible())
-            self.assertEqual(win.btn_banner_action.text(), 'Registrar verificação →')
+            self.assertTrue(win.next_tab.onboarding.setup_card.isVisible())
+            self.assertTrue(win.banners.banner.isVisible())
+            self.assertEqual(win.banners.btn_banner_action.text(), 'Registrar verificação →')
             win.close()
 
 

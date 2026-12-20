@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Callable
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
@@ -69,7 +68,6 @@ class QueueTab(QWidget):
         self,
         snap: dict,
         *,
-        clear_layout: Callable[[QVBoxLayout], None] | None = None,
         busy: bool = False,
     ) -> None:
         q = snap.get('queue') or {}
@@ -102,7 +100,7 @@ class QueueTab(QWidget):
         if queue_list_sig == self._last_queue_list_sig:
             return
         self._last_queue_list_sig = copy.deepcopy(queue_list_sig)
-        (clear_layout or self._clear_layout)(self.queue_list_container)
+        self._clear_layout(self.queue_list_container)
         self._queue_sync_buttons.clear()
 
         for idx, item in enumerate(q.get('remaining') or []):

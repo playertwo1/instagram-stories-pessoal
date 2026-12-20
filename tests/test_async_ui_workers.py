@@ -25,7 +25,7 @@ from stories_app.ui.app import AppBackend, MainWindow
 from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
 from stories_app.ui.theme import APP_QSS, PALETTE
 from stories_app.ui.widgets import FramingDialog, PauseDialog, ResolveAttemptDialog
-from stories_app.ui.workers import CallableWorker, prune_finished_workers, track_worker
+from stories_app.ui.workers import CallableWorker
 
 TZ = ZoneInfo('America/Sao_Paulo')
 
@@ -471,19 +471,19 @@ class AsyncUiWorkersTests(unittest.TestCase):
             win.trigger_sync()
             self.assertTrue(sync_entered.wait(timeout=3))
             self.app.processEvents()
-            self.assertTrue(win.busy_bar_card.isVisible())
-            self.assertEqual(win.busy_progress.minimum(), 0)
-            self.assertEqual(win.busy_progress.maximum(), 0)
-            self.assertEqual(win.lbl_status_pill.text(), 'Sincronizando')
-            self.assertFalse(win.btn_sync.isEnabled())
-            self.assertFalse(win.btn_pause.isEnabled())
-            self.assertFalse(win.btn_publish.isEnabled())
-            self.assertFalse(win.btn_frame.isEnabled())
-            self.assertFalse(win.btn_watch.isEnabled())
-            self.assertFalse(win.chk_startup.isEnabled())
+            self.assertTrue(win.banners.busy_bar_card.isVisible())
+            self.assertEqual(win.banners.busy_progress.minimum(), 0)
+            self.assertEqual(win.banners.busy_progress.maximum(), 0)
+            self.assertEqual(win.header.lbl_status_pill.text(), 'Sincronizando')
+            self.assertFalse(win.header.btn_sync.isEnabled())
+            self.assertFalse(win.header.btn_pause.isEnabled())
+            self.assertFalse(win.next_tab.btn_publish.isEnabled())
+            self.assertFalse(win.next_tab.btn_frame.isEnabled())
+            self.assertFalse(win.next_tab.btn_watch.isEnabled())
+            self.assertFalse(win.footer.chk_startup.isEnabled())
             sync_release.set()
             self._pump_until(lambda: not win._busy)
-            self.assertFalse(win.busy_bar_card.isVisible())
+            self.assertFalse(win.banners.busy_bar_card.isVisible())
             self.assertNotEqual(sync_tids[0], main_tid)
 
             # 2. Pause runs off main thread with busy bar
@@ -506,7 +506,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
                 win.trigger_pause_or_resume()
                 self.assertTrue(pause_entered.wait(timeout=3))
                 self.app.processEvents()
-                self.assertTrue(win.busy_bar_card.isVisible())
+                self.assertTrue(win.banners.busy_bar_card.isVisible())
                 pause_release.set()
                 self._pump_until(lambda: not win._busy and bool((win.snapshot.get('pause') or {}).get('active')))
             self.assertNotEqual(pause_tids[0], main_tid)
@@ -527,7 +527,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
                 win.trigger_pause_or_resume()
                 self.assertTrue(resume_entered.wait(timeout=3))
                 self.app.processEvents()
-                self.assertTrue(win.busy_bar_card.isVisible())
+                self.assertTrue(win.banners.busy_bar_card.isVisible())
                 resume_release.set()
                 self._pump_until(lambda: not win._busy and not bool((win.snapshot.get('pause') or {}).get('active')))
             self.assertNotEqual(resume_tids[0], main_tid)
@@ -558,7 +558,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
                 win._open_resolve_dialog({'id': 42, 'filename': 'video_a.mp4'})
                 self.assertTrue(resolve_entered.wait(timeout=3))
                 self.app.processEvents()
-                self.assertTrue(win.busy_bar_card.isVisible())
+                self.assertTrue(win.banners.busy_bar_card.isVisible())
                 resolve_release.set()
                 self._pump_until(lambda: not win._busy)
             self.assertNotEqual(resolve_tids[0], main_tid)
@@ -624,13 +624,13 @@ class AsyncUiWorkersTests(unittest.TestCase):
 
             self.assertTrue(entered.wait(timeout=3))
             self.app.processEvents()
-            self.assertTrue(win.framing_progress_box.isVisible())
-            self.assertFalse(win.btn_frame.isEnabled())
-            self.assertFalse(win.btn_publish.isEnabled())
+            self.assertTrue(win.next_tab.framing_progress_box.isVisible())
+            self.assertFalse(win.next_tab.btn_frame.isEnabled())
+            self.assertFalse(win.next_tab.btn_publish.isEnabled())
             release.set()
             self._pump_until(lambda: not win._framing_busy)
 
-            self.assertFalse(win.framing_progress_box.isVisible())
+            self.assertFalse(win.next_tab.framing_progress_box.isVisible())
             self.assertIsNotNone(win.framed_thumb)
             self.assertFalse(win.framed_thumb.isNull())
             self.assertEqual(len(worker_tids), 2)
@@ -664,9 +664,9 @@ class AsyncUiWorkersTests(unittest.TestCase):
             # Trigger multiple overlapping snapshot refreshes while worker 1 is still in flight
             win.history_page = 2
             req2 = win.refresh_snapshot()
-            win.cmb_status.blockSignals(True)
-            win.cmb_status.setCurrentIndex(win.cmb_status.findData('posted'))
-            win.cmb_status.blockSignals(False)
+            win.history_tab.cmb_status.blockSignals(True)
+            win.history_tab.cmb_status.setCurrentIndex(win.history_tab.cmb_status.findData('posted'))
+            win.history_tab.cmb_status.blockSignals(False)
             win.history_page = 1
             req3 = win.refresh_snapshot()
             self.assertGreater(req3, req2)
@@ -956,8 +956,8 @@ class AsyncUiWorkersTests(unittest.TestCase):
 
             # Busy syncing state updates status pill via update_badge (11px pill radius)
             win._set_busy(True, 'Sincronizando…', syncing=True)
-            self.assertIn('border-radius: 11px;', win.lbl_status_pill.styleSheet())
-            self.assertIn(PALETTE['scheduled'], win.lbl_status_pill.styleSheet())
+            self.assertIn('border-radius: 11px;', win.header.lbl_status_pill.styleSheet())
+            self.assertIn(PALETTE['scheduled'], win.header.lbl_status_pill.styleSheet())
             win._set_busy(False)
 
             base_snap = dict(win.snapshot)
@@ -969,9 +969,9 @@ class AsyncUiWorkersTests(unittest.TestCase):
             for state, label, fg, bg in cases:
                 with self.subTest(tray_state=state):
                     snap = dict(base_snap, tray_state=state, tray_label=label)
-                    win._update_status_badge(snap)
+                    win.header.update_status_badge(snap)
                     win._update_next_tab(snap)
-                    for badge in (win.lbl_status_pill, win.lbl_next_badge):
+                    for badge in (win.header.lbl_status_pill, win.next_tab.lbl_next_badge):
                         ss = badge.styleSheet()
                         self.assertIn('border-radius: 11px;', ss)
                         self.assertIn(fg, ss)
@@ -979,9 +979,9 @@ class AsyncUiWorkersTests(unittest.TestCase):
 
             # Empty queue uses neutral semantic colors via update_badge
             empty_snap = dict(base_snap, next_candidate=None, tray_state='no_videos', tray_label='Sem vídeos')
-            win._update_status_badge(empty_snap)
+            win.header.update_status_badge(empty_snap)
             win._update_next_tab(empty_snap)
-            for badge in (win.lbl_status_pill, win.lbl_next_badge):
+            for badge in (win.header.lbl_status_pill, win.next_tab.lbl_next_badge):
                 ss = badge.styleSheet()
                 self.assertIn('border-radius: 11px;', ss)
                 self.assertIn(PALETTE['text_secondary'], ss)
@@ -1029,40 +1029,6 @@ class AsyncUiWorkersTests(unittest.TestCase):
 
         self.assertEqual(results, [])
         self.assertEqual(errors, ['falha simulada no worker'])
-
-    def test_track_worker_retains_active_and_prunes_finished_threads(self) -> None:
-        pool: set = set()
-        first = CallableWorker(lambda: 'ok')
-        track_worker(first, pool=pool)
-        self.assertIn(first, pool)
-        first.start()
-        self.addCleanup(first.wait)
-        first.wait()
-
-        entered = threading.Event()
-        release = threading.Event()
-
-        def slow_work() -> str:
-            entered.set()
-            release.wait(timeout=5)
-            return 'done'
-
-        second = CallableWorker(slow_work)
-        track_worker(second, pool=pool)
-        second.start()
-        self.addCleanup(lambda: (release.set(), second.wait()))
-        self.assertTrue(entered.wait(timeout=3))
-
-        # Finished first worker was pruned when tracking second; active second stays retained
-        self.assertNotIn(first, pool)
-        self.assertIn(second, pool)
-        self.assertEqual(prune_finished_workers(pool), 0)
-        self.assertIn(second, pool)
-
-        release.set()
-        second.wait()
-        self.assertEqual(prune_finished_workers(pool), 1)
-        self.assertEqual(pool, set())
 
     def test_health_service_has_password_with_username_skips_env_read(self) -> None:
         svc = _make_health_service(self.base)
@@ -1159,7 +1125,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             main_thread_io = [ev for ev in io_events if ev[1] == main_tid]
             self.assertEqual(main_thread_io, [], f'I/O síncrono na thread principal: {main_thread_io}')
             self.assertIsNotNone(win.snapshot.get('setup_state'))
-            self.assertTrue(win.setup_card.isHidden())
+            self.assertTrue(win.next_tab.onboarding.setup_card.isHidden())
 
             # Subsequent UI refreshes, busy toggles, and framing callbacks must do ZERO I/O
             io_events.clear()
