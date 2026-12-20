@@ -123,15 +123,20 @@ def save_settings(env_path: Path, values: dict[str, str]) -> dict[str, str]:
     return v
 
 
-def apply_to_runtime(values: dict[str, str], stories_module) -> None:
-    """Atualiza o processo em execução para refletir o que foi salvo (sem reiniciar)."""
+def apply_to_runtime(values: dict[str, str], stories_module=None, *, config=None):
+    """Atualiza o RuntimeConfig (e atributos de compatibilidade em stories, se fornecido) sem reiniciar."""
+    from .core.config import update_runtime_config
+
     v = normalize(values)
     for key, val in v.items():
         os.environ[key] = val
-    stories_module.DRIVE_ENABLED = v['DRIVE_ENABLED'] == 'true'
-    stories_module.DRIVE_REMOTE = v['DRIVE_REMOTE']
-    stories_module.TIMEZONE = v['TIMEZONE']
-    stories_module.POST_TIME = v['POST_TIME']
+    updated = update_runtime_config(v, config=config)
+    if stories_module is not None:
+        stories_module.DRIVE_ENABLED = updated.drive_enabled
+        stories_module.DRIVE_REMOTE = updated.drive_remote
+        stories_module.TIMEZONE = updated.timezone
+        stories_module.POST_TIME = updated.post_time
+    return updated
 
 
 def has_password(username: str, *, get: Callable[[str, str], str | None] | None = None) -> bool:
