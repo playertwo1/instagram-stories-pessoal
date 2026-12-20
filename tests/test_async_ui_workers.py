@@ -13,19 +13,21 @@ from zoneinfo import ZoneInfo
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QSystemTrayIcon
 
 import stories
 from stories_app import health
 from stories_app.engine import Clock
 from stories_app.framing import FramedCopyResult
-from stories_app.ui.app import AppBackend, MainWindow
+from stories_app.ui.app import AppBackend, MainWindow, run_gui
 from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
+from stories_app.ui.shell_widgets import setup_tray
 from stories_app.ui.theme import APP_QSS, PALETTE
 from stories_app.ui.widgets import FramingDialog, PauseDialog, ResolveAttemptDialog
-from stories_app.ui.workers import CallableWorker, prune_finished_workers, track_worker
+from stories_app.ui.workers import CallableWorker
 
 TZ = ZoneInfo('America/Sao_Paulo')
 
@@ -471,19 +473,19 @@ class AsyncUiWorkersTests(unittest.TestCase):
             win.trigger_sync()
             self.assertTrue(sync_entered.wait(timeout=3))
             self.app.processEvents()
-            self.assertTrue(win.busy_bar_card.isVisible())
-            self.assertEqual(win.busy_progress.minimum(), 0)
-            self.assertEqual(win.busy_progress.maximum(), 0)
-            self.assertEqual(win.lbl_status_pill.text(), 'Sincronizando')
-            self.assertFalse(win.btn_sync.isEnabled())
-            self.assertFalse(win.btn_pause.isEnabled())
-            self.assertFalse(win.btn_publish.isEnabled())
-            self.assertFalse(win.btn_frame.isEnabled())
-            self.assertFalse(win.btn_watch.isEnabled())
-            self.assertFalse(win.chk_startup.isEnabled())
+            self.assertTrue(win.banners.busy_bar_card.isVisible())
+            self.assertEqual(win.banners.busy_progress.minimum(), 0)
+            self.assertEqual(win.banners.busy_progress.maximum(), 0)
+            self.assertEqual(win.header.lbl_status_pill.text(), 'Sincronizando')
+            self.assertFalse(win.header.btn_sync.isEnabled())
+            self.assertFalse(win.header.btn_pause.isEnabled())
+            self.assertFalse(win.next_tab.btn_publish.isEnabled())
+            self.assertFalse(win.next_tab.btn_frame.isEnabled())
+            self.assertFalse(win.next_tab.btn_watch.isEnabled())
+            self.assertFalse(win.footer.chk_startup.isEnabled())
             sync_release.set()
             self._pump_until(lambda: not win._busy)
-            self.assertFalse(win.busy_bar_card.isVisible())
+            self.assertFalse(win.banners.busy_bar_card.isVisible())
             self.assertNotEqual(sync_tids[0], main_tid)
 
             # 2. Pause runs off main thread with busy bar
@@ -506,7 +508,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
                 win.trigger_pause_or_resume()
                 self.assertTrue(pause_entered.wait(timeout=3))
                 self.app.processEvents()
-                self.assertTrue(win.busy_bar_card.isVisible())
+                self.assertTrue(win.banners.busy_bar_card.isVisible())
                 pause_release.set()
                 self._pump_until(lambda: not win._busy and bool((win.snapshot.get('pause') or {}).get('active')))
             self.assertNotEqual(pause_tids[0], main_tid)
@@ -527,7 +529,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
                 win.trigger_pause_or_resume()
                 self.assertTrue(resume_entered.wait(timeout=3))
                 self.app.processEvents()
-                self.assertTrue(win.busy_bar_card.isVisible())
+                self.assertTrue(win.banners.busy_bar_card.isVisible())
                 resume_release.set()
                 self._pump_until(lambda: not win._busy and not bool((win.snapshot.get('pause') or {}).get('active')))
             self.assertNotEqual(resume_tids[0], main_tid)
@@ -558,7 +560,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
                 win._open_resolve_dialog({'id': 42, 'filename': 'video_a.mp4'})
                 self.assertTrue(resolve_entered.wait(timeout=3))
                 self.app.processEvents()
-                self.assertTrue(win.busy_bar_card.isVisible())
+                self.assertTrue(win.banners.busy_bar_card.isVisible())
                 resolve_release.set()
                 self._pump_until(lambda: not win._busy)
             self.assertNotEqual(resolve_tids[0], main_tid)
@@ -624,13 +626,13 @@ class AsyncUiWorkersTests(unittest.TestCase):
 
             self.assertTrue(entered.wait(timeout=3))
             self.app.processEvents()
-            self.assertTrue(win.framing_progress_box.isVisible())
-            self.assertFalse(win.btn_frame.isEnabled())
-            self.assertFalse(win.btn_publish.isEnabled())
+            self.assertTrue(win.next_tab.framing_progress_box.isVisible())
+            self.assertFalse(win.next_tab.btn_frame.isEnabled())
+            self.assertFalse(win.next_tab.btn_publish.isEnabled())
             release.set()
             self._pump_until(lambda: not win._framing_busy)
 
-            self.assertFalse(win.framing_progress_box.isVisible())
+            self.assertFalse(win.next_tab.framing_progress_box.isVisible())
             self.assertIsNotNone(win.framed_thumb)
             self.assertFalse(win.framed_thumb.isNull())
             self.assertEqual(len(worker_tids), 2)
@@ -664,9 +666,9 @@ class AsyncUiWorkersTests(unittest.TestCase):
             # Trigger multiple overlapping snapshot refreshes while worker 1 is still in flight
             win.history_page = 2
             req2 = win.refresh_snapshot()
-            win.cmb_status.blockSignals(True)
-            win.cmb_status.setCurrentIndex(win.cmb_status.findData('posted'))
-            win.cmb_status.blockSignals(False)
+            win.history_tab.cmb_status.blockSignals(True)
+            win.history_tab.cmb_status.setCurrentIndex(win.history_tab.cmb_status.findData('posted'))
+            win.history_tab.cmb_status.blockSignals(False)
             win.history_page = 1
             req3 = win.refresh_snapshot()
             self.assertGreater(req3, req2)
@@ -956,8 +958,8 @@ class AsyncUiWorkersTests(unittest.TestCase):
 
             # Busy syncing state updates status pill via update_badge (11px pill radius)
             win._set_busy(True, 'Sincronizando…', syncing=True)
-            self.assertIn('border-radius: 11px;', win.lbl_status_pill.styleSheet())
-            self.assertIn(PALETTE['scheduled'], win.lbl_status_pill.styleSheet())
+            self.assertIn('border-radius: 11px;', win.header.lbl_status_pill.styleSheet())
+            self.assertIn(PALETTE['scheduled'], win.header.lbl_status_pill.styleSheet())
             win._set_busy(False)
 
             base_snap = dict(win.snapshot)
@@ -969,9 +971,9 @@ class AsyncUiWorkersTests(unittest.TestCase):
             for state, label, fg, bg in cases:
                 with self.subTest(tray_state=state):
                     snap = dict(base_snap, tray_state=state, tray_label=label)
-                    win._update_status_badge(snap)
+                    win.header.update_status_badge(snap)
                     win._update_next_tab(snap)
-                    for badge in (win.lbl_status_pill, win.lbl_next_badge):
+                    for badge in (win.header.lbl_status_pill, win.next_tab.lbl_next_badge):
                         ss = badge.styleSheet()
                         self.assertIn('border-radius: 11px;', ss)
                         self.assertIn(fg, ss)
@@ -979,9 +981,9 @@ class AsyncUiWorkersTests(unittest.TestCase):
 
             # Empty queue uses neutral semantic colors via update_badge
             empty_snap = dict(base_snap, next_candidate=None, tray_state='no_videos', tray_label='Sem vídeos')
-            win._update_status_badge(empty_snap)
+            win.header.update_status_badge(empty_snap)
             win._update_next_tab(empty_snap)
-            for badge in (win.lbl_status_pill, win.lbl_next_badge):
+            for badge in (win.header.lbl_status_pill, win.next_tab.lbl_next_badge):
                 ss = badge.styleSheet()
                 self.assertIn('border-radius: 11px;', ss)
                 self.assertIn(PALETTE['text_secondary'], ss)
@@ -1029,40 +1031,6 @@ class AsyncUiWorkersTests(unittest.TestCase):
 
         self.assertEqual(results, [])
         self.assertEqual(errors, ['falha simulada no worker'])
-
-    def test_track_worker_retains_active_and_prunes_finished_threads(self) -> None:
-        pool: set = set()
-        first = CallableWorker(lambda: 'ok')
-        track_worker(first, pool=pool)
-        self.assertIn(first, pool)
-        first.start()
-        self.addCleanup(first.wait)
-        first.wait()
-
-        entered = threading.Event()
-        release = threading.Event()
-
-        def slow_work() -> str:
-            entered.set()
-            release.wait(timeout=5)
-            return 'done'
-
-        second = CallableWorker(slow_work)
-        track_worker(second, pool=pool)
-        second.start()
-        self.addCleanup(lambda: (release.set(), second.wait()))
-        self.assertTrue(entered.wait(timeout=3))
-
-        # Finished first worker was pruned when tracking second; active second stays retained
-        self.assertNotIn(first, pool)
-        self.assertIn(second, pool)
-        self.assertEqual(prune_finished_workers(pool), 0)
-        self.assertIn(second, pool)
-
-        release.set()
-        second.wait()
-        self.assertEqual(prune_finished_workers(pool), 1)
-        self.assertEqual(pool, set())
 
     def test_health_service_has_password_with_username_skips_env_read(self) -> None:
         svc = _make_health_service(self.base)
@@ -1159,7 +1127,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             main_thread_io = [ev for ev in io_events if ev[1] == main_tid]
             self.assertEqual(main_thread_io, [], f'I/O síncrono na thread principal: {main_thread_io}')
             self.assertIsNotNone(win.snapshot.get('setup_state'))
-            self.assertTrue(win.setup_card.isHidden())
+            self.assertTrue(win.next_tab.onboarding.setup_card.isHidden())
 
             # Subsequent UI refreshes, busy toggles, and framing callbacks must do ZERO I/O
             io_events.clear()
@@ -1280,11 +1248,12 @@ class AsyncUiWorkersTests(unittest.TestCase):
             self.assertFalse(cfg._is_dirty())
             self.assertFalse(cfg.btn_save.isEnabled())
             self.assertFalse(cfg.btn_revert.isEnabled())
-            self.assertTrue(cfg.btn_pwd.isEnabled())
+            self.assertFalse(cfg.btn_pwd.isEnabled())
             self.assertTrue(all(t != main_tid for t in tids['save']))
 
             # _save_password runs in worker and disables save buttons while running
             cfg.ed_pwd.setText('nova-senha')
+            self.assertTrue(cfg.btn_pwd.isEnabled())
             cfg._save_password()
             self.assertTrue(pwd_entered.wait(timeout=3))
             self.app.processEvents()
@@ -1341,10 +1310,102 @@ class AsyncUiWorkersTests(unittest.TestCase):
         self.assertEqual(svc.settings()['IG_USERNAME'], 'usuario_novo')
         self.assertEqual(svc.settings()['POST_TIME'], '14:15')
         self.assertEqual(cfg.ed_pwd.text(), 'senha-que-falha')
-        self.assertFalse(cfg.lbl_error.isHidden())
-        self.assertIn('Configuração salva, mas não foi possível guardar a senha', cfg.lbl_error.text())
+        self.assertTrue(cfg.lbl_error.isHidden())
+        self.assertFalse(cfg.lbl_pwd_error.isHidden())
+        self.assertIn('Configuração salva, mas não foi possível guardar a senha', cfg.lbl_pwd_error.text())
         self.assertTrue(cfg.btn_save.isEnabled())
         cfg.close()
+
+    def test_config_tab_empty_password_guard_local_error_and_session_vault_status(self) -> None:
+        vault: dict[tuple[str, str], str] = {}
+        svc = _make_health_service(self.base)
+        svc._password_get = lambda s, u: vault.get((s, u))
+        svc._password_set = lambda s, u, p: vault.__setitem__((s, u), p)
+        svc.save({
+            'IG_USERNAME': 'usuario_inicial',
+            'POST_TIME': '09:00',
+            'TIMEZONE': 'America/Sao_Paulo',
+            'DRIVE_ENABLED': 'false',
+            'DRIVE_REMOTE': '',
+        })
+
+        cfg = ConfigTab(svc)
+        self.addCleanup(cfg.wait)
+        self.addCleanup(cfg.close)
+        cfg.show()
+        self._pump_until(lambda: cfg.ed_user.text() == 'usuario_inicial')
+
+        # 1) Empty password keeps btn_pwd disabled; typing one character enables it
+        self.assertEqual(cfg.ed_pwd.text(), '')
+        self.assertFalse(cfg.btn_pwd.isEnabled())
+        cfg.ed_pwd.setText('a')
+        self.assertTrue(cfg.btn_pwd.isEnabled())
+        cfg.ed_pwd.clear()
+        self.assertFalse(cfg.btn_pwd.isEnabled())
+
+        # 2) Programmatic _save_password with empty ed_pwd never locks controller or invokes save_password
+        with patch.object(svc, 'save_password') as save_pwd_mock:
+            cfg._save_password()
+            self.app.processEvents()
+        self.assertFalse(cfg._saving)
+        self.assertFalse(cfg.controller.is_busy)
+        self.assertIsNone(cfg._worker)
+        save_pwd_mock.assert_not_called()
+
+        # 3) Password save failure renders inside pwd_card (lbl_pwd_error), leaving top lbl_error hidden
+        cfg.ed_pwd.setText('segredo-123')
+        with patch.object(svc, 'save_password', side_effect=RuntimeError('cofre indisponível')):
+            cfg._save_password()
+            self._pump_until(lambda: not cfg._saving)
+        self.assertTrue(cfg.lbl_error.isHidden())
+        self.assertFalse(cfg.lbl_pwd_error.isHidden())
+        self.assertIn('cofre indisponível', cfg.lbl_pwd_error.text())
+        self.assertNotIn('segredo-123', cfg.lbl_pwd_error.text())
+
+        # Editing ed_pwd clears lbl_pwd_error
+        cfg.ed_pwd.setText('segredo-456')
+        self.assertTrue(cfg.lbl_pwd_error.isHidden())
+        self.assertEqual(cfg.lbl_pwd_error.text(), '')
+
+        # _revert clears lbl_pwd_error
+        with patch.object(svc, 'save_password', side_effect=RuntimeError('erro temporário')):
+            cfg._save_password()
+            self._pump_until(lambda: not cfg._saving)
+        self.assertFalse(cfg.lbl_pwd_error.isHidden())
+        cfg._revert()
+        self.assertTrue(cfg.lbl_pwd_error.isHidden())
+        cfg.wait()
+        self.app.processEvents()
+
+        # Starting a new save clears lbl_pwd_error even if form validation fails
+        cfg.ed_pwd.setText('segredo-789')
+        with patch.object(svc, 'save_password', side_effect=RuntimeError('erro 2')):
+            cfg._save_password()
+            self._pump_until(lambda: not cfg._saving)
+        self.assertFalse(cfg.lbl_pwd_error.isHidden())
+        cfg.ed_time.setText('99:99')
+        cfg._save()
+        self.assertTrue(cfg.lbl_pwd_error.isHidden())
+        self.assertFalse(cfg.lbl_error.isHidden())
+
+        # 4) Saving password for an unsaved username updates lbl_pwd immediately
+        cfg.ed_time.setText('09:00')
+        cfg.ed_user.setText('novo_usuario')
+        cfg.ed_pwd.setText('senha-nova')
+        cfg._save_password()
+        self._pump_until(lambda: not cfg._saving)
+        self.assertEqual(cfg.ed_pwd.text(), '')
+        self.assertFalse(cfg.btn_pwd.isEnabled())
+        self.assertNotEqual(cfg.lbl_pwd.text(), 'Ainda não guardada no cofre do Windows.')
+        self.assertIn('Guardada no cofre do Windows', cfg.lbl_pwd.text())
+        self.assertIn('novo_usuario', cfg.lbl_pwd.text())
+        self.assertTrue(cfg.lbl_pwd_feedback.isVisible())
+
+        # Saving settings afterwards keeps vault status as saved for the now-persisted user
+        cfg._save()
+        self._pump_until(lambda: not cfg._saving)
+        self.assertEqual(cfg.lbl_pwd.text(), 'Guardada no cofre do Windows.')
+        self.assertTrue(cfg.lbl_feedback.isVisible())
 
     def test_main_thread_wall_time_with_populated_cache_and_slow_keyring(self) -> None:
         for idx in range(250):
@@ -1419,6 +1480,213 @@ class AsyncUiWorkersTests(unittest.TestCase):
             # With 40ms keyring latency, 12 synchronous calls would take >480ms; cached/precomputed path stays fast.
             self.assertLess(elapsed_ms, 200.0, f'Main thread blocked for {elapsed_ms:.1f}ms')
             win.close()
+
+    def test_tray_quit_stops_timers_and_joins_active_snapshot_worker(self) -> None:
+        backend = self._make_backend()
+        entered = threading.Event()
+        release = threading.Event()
+        worker_finished = threading.Event()
+        orig_load = backend.load_snapshot
+
+        def gated_load(*args, **kwargs):
+            entered.set()
+            release.wait(timeout=5)
+            try:
+                return orig_load(*args, **kwargs)
+            finally:
+                worker_finished.set()
+
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+            patch.object(backend, 'load_snapshot', side_effect=gated_load),
+        ):
+            win = MainWindow(backend, tray_available=True)
+            self.addCleanup(lambda: (release.set(), win.shutdown_workers(wait_for_completion=True)))
+            tray = setup_tray(win, self.app)
+            win.show()
+            self.assertTrue(entered.wait(timeout=3))
+            self.assertTrue(win._worker_pool.workers)
+
+            # Closing window while allow_quit is False must still hide to tray without shutting down.
+            with patch.object(tray, 'isVisible', return_value=True):
+                win.close()
+            self.assertFalse(win.isVisible())
+            self.assertFalse(win._shutting_down)
+            self.assertTrue(win.poll_timer.isActive())
+
+            quit_action = next(a for a in tray.contextMenu().actions() if a.text() == 'Sair')
+            quit_states: list[tuple[bool, bool, int]] = []
+
+            def record_quit() -> None:
+                quit_states.append((worker_finished.is_set(), win._shutting_down, len(win._worker_pool.workers)))
+
+            releaser = threading.Timer(0.05, release.set)
+            releaser.start()
+            self.addCleanup(releaser.cancel)
+            with patch.object(self.app, 'quit', side_effect=record_quit) as quit_mock:
+                quit_action.trigger()
+
+            quit_mock.assert_called_once()
+            self.assertEqual(quit_states, [(True, True, 0)])
+            self.assertTrue(win.allow_quit)
+            self.assertTrue(win._shutting_down)
+            self.assertFalse(win.poll_timer.isActive())
+            self.assertFalse(win._startup_diag_timer.isActive())
+            self.assertEqual(win._worker_pool.workers, [])
+
+    def test_run_gui_normal_mode_teardown_shuts_down_workers_and_closes_guard(self) -> None:
+        backend = AppBackend(
+            db_path=self.db_path,
+            video_dir=self.vdir,
+            work_dir=self.wdir,
+            thumb_dir=self.tdir,
+            lock_path=self.base / 'process.lock',
+            session_path=self.session_path,
+            clock=self.clock,
+            drive_sync_fn=lambda: None,
+            uploader=lambda s, t, m: type('S', (), {'pk': 'pk-1'})(),
+            schedule_inspector=lambda: {
+                'supported': True,
+                'task_name': 'InstagramStoriesPessoal',
+                'exists': True,
+                'enabled': True,
+                'state': 'Ready',
+                'last_run_at': None,
+                'next_run_at': '2026-12-03T09:00:00-03:00',
+                'last_result': 0,
+                'timezone_mismatch': False,
+                'stale': False,
+                'error': None,
+            },
+            startup_toggle_fn=lambda enabled: enabled,
+            health_service=_make_health_service(self.base),
+            is_demo=False,
+        )
+        entered = threading.Event()
+        release = threading.Event()
+        worker_finished = threading.Event()
+        orig_load = backend.load_snapshot
+
+        def gated_load(*args, **kwargs):
+            entered.set()
+            release.wait(timeout=5)
+            try:
+                return orig_load(*args, **kwargs)
+            finally:
+                worker_finished.set()
+
+        class FakeGuard(QObject):
+            activate_requested = Signal()
+
+            def __init__(self, _name: str) -> None:
+                super().__init__()
+                self.closed = False
+
+            def try_acquire(self) -> bool:
+                return True
+
+            def close(self) -> None:
+                self.closed = True
+
+        guards: list[FakeGuard] = []
+        created_windows: list[MainWindow] = []
+        orig_main_window = MainWindow
+
+        def make_guard(name: str) -> FakeGuard:
+            g = FakeGuard(name)
+            guards.append(g)
+            return g
+
+        def make_window(*args, **kwargs) -> MainWindow:
+            w = orig_main_window(*args, **kwargs)
+            created_windows.append(w)
+            return w
+
+        def fake_exec() -> int:
+            self.assertTrue(entered.wait(timeout=3))
+            releaser = threading.Timer(0.05, release.set)
+            releaser.start()
+            self.addCleanup(releaser.cancel)
+            return 0
+
+        self.addCleanup(release.set)
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+            patch.object(backend, 'load_snapshot', side_effect=gated_load),
+            patch('stories_app.ui.app.install_crash_log'),
+            patch('stories_app.ui.app.AppBackend', return_value=backend),
+            patch('stories_app.ui.app.SingleInstanceGuard', side_effect=make_guard),
+            patch('stories_app.ui.app.MainWindow', side_effect=make_window),
+            patch.object(QSystemTrayIcon, 'isSystemTrayAvailable', return_value=True),
+            patch.object(self.app, 'exec', side_effect=fake_exec),
+        ):
+            rc = run_gui(demo=False)
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(created_windows), 1)
+        win = created_windows[0]
+        self.assertTrue(worker_finished.is_set())
+        self.assertTrue(win._shutting_down)
+        self.assertFalse(win.poll_timer.isActive())
+        self.assertFalse(win._startup_diag_timer.isActive())
+        self.assertEqual(win._worker_pool.workers, [])
+        self.assertEqual(len(guards), 1)
+        self.assertTrue(guards[0].closed)
+
+    def test_run_gui_closes_guard_even_when_shutdown_workers_raises(self) -> None:
+        backend = self._make_backend()
+
+        class FakeGuard(QObject):
+            activate_requested = Signal()
+
+            def __init__(self, _name: str) -> None:
+                super().__init__()
+                self.closed = False
+
+            def try_acquire(self) -> bool:
+                return True
+
+            def close(self) -> None:
+                self.closed = True
+
+        guards: list[FakeGuard] = []
+        created_windows: list[MainWindow] = []
+        orig_main_window = MainWindow
+
+        def make_guard(name: str) -> FakeGuard:
+            g = FakeGuard(name)
+            guards.append(g)
+            return g
+
+        def make_window(*args, **kwargs) -> MainWindow:
+            w = orig_main_window(*args, **kwargs)
+            created_windows.append(w)
+            return w
+
+        orig_shutdown = MainWindow.shutdown_workers
+
+        def failing_shutdown(win_self: MainWindow, *, wait_for_completion: bool = False) -> None:
+            orig_shutdown(win_self, wait_for_completion=wait_for_completion)
+            raise RuntimeError('teardown boom')
+
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+            patch('stories_app.ui.app.install_crash_log'),
+            patch('stories_app.ui.app.AppBackend', return_value=backend),
+            patch('stories_app.ui.app.SingleInstanceGuard', side_effect=make_guard),
+            patch('stories_app.ui.app.MainWindow', side_effect=make_window),
+            patch.object(MainWindow, 'shutdown_workers', failing_shutdown),
+            patch.object(QSystemTrayIcon, 'isSystemTrayAvailable', return_value=False),
+            patch.object(self.app, 'exec', return_value=0),
+            self.assertRaisesRegex(RuntimeError, 'teardown boom'),
+        ):
+            run_gui(demo=False)
+
+        self.assertEqual(len(guards), 1)
+        self.assertTrue(guards[0].closed)
 
 
 if __name__ == '__main__':

@@ -63,6 +63,8 @@ class UiModularizationTests(unittest.TestCase):
         self.assertNotIn('_set_status_pill', app_src)
         self.assertNotIn('_ActionWorker', app_src)
         self.assertNotIn('_ObjectWorker', app_src)
+        self.assertNotIn('__getattr__', app_src)
+        self.assertNotIn('_TAB_ATTR_ALIASES', app_src)
         self.assertNotRegex(app_src, r'config_tab\._')
         self.assertNotRegex(app_src, r'diag_tab\._')
 
@@ -207,10 +209,10 @@ class UiModularizationTests(unittest.TestCase):
 
             # Canonical update_badge styling (border-radius: 11px) during busy and failure states
             win._set_busy(True, 'Sincronizando…', syncing=True)
-            self.assertIn('border-radius: 11px', win.lbl_status_pill.styleSheet())
+            self.assertIn('border-radius: 11px', win.header.lbl_status_pill.styleSheet())
             win._set_busy(False)
             win._on_snapshot_failed(win._snapshot_seq, 'falha simulada')
-            self.assertIn('border-radius: 11px', win.lbl_status_pill.styleSheet())
+            self.assertIn('border-radius: 11px', win.header.lbl_status_pill.styleSheet())
             win.close()
 
 

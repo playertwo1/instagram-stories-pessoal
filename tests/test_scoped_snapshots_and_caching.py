@@ -34,6 +34,7 @@ from stories_app.scheduler_info import (
     update_task_time,
 )
 from stories_app.ui.app import AppBackend, MainWindow
+from stories_app.ui.queue_tab import QueueTab
 from stories_app.ui.settings_tabs import DiagnosticsTab
 from stories_app.ui.theme import APP_QSS
 from stories_app.ui.widgets import clear_tray_icon_cache, create_tray_icon
@@ -329,32 +330,32 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
                 patch.object(win, '_update_queue_tab', side_effect=AssertionError('_update_queue_tab must not run')) as _,
             ):
                 # 1. Next page
-                win._next_history_page()
+                win.history_tab._next_page()
                 self._pump_until(lambda: win._applied_history_seq == win._history_seq and win._history_worker is None)
                 self.assertEqual(win.history_page, 2)
                 self.assertEqual(len(win.snapshot['history']['items']), 5)
 
                 # 2. Prev page
-                win._prev_history_page()
+                win.history_tab._prev_page()
                 self._pump_until(lambda: win._applied_history_seq == win._history_seq and win._history_worker is None)
                 self.assertEqual(win.history_page, 1)
                 self.assertEqual(len(win.snapshot['history']['items']), 10)
 
                 # 3. Filter by status
-                win.cmb_status.setCurrentIndex(win.cmb_status.findData('failed'))
+                win.history_tab.cmb_status.setCurrentIndex(win.history_tab.cmb_status.findData('failed'))
                 self._pump_until(lambda: win._applied_history_seq == win._history_seq and win._history_worker is None)
                 self.assertEqual(win.snapshot['history']['status_filter'], 'failed')
                 self.assertEqual(win.snapshot['history']['total'], 7)
 
                 # 4. Filter by date
-                win.chk_date_filter.setChecked(True)
-                win.date_filter_edit.setDate(QDate(2026, 11, 15))
-                win._reset_history_page_and_refresh()
+                win.history_tab.chk_date_filter.setChecked(True)
+                win.history_tab.date_filter_edit.setDate(QDate(2026, 11, 15))
+                win.history_tab._reset_page_and_emit()
                 self._pump_until(lambda: win._applied_history_seq == win._history_seq and win._history_worker is None)
                 self.assertEqual(win.snapshot['history']['date_filter'], '2026-11-15')
 
                 # 5. Clear filters
-                win._clear_history_filters()
+                win.history_tab.clear_filters()
                 self._pump_until(lambda: win._applied_history_seq == win._history_seq and win._history_worker is None)
                 self.assertEqual(win.snapshot['history']['total'], 15)
 
@@ -490,13 +491,13 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
             # First explicit apply with thumb_path
             win._apply_snapshot(snap, str(thumb_path), None)
             first_thumb_obj = win.current_thumb
-            first_queue_widget = win.queue_list_container.itemAt(0).widget()
-            first_history_widget = win.history_list_layout.itemAt(0).widget()
+            first_queue_widget = win.queue_tab.queue_list_container.itemAt(0).widget()
+            first_history_widget = win.history_tab.history_list_layout.itemAt(0).widget()
             tray.setIcon.reset_mock()
 
             # Second identical apply: reuses QPixmap, skips scaled(), skips setIcon, skips _clear_layout
             with (
-                patch.object(win, '_clear_layout', wraps=win._clear_layout) as spy_clear,
+                patch.object(QueueTab, '_clear_layout', wraps=QueueTab._clear_layout) as spy_clear,
                 patch.object(QPixmap, 'scaled', wraps=QPixmap.scaled) as spy_scaled,
             ):
                 win._apply_snapshot(snap, str(thumb_path), None)
@@ -505,8 +506,8 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
 
             self.assertIs(win.current_thumb, first_thumb_obj)
             self.assertEqual(tray.setIcon.call_count, 0)
-            self.assertIs(win.queue_list_container.itemAt(0).widget(), first_queue_widget)
-            self.assertIs(win.history_list_layout.itemAt(0).widget(), first_history_widget)
+            self.assertIs(win.queue_tab.queue_list_container.itemAt(0).widget(), first_queue_widget)
+            self.assertIs(win.history_tab.history_list_layout.itemAt(0).widget(), first_history_widget)
 
             win.allow_quit = True
             win.close()
