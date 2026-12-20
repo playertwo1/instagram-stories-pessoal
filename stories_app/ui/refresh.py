@@ -118,6 +118,7 @@ class WindowRefreshMixin:
     def refresh_history(self) -> int:
         self._history_seq += 1
         req_id = self._history_seq
+        self.history_tab.set_loading(True)
         if self._history_worker is not None and self._history_worker.isRunning():
             self._history_pending = True
             return req_id
@@ -126,6 +127,7 @@ class WindowRefreshMixin:
 
     def _start_history_worker(self, req_id: int) -> None:
         self._history_pending = False
+        self.history_tab.set_loading(True)
         worker = HistoryWorker(
             self.backend,
             self.history_tab.page,
@@ -154,6 +156,8 @@ class WindowRefreshMixin:
             self._history_worker = None
         if self._history_pending and not self._shutting_down and self._history_worker is None:
             self._start_history_worker(self._history_seq)
+        elif self._history_worker is None and not self._history_pending:
+            self.history_tab.set_loading(False)
 
     def _on_history_failed(self, request_id: int, msg: str) -> None:
         if request_id < self._history_seq:

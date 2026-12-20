@@ -4,7 +4,7 @@ from __future__ import annotations
 import copy
 from datetime import date
 
-from PySide6.QtCore import QDate, QLocale, Qt, Signal
+from PySide6.QtCore import QDate, QLocale, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -27,6 +28,8 @@ from stories_app.ui.widgets import (
     make_badge,
 )
 
+_DATE_FILTER_DEBOUNCE_MS = 250
+
 
 class HistoryTab(QWidget):
     """Exibe o histórico paginado e filtrável de tentativas de publicação."""
@@ -38,14 +41,26 @@ class HistoryTab(QWidget):
     def __init__(self, parent: QWidget | None = None, *, initial_date: date | None = None) -> None:
         super().__init__(parent)
         self.page = 1
+        self._total_pages = 1
+        self._loading = False
+        self._busy = False
         self._last_history_sig: object = None
         self._history_resolve_buttons: list[QPushButton] = []
+
+        self._date_debounce_timer = QTimer(self)
+        self._date_debounce_timer.setSingleShot(True)
+        self._date_debounce_timer.setInterval(_DATE_FILTER_DEBOUNCE_MS)
+        self._date_debounce_timer.timeout.connect(self._on_date_debounce_timeout)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 14)
         layout.setSpacing(10)
 
-        filters = QHBoxLayout()
+        filter_bar = QFrame()
+        filter_bar.setObjectName('Card')
+        filters = QHBoxLayout(filter_bar)
+        filters.setContentsMargins(12, 8, 12, 8)
+        filters.setSpacing(10)
         self.lbl_status_filter = QLabel('Situação:')
         self.cmb_status = QComboBox()
         self.cmb_status.setAccessibleName('Filtrar histórico por situação')
@@ -68,25 +83,34 @@ class HistoryTab(QWidget):
         self.date_filter_edit.setAccessibleName('Filtrar histórico por data, formato dd/MM/aaaa')
         self.lbl_date_filter.setBuddy(self.date_filter_edit)
         self.date_filter_edit.setMaximumWidth(150)
-        self.btn_filter = QPushButton('Filtrar')
-        self.btn_filter.setAccessibleName('Aplicar filtros do histórico')
         self.btn_clear_filters = QPushButton('Limpar filtros')
         self.btn_clear_filters.setAccessibleName('Limpar filtros do histórico')
+        self.btn_clear_filters.setEnabled(False)
         filters.addWidget(self.lbl_status_filter)
         filters.addWidget(self.cmb_status)
         filters.addWidget(self.chk_date_filter)
         filters.addWidget(self.lbl_date_filter)
         filters.addWidget(self.date_filter_edit)
-        filters.addWidget(self.btn_filter)
-        filters.addWidget(self.btn_clear_filters)
         filters.addStretch(1)
-        layout.addLayout(filters)
+        filters.addWidget(self.btn_clear_filters)
+        layout.addWidget(filter_bar)
 
-        self.lbl_history_filter_error = QLabel('')
-        self.lbl_history_filter_error.setWordWrap(True)
-        self.lbl_history_filter_error.setStyleSheet(f'color: {PALETTE["attention"]}; font-weight: 600;')
-        self.lbl_history_filter_error.setVisible(False)
-        layout.addWidget(self.lbl_history_filter_error)
+        self.loading_strip = QWidget()
+        loading_layout = QVBoxLayout(self.loading_strip)
+        loading_layout.setContentsMargins(2, 0, 2, 0)
+        loading_layout.setSpacing(4)
+        self.lbl_loading = QLabel('Carregando histórico…')
+        self.lbl_loading.setObjectName('Subtle')
+        self.loading_progress = QProgressBar()
+        self.loading_progress.setRange(0, 100)
+        self.loading_progress.setValue(0)
+        self.loading_progress.setTextVisible(False)
+        self.loading_progress.setFixedHeight(4)
+        self.loading_progress.setAccessibleName('Carregando histórico')
+        loading_layout.addWidget(self.lbl_loading)
+        loading_layout.addWidget(self.loading_progress)
+        self.loading_strip.setVisible(False)
+        layout.addWidget(self.loading_strip)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -100,20 +124,22 @@ class HistoryTab(QWidget):
         pager = QHBoxLayout()
         self.btn_prev_page = QPushButton('← Anterior')
         self.btn_prev_page.setAccessibleName('Página anterior do histórico')
+        self.btn_prev_page.setEnabled(False)
         self.lbl_page = QLabel('Página 1')
         self.lbl_page.setObjectName('Muted')
         self.lbl_page.setAccessibleName('Indicador de página do histórico')
         self.btn_next_page = QPushButton('Próxima →')
         self.btn_next_page.setAccessibleName('Próxima página do histórico')
+        self.btn_next_page.setEnabled(False)
         pager.addStretch(1)
         pager.addWidget(self.btn_prev_page)
         pager.addWidget(self.lbl_page)
         pager.addWidget(self.btn_next_page)
         layout.addLayout(pager)
 
-        self.btn_filter.clicked.connect(self._reset_page_and_emit)
         self.btn_clear_filters.clicked.connect(self.clear_filters)
         self.chk_date_filter.toggled.connect(self._on_date_filter_toggled)
+        self.date_filter_edit.dateChanged.connect(self._on_date_changed)
         self.cmb_status.currentIndexChanged.connect(self._reset_page_and_emit)
         self.btn_prev_page.clicked.connect(self._prev_page)
         self.btn_next_page.clicked.connect(self._next_page)
@@ -127,31 +153,76 @@ class HistoryTab(QWidget):
         qd = self.date_filter_edit.date()
         return date(qd.year(), qd.month(), qd.day()).isoformat()
 
+    def has_active_filters(self) -> bool:
+        return self.status_filter() != 'all' or self.chk_date_filter.isChecked()
+
+    def is_loading(self) -> bool:
+        return self._loading
+
+    def stop_timers(self) -> None:
+        self._date_debounce_timer.stop()
+
+    def _sync_controls_enabled(self) -> None:
+        controls_enabled = not self._loading
+        self.cmb_status.setEnabled(controls_enabled)
+        self.chk_date_filter.setEnabled(controls_enabled)
+        self.date_filter_edit.setEnabled(controls_enabled and self.chk_date_filter.isChecked())
+        self.btn_clear_filters.setEnabled(controls_enabled and self.has_active_filters())
+        self.btn_prev_page.setEnabled(controls_enabled and self.page > 1)
+        self.btn_next_page.setEnabled(controls_enabled and self.page < self._total_pages)
+        resolve_enabled = not (self._busy or self._loading)
+        for btn in self._history_resolve_buttons:
+            btn.setEnabled(resolve_enabled)
+
+    def set_loading(self, loading: bool) -> None:
+        self._loading = bool(loading)
+        if self._loading:
+            self.loading_progress.setRange(0, 0)
+            self.loading_strip.setVisible(True)
+        else:
+            self.loading_strip.setVisible(False)
+            self.loading_progress.setRange(0, 100)
+            self.loading_progress.setValue(0)
+        self._sync_controls_enabled()
+
     def _on_date_filter_toggled(self, checked: bool) -> None:
-        self.date_filter_edit.setEnabled(checked)
+        self._date_debounce_timer.stop()
+        self._sync_controls_enabled()
+        self._reset_page_and_emit()
+
+    def _on_date_changed(self, _qdate: QDate) -> None:
+        if self.chk_date_filter.isChecked():
+            self._date_debounce_timer.start()
+        else:
+            self._date_debounce_timer.stop()
+
+    def _on_date_debounce_timeout(self) -> None:
+        if self.chk_date_filter.isChecked():
+            self._reset_page_and_emit()
 
     def clear_filters(self) -> None:
+        self._date_debounce_timer.stop()
         self.cmb_status.blockSignals(True)
         self.cmb_status.setCurrentIndex(0)
         self.cmb_status.blockSignals(False)
         self.chk_date_filter.blockSignals(True)
         self.chk_date_filter.setChecked(False)
         self.chk_date_filter.blockSignals(False)
-        self.date_filter_edit.setEnabled(False)
-        self.lbl_history_filter_error.setText('')
-        self.lbl_history_filter_error.setVisible(False)
         self.page = 1
+        self._sync_controls_enabled()
         self.filters_changed.emit()
 
     def _reset_page_and_emit(self) -> None:
-        self.lbl_history_filter_error.setText('')
-        self.lbl_history_filter_error.setVisible(False)
+        self._date_debounce_timer.stop()
         self.page = 1
+        self._sync_controls_enabled()
         self.filters_changed.emit()
 
     def set_busy(self, busy: bool) -> None:
+        self._busy = bool(busy)
+        resolve_enabled = not (self._busy or self._loading)
         for btn in self._history_resolve_buttons:
-            btn.setEnabled(not busy)
+            btn.setEnabled(resolve_enabled)
 
     def _prev_page(self) -> None:
         if self.page > 1:
@@ -163,13 +234,16 @@ class HistoryTab(QWidget):
         self.filters_changed.emit()
 
     def update_view(self, snap: dict, *, busy: bool = False) -> None:
+        self._busy = bool(busy)
         hist = snap.get('history') or {}
         items = hist.get('items') or []
         has_filter = self.status_filter() != 'all' or bool(self.date_filter())
         total = int(hist.get('total') or 0)
         psize = max(1, int(hist.get('page_size') or 10))
+        self._total_pages = max(1, (total + psize - 1) // psize)
         history_sig = (items, total, psize, self.page, has_filter)
         if history_sig == self._last_history_sig:
+            self._sync_controls_enabled()
             return
         self._last_history_sig = copy.deepcopy(history_sig)
         self._history_resolve_buttons.clear()
@@ -239,7 +313,7 @@ class HistoryTab(QWidget):
             if st in ('unknown', 'claimed'):
                 btn_res = QPushButton('Registrar verificação →')
                 btn_res.setObjectName('PrimaryButton')
-                btn_res.setEnabled(not busy)
+                btn_res.setEnabled(not (self._busy or self._loading))
                 btn_res.clicked.connect(lambda _=False, att=item: self.resolve_requested.emit(att))
                 self._history_resolve_buttons.append(btn_res)
                 lay.addWidget(btn_res, 0, Qt.AlignmentFlag.AlignLeft)
@@ -267,9 +341,5 @@ class HistoryTab(QWidget):
 
             self.history_list_layout.insertWidget(row_idx, card)
 
-        total = int(hist.get('total') or 0)
-        psize = max(1, int(hist.get('page_size') or 10))
-        total_pages = max(1, (total + psize - 1) // psize)
-        self.lbl_page.setText(f'Página {self.page} de {total_pages} ({total} itens)')
-        self.btn_prev_page.setEnabled(self.page > 1)
-        self.btn_next_page.setEnabled(self.page < total_pages)
+        self.lbl_page.setText(f'Página {self.page} de {self._total_pages} ({total} itens)')
+        self._sync_controls_enabled()

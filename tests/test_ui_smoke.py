@@ -740,27 +740,38 @@ class UiSmokeTests(unittest.TestCase):
             win.banners.btn_banner_action.click()
         login_mock.assert_called_once()
 
-        # 4) Filtro de data localizado (dd/MM/yyyy) no Histórico e botão Limpar filtros
+        # 4) Filtro de data localizado (dd/MM/yyyy) com aplicação automática no Histórico e botão Limpar filtros
         win.tabs.setCurrentIndex(2)
+        self.assertFalse(hasattr(win.history_tab, 'btn_filter'))
+        self.assertFalse(hasattr(win.history_tab, 'lbl_history_filter_error'))
         self.assertEqual(win.history_tab.date_filter_edit.displayFormat(), 'dd/MM/yyyy')
         self.assertTrue(win.history_tab.date_filter_edit.calendarPopup())
         self.assertFalse(win.history_tab.chk_date_filter.isChecked())
         self.assertFalse(win.history_tab.date_filter_edit.isEnabled())
+        self.assertFalse(win.history_tab.btn_clear_filters.isEnabled())
 
         win.history_tab.chk_date_filter.setChecked(True)
+        self._pump_until(lambda: win._history_worker is None and not win.history_tab.is_loading())
         self.assertTrue(win.history_tab.date_filter_edit.isEnabled())
+        self.assertTrue(win.history_tab.btn_clear_filters.isEnabled())
         win.history_tab.date_filter_edit.setDate(QDate(2026, 12, 2))
         self.assertEqual(win.history_tab.date_filter(), '2026-12-02')
-        win.history_tab.btn_filter.click()
-        self.app.processEvents()
-        self.assertFalse(win.history_tab.lbl_history_filter_error.isVisible())
+        self._pump_until(
+            lambda: win.snapshot['history']['date_filter'] == '2026-12-02'
+            and win._history_worker is None
+            and not win.history_tab.is_loading()
+        )
 
         win.history_tab.btn_clear_filters.click()
-        self.app.processEvents()
+        self._pump_until(
+            lambda: win.snapshot['history']['date_filter'] is None
+            and win._history_worker is None
+            and not win.history_tab.is_loading()
+        )
         self.assertFalse(win.history_tab.chk_date_filter.isChecked())
         self.assertFalse(win.history_tab.date_filter_edit.isEnabled())
+        self.assertFalse(win.history_tab.btn_clear_filters.isEnabled())
         self.assertEqual(win.history_tab.date_filter(), '')
-        self.assertFalse(win.history_tab.lbl_history_filter_error.isVisible())
 
         # 5) Motivo exato de btn_publish desabilitado quando vídeo horizontal precisa de enquadramento
         horiz_snap = dict(win.snapshot)
