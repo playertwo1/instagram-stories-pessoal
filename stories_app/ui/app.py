@@ -23,14 +23,17 @@ from stories_app.framing import FramedCopyResult
 from stories_app.scheduler_info import invalidate_windows_task_cache, update_task_time
 from stories_app.ui.actions import WindowActionsMixin
 from stories_app.ui.backend import AppBackend
+from stories_app.ui.config_tab import ConfigTab
 from stories_app.ui.controller import UIStateController
 from stories_app.ui.crash_log import install_crash_log
 from stories_app.ui.demo import create_demo_backend
+from stories_app.ui.diagnostics_tab import DiagnosticsTab
+from stories_app.ui.dialogs import TwoFactorBridge
+from stories_app.ui.framing_dialog import FramingDialog
 from stories_app.ui.history_tab import HistoryTab
 from stories_app.ui.next_tab import NextTab, ThumbKey
 from stories_app.ui.queue_tab import QueueTab
 from stories_app.ui.refresh import WindowRefreshMixin
-from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
 from stories_app.ui.shell_widgets import (
     FooterBar,
     HeaderBar,
@@ -40,11 +43,7 @@ from stories_app.ui.shell_widgets import (
 )
 from stories_app.ui.single_instance import SingleInstanceGuard
 from stories_app.ui.theme import APP_QSS, PALETTE
-from stories_app.ui.widgets import (
-    FramingDialog,
-    TwoFactorBridge,
-    update_badge,
-)
+from stories_app.ui.widgets import update_badge
 from stories_app.ui.workers import WorkerPool
 
 __all__ = ['AppBackend', 'FramingDialog', 'MainWindow', 'QMessageBox', 'run_gui']

@@ -860,7 +860,7 @@ class UiSmokeTests(unittest.TestCase):
         self.assertIsNone(fdlg._worker)
 
         fdlg.rb_fill.setChecked(True)
-        with patch('stories_app.ui.widgets._RenderWorker', _NextWorker):
+        with patch('stories_app.ui.framing_dialog._RenderWorker', _NextWorker):
             fdlg._start_render()
         self.assertEqual(len(fake_started), 1)
 
