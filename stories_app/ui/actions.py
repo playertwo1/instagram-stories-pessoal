@@ -22,11 +22,10 @@ from stories_app.ui.framing_dialog import FramingDialog
 from stories_app.ui.workers import CallableWorker
 
 if TYPE_CHECKING:
-    from PySide6.QtWidgets import QCheckBox
-
     from stories_app.ui.backend import AppBackend
     from stories_app.ui.diagnostics_tab import DiagnosticsTab
     from stories_app.ui.next_tab import NextTab
+    from stories_app.ui.shell_widgets import FooterBar
     from stories_app.ui.workers import WorkerPool
 
 
@@ -51,7 +50,7 @@ class WindowActionsMixin:
         ui_controller: UIStateController
         next_tab: NextTab
         diag_tab: DiagnosticsTab
-        chk_startup: QCheckBox
+        footer: FooterBar
 
         @property
         def _busy(self) -> bool: ...
@@ -94,9 +93,9 @@ class WindowActionsMixin:
         try:
             self.backend.startup_toggle_fn(checked)
         except Exception as exc:  # noqa: BLE001  # UI boundary: warn user on startup preference error
-            self.chk_startup.blockSignals(True)
-            self.chk_startup.setChecked(not checked)
-            self.chk_startup.blockSignals(False)
+            self.footer.chk_startup.blockSignals(True)
+            self.footer.chk_startup.setChecked(not checked)
+            self.footer.chk_startup.blockSignals(False)
             msgbox = _app_symbol('QMessageBox', QMessageBox)
             msgbox.warning(self._parent_widget(), 'Inicialização', f'Não foi possível alterar a preferência: {exc}')
 

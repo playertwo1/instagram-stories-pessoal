@@ -418,6 +418,7 @@ class HealthService:
         session_path: Path,
         db_path: Path,
         stories_module=None,
+        runtime_config=None,
         which: Callable[[str], str | None] = shutil.which,
         runner: Callable[..., subprocess.CompletedProcess] = subprocess.run,
         password_get: Callable[[str, str], str | None] | None = None,
@@ -435,6 +436,7 @@ class HealthService:
         self.session_path = session_path
         self.db_path = db_path
         self.stories_module = stories_module
+        self.runtime_config = runtime_config
         self.which = which
         self.runner = runner
         self.password_get = password_get
@@ -449,8 +451,8 @@ class HealthService:
 
     def save(self, values: dict[str, str]) -> dict[str, str]:
         saved = ss.save_settings(self.env_path, values)
-        if self.stories_module is not None:
-            ss.apply_to_runtime(saved, self.stories_module)
+        if self.runtime_config is not None or self.stories_module is not None:
+            ss.apply_to_runtime(saved, self.stories_module, config=self.runtime_config)
         from .scheduler_info import invalidate_windows_task_cache
         invalidate_windows_task_cache()
         return saved
