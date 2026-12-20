@@ -544,16 +544,19 @@ class PipelineHelperTests(unittest.TestCase):
         self.assertTrue(any('idx_attempts_status_id' in d for d in p_stuck), p_stuck)
         self.assertFalse(any(d.startswith('SCAN a') for d in p_stuck), p_stuck)
 
-        # 6. find_posted_attempt_for_day (both include_filename=False and True)
-        for sql in (
-            f'SELECT * FROM attempts WHERE id = ({pipeline._POSTED_FOR_DAY_ID_SQL})',
-            f'SELECT a.*, v.filename FROM attempts a JOIN videos v ON v.id = a.video_id WHERE a.id = ({pipeline._POSTED_FOR_DAY_ID_SQL})',
-        ):
-            p_posted = plan_details(sql, ('2026-12-01', '2026-12-01', '2026-12-01'))
-            self.assertTrue(any('uq_one_posted_per_observed_day' in d for d in p_posted), p_posted)
-            self.assertTrue(any('idx_attempts_posted_local_day' in d for d in p_posted), p_posted)
-            self.assertTrue(any('idx_attempts_posted_plausible_day' in d for d in p_posted), p_posted)
-            self.assertFalse(any(d.startswith(('SCAN attempts', 'SCAN a')) for d in p_posted), p_posted)
+        # 6. find_posted_attempt_for_day and core.queries.find_posted_for_day (both include_filename/include_video False and True)
+        from stories_app.core import queries as core_queries
+
+        for id_sql in (pipeline._POSTED_FOR_DAY_ID_SQL, core_queries._POSTED_FOR_DAY_ID_SQL):
+            for sql in (
+                f'SELECT * FROM attempts WHERE id = ({id_sql})',
+                f'SELECT a.*, v.filename FROM attempts a JOIN videos v ON v.id = a.video_id WHERE a.id = ({id_sql})',
+            ):
+                p_posted = plan_details(sql, ('2026-12-01', '2026-12-01', '2026-12-01'))
+                self.assertTrue(any('uq_one_posted_per_observed_day' in d for d in p_posted), p_posted)
+                self.assertTrue(any('idx_attempts_posted_local_day' in d for d in p_posted), p_posted)
+                self.assertTrue(any('idx_attempts_posted_plausible_day' in d for d in p_posted), p_posted)
+                self.assertFalse(any(d.startswith(('SCAN attempts', 'SCAN a')) for d in p_posted), p_posted)
 
         # 7. today_scheduled_row
         p_sched = plan_details(
@@ -612,15 +615,25 @@ class PipelineHelperTests(unittest.TestCase):
         r_10 = pipeline.find_posted_attempt_for_day(self.conn, '2026-12-10')
         self.assertIsNotNone(r_10)
         self.assertEqual(r_10['id'], c1)
+        r_10_core = core_queries.find_posted_for_day(self.conn, '2026-12-10')
+        self.assertIsNotNone(r_10_core)
+        self.assertEqual(r_10_core['id'], c1)
         # On 2026-12-11: both c1 (branch 3: plausible_end_day) and c2 (branch 1: observed_local_day) match -> highest id (c2) wins
         r_11 = pipeline.find_posted_attempt_for_day(self.conn, '2026-12-11', include_filename=True)
         self.assertIsNotNone(r_11)
         self.assertEqual(r_11['id'], c2)
         self.assertIn('filename', r_11.keys())
+        r_11_core = core_queries.find_posted_for_day(self.conn, '2026-12-11', include_video=True)
+        self.assertIsNotNone(r_11_core)
+        self.assertEqual(r_11_core['id'], c2)
+        self.assertIn('filename', r_11_core.keys())
         # On 2026-12-15 and 2026-12-17: observed_local_day='2026-12-16' overrides local_day and plausible_end_day
         self.assertIsNone(pipeline.find_posted_attempt_for_day(self.conn, '2026-12-15'))
         self.assertIsNotNone(pipeline.find_posted_attempt_for_day(self.conn, '2026-12-16'))
         self.assertIsNone(pipeline.find_posted_attempt_for_day(self.conn, '2026-12-17'))
+        self.assertIsNone(core_queries.find_posted_for_day(self.conn, '2026-12-15'))
+        self.assertIsNotNone(core_queries.find_posted_for_day(self.conn, '2026-12-16'))
+        self.assertIsNone(core_queries.find_posted_for_day(self.conn, '2026-12-17'))
 
 
 if __name__ == '__main__':

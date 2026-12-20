@@ -140,7 +140,7 @@ class UiSmokeTests(unittest.TestCase):
 
         # Histórico com mais de 5 itens
         self.assertEqual(win.snapshot['history']['total'], 6)
-        self.assertTrue(win.banner.isVisible())  # alerta de bandeja indisponível
+        self.assertTrue(win.banners.banner.isVisible())  # alerta de bandeja indisponível
 
         # Testa dois tamanhos de janela (responsividade/DPI)
         win.resize(760, 560)
@@ -256,7 +256,7 @@ class UiSmokeTests(unittest.TestCase):
         self.assertEqual(act_pause.text(), 'Pausar até…')
 
         # Vídeo horizontal exige enquadramento antes de liberar publicação
-        self.assertFalse(win.btn_publish.isEnabled())
+        self.assertFalse(win.next_tab.btn_publish.isEnabled())
 
         # Renderiza Encaixar no FramingDialog -> mudar para Preencher invalida cópia anterior -> mudar offset invalida de novo
         cand = win.snapshot['next_candidate']
@@ -299,7 +299,7 @@ class UiSmokeTests(unittest.TestCase):
         self.assertIsNotNone(win.active_framed_copy)
         self._pump_until(lambda: not win._framing_busy and win.framed_thumb is not None, timeout_ms=10000)
         self.assertFalse(win.framed_thumb.isNull())
-        self.assertTrue(win.btn_publish.isEnabled())
+        self.assertTrue(win.next_tab.btn_publish.isEnabled())
         self.assertEqual(uploads, [])  # Aplicar prévia nunca publica
 
         # Cancelar confirmação não envia nada
@@ -366,18 +366,18 @@ class UiSmokeTests(unittest.TestCase):
             win = MainWindow(self.backend, tray_available=True)
             self.addCleanup(win.shutdown_workers)
             win.show()
-            self._pump_until(lambda: win.banner.isVisible() and win.btn_banner_action.isVisible())
+            self._pump_until(lambda: win.banners.banner.isVisible() and win.banners.btn_banner_action.isVisible())
 
-            self.assertEqual(win.lbl_status_pill.text(), 'Erro ao atualizar')
-            self.assertIn(PALETTE['attention'], win.lbl_status_pill.styleSheet())
-            self.assertEqual(win.btn_banner_action.text(), 'Tentar novamente')
-            self.assertIn('database is locked', win.lbl_banner.text())
+            self.assertEqual(win.header.lbl_status_pill.text(), 'Erro ao atualizar')
+            self.assertIn(PALETTE['attention'], win.header.lbl_status_pill.styleSheet())
+            self.assertEqual(win.banners.btn_banner_action.text(), 'Tentar novamente')
+            self.assertIn('database is locked', win.banners.lbl_banner.text())
 
             # Ao recuperar o banco e clicar em Tentar novamente, o painel volta ao estado normal
             fail_flag['fail'] = False
-            win.btn_banner_action.click()
-            self._pump_until(lambda: bool(win.snapshot) and win.lbl_status_pill.text() != 'Erro ao atualizar')
-            self.assertFalse(win.banner.isVisible())
+            win.banners.btn_banner_action.click()
+            self._pump_until(lambda: bool(win.snapshot) and win.header.lbl_status_pill.text() != 'Erro ao atualizar')
+            self.assertFalse(win.banners.banner.isVisible())
             win.close()
 
     def test_busy_state_reset_after_failed_post_publish_refresh_and_sync_confirmation(self) -> None:
@@ -423,13 +423,13 @@ class UiSmokeTests(unittest.TestCase):
         win.trigger_sync()
         self.assertTrue(sync_entered.wait(timeout=3))
         self.app.processEvents()
-        self.assertTrue(win.progress_bar.isVisible())
-        self.assertEqual(win.progress_bar.progress.maximum(), 0)
+        self.assertTrue(win.banners.progress_bar.isVisible())
+        self.assertEqual(win.banners.progress_bar.progress.maximum(), 0)
         sync_gate.set()
-        self._pump_until(lambda: not win._busy and win.feedback_banner.isVisible())
-        self._pump_until(lambda: not win._workers)
-        self.assertFalse(win.progress_bar.isVisible())
-        self.assertIn('Fila atualizada', win.feedback_banner.lbl_message.text())
+        self._pump_until(lambda: not win._busy and win.banners.feedback_banner.isVisible())
+        self._pump_until(lambda: not win._worker_pool.workers)
+        self.assertFalse(win.banners.progress_bar.isVisible())
+        self.assertIn('Fila atualizada', win.banners.feedback_banner.lbl_message.text())
 
         # 2) Publicação seguida de falha no refresh pós-envio não deixa pílula presa em "Em envio"
         orig_load = backend.load_snapshot
@@ -447,10 +447,10 @@ class UiSmokeTests(unittest.TestCase):
         ):
             fail_next['fail'] = True
             win._open_publish_confirmation()
-            self._pump_until(lambda: not win._busy and win.banner.isVisible() and not win._workers)
-            self.assertNotEqual(win.lbl_status_pill.text(), 'Em envio')
-            self.assertEqual(win.lbl_status_pill.text(), 'Erro ao atualizar')
-            self.assertEqual(win.btn_banner_action.text(), 'Tentar novamente')
+            self._pump_until(lambda: not win._busy and win.banners.banner.isVisible() and not win._worker_pool.workers)
+            self.assertNotEqual(win.header.lbl_status_pill.text(), 'Em envio')
+            self.assertEqual(win.header.lbl_status_pill.text(), 'Erro ao atualizar')
+            self.assertEqual(win.banners.btn_banner_action.text(), 'Tentar novamente')
         win.close()
 
     def test_async_config_save_and_password_update_confirmation(self) -> None:
@@ -624,14 +624,14 @@ class UiSmokeTests(unittest.TestCase):
             win.show()
             self._pump_until(lambda: bool(win.snapshot))
 
-            self.assertFalse(win.chk_startup.isChecked())
+            self.assertFalse(win.footer.chk_startup.isChecked())
             warnings: list[str] = []
             with patch.object(QMessageBox, 'warning', side_effect=lambda *args: warnings.append(str(args[2]))):
-                win.chk_startup.setChecked(True)
+                win.footer.chk_startup.setChecked(True)
                 self.app.processEvents()
 
             self.assertEqual(calls, [True])
-            self.assertFalse(win.chk_startup.isChecked())
+            self.assertFalse(win.footer.chk_startup.isChecked())
             self.assertEqual(len(warnings), 1)
             self.assertIn('acesso negado', warnings[0])
             win.close()
@@ -651,7 +651,7 @@ class UiSmokeTests(unittest.TestCase):
             win.trigger_pause_or_resume()
             self._pump_until(lambda: not win._busy and len(warnings) == 1)
         self.assertIn('db locked pause', warnings[0])
-        self.assertFalse(win.progress_bar.isVisible())
+        self.assertFalse(win.banners.progress_bar.isVisible())
 
         # Simula estado pausado e falha em resume()
         win.snapshot['pause'] = {'active': True, 'pause_until_display': '06/12/2026'}
@@ -709,21 +709,21 @@ class UiSmokeTests(unittest.TestCase):
         self._pump_until(lambda: bool(win.snapshot))
 
         # 1) Estado vazio em Próximo: lbl_media_status neutro (não verde), cartão vazio com ações e hint explícito
-        self.assertNotIn(PALETTE['success'], win.lbl_media_status.styleSheet())
-        self.assertIn(PALETTE['text_secondary'], win.lbl_media_status.styleSheet())
-        self.assertTrue(win.next_empty_card.isVisible())
-        next_btn_texts = [b.text() for b in win.next_empty_card.buttons]
+        self.assertNotIn(PALETTE['success'], win.next_tab.lbl_media_status.styleSheet())
+        self.assertIn(PALETTE['text_secondary'], win.next_tab.lbl_media_status.styleSheet())
+        self.assertTrue(win.next_tab.next_empty_card.isVisible())
+        next_btn_texts = [b.text() for b in win.next_tab.next_empty_card.buttons]
         self.assertEqual(next_btn_texts, ['Atualizar fila', 'Abrir pasta de vídeos'])
-        win.next_empty_card.buttons[1].click()
+        win.next_tab.next_empty_card.buttons[1].click()
         self.assertEqual(opened_paths, [empty_vdir])
-        self.assertFalse(win.btn_publish.isEnabled())
-        self.assertIn('não há vídeo', win.lbl_confirm_hint.text().lower())
+        self.assertFalse(win.next_tab.btn_publish.isEnabled())
+        self.assertIn('não há vídeo', win.next_tab.lbl_confirm_hint.text().lower())
 
         # 2) Estado vazio em Fila renderiza EmptyStateCard com ações inline
         queue_cards = [
-            win.queue_list_container.itemAt(i).widget()
-            for i in range(win.queue_list_container.count())
-            if isinstance(win.queue_list_container.itemAt(i).widget(), EmptyStateCard)
+            win.queue_tab.queue_list_container.itemAt(i).widget()
+            for i in range(win.queue_tab.queue_list_container.count())
+            if isinstance(win.queue_tab.queue_list_container.itemAt(i).widget(), EmptyStateCard)
         ]
         self.assertEqual(len(queue_cards), 1)
         self.assertEqual([b.text() for b in queue_cards[0].buttons], ['Atualizar fila', 'Abrir pasta de vídeos'])
@@ -733,34 +733,34 @@ class UiSmokeTests(unittest.TestCase):
         session_snap['blocking_reason'] = None
         session_snap['session_warning'] = 'Sessão do Instagram ainda não validada neste computador.'
         win._update_banner(session_snap)
-        self.assertTrue(win.banner.isVisible())
-        self.assertEqual(win.btn_banner_action.text(), 'Entrar no Instagram')
+        self.assertTrue(win.banners.banner.isVisible())
+        self.assertEqual(win.banners.btn_banner_action.text(), 'Entrar no Instagram')
         with patch.object(win, 'trigger_login') as login_mock:
             win._update_banner(session_snap)
-            win.btn_banner_action.click()
+            win.banners.btn_banner_action.click()
         login_mock.assert_called_once()
 
         # 4) Filtro de data localizado (dd/MM/yyyy) no Histórico e botão Limpar filtros
         win.tabs.setCurrentIndex(2)
-        self.assertEqual(win.date_filter_edit.displayFormat(), 'dd/MM/yyyy')
-        self.assertTrue(win.date_filter_edit.calendarPopup())
-        self.assertFalse(win.chk_date_filter.isChecked())
-        self.assertFalse(win.date_filter_edit.isEnabled())
+        self.assertEqual(win.history_tab.date_filter_edit.displayFormat(), 'dd/MM/yyyy')
+        self.assertTrue(win.history_tab.date_filter_edit.calendarPopup())
+        self.assertFalse(win.history_tab.chk_date_filter.isChecked())
+        self.assertFalse(win.history_tab.date_filter_edit.isEnabled())
 
-        win.chk_date_filter.setChecked(True)
-        self.assertTrue(win.date_filter_edit.isEnabled())
-        win.date_filter_edit.setDate(QDate(2026, 12, 2))
-        self.assertEqual(win._selected_history_date_iso(), '2026-12-02')
-        win.btn_filter.click()
+        win.history_tab.chk_date_filter.setChecked(True)
+        self.assertTrue(win.history_tab.date_filter_edit.isEnabled())
+        win.history_tab.date_filter_edit.setDate(QDate(2026, 12, 2))
+        self.assertEqual(win.history_tab.date_filter(), '2026-12-02')
+        win.history_tab.btn_filter.click()
         self.app.processEvents()
-        self.assertFalse(win.lbl_history_filter_error.isVisible())
+        self.assertFalse(win.history_tab.lbl_history_filter_error.isVisible())
 
-        win.btn_clear_filters.click()
+        win.history_tab.btn_clear_filters.click()
         self.app.processEvents()
-        self.assertFalse(win.chk_date_filter.isChecked())
-        self.assertFalse(win.date_filter_edit.isEnabled())
-        self.assertEqual(win._selected_history_date_iso(), '')
-        self.assertFalse(win.lbl_history_filter_error.isVisible())
+        self.assertFalse(win.history_tab.chk_date_filter.isChecked())
+        self.assertFalse(win.history_tab.date_filter_edit.isEnabled())
+        self.assertEqual(win.history_tab.date_filter(), '')
+        self.assertFalse(win.history_tab.lbl_history_filter_error.isVisible())
 
         # 5) Motivo exato de btn_publish desabilitado quando vídeo horizontal precisa de enquadramento
         horiz_snap = dict(win.snapshot)
@@ -778,16 +778,16 @@ class UiSmokeTests(unittest.TestCase):
         horiz_snap['today_status'] = None
         horiz_snap['blocking_reason'] = None
         win._update_next_tab(horiz_snap)
-        self.assertFalse(win.btn_publish.isEnabled())
-        self.assertIn('Enquadrar 9:16', win.lbl_confirm_hint.text())
+        self.assertFalse(win.next_tab.btn_publish.isEnabled())
+        self.assertIn('Enquadrar 9:16', win.next_tab.lbl_confirm_hint.text())
 
         # 6) Motivo exato quando já existe Story publicado hoje
         posted_snap = dict(horiz_snap)
         posted_snap['next_candidate'] = dict(horiz_snap['next_candidate'], media_check={'ok': True, 'status': 'ok', 'duration': 2.0, 'summary': 'OK'})
         posted_snap['today_status'] = 'posted'
         win._update_next_tab(posted_snap)
-        self.assertFalse(win.btn_publish.isEnabled())
-        self.assertIn('publicado hoje', win.lbl_confirm_hint.text().lower())
+        self.assertFalse(win.next_tab.btn_publish.isEnabled())
+        self.assertIn('publicado hoje', win.next_tab.lbl_confirm_hint.text().lower())
         win.close()
 
 
