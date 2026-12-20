@@ -790,6 +790,69 @@ class UiSmokeTests(unittest.TestCase):
         self.assertIn('publicado hoje', win.next_tab.lbl_confirm_hint.text().lower())
         win.close()
 
+    def test_framing_dialog_finishes_worker_before_immediate_rerender(self) -> None:
+        from stories_app.framing import FramedCopyResult
+
+        class _FinishingWorker:
+            def __init__(self) -> None:
+                self._running = True
+                self.wait_calls = 0
+
+            def isRunning(self) -> bool:
+                return self._running
+
+            def wait(self, _timeout: int = 0) -> bool:
+                self.wait_calls += 1
+                self._running = False
+                return True
+
+        fake_started = []
+
+        class _NextWorker:
+            def __init__(self, *_args, **_kwargs) -> None:
+                self.progress_changed = type('S', (), {'connect': lambda *a, **k: None})()
+                self.render_done = type('S', (), {'connect': lambda *a, **k: None})()
+                self.render_failed = type('S', (), {'connect': lambda *a, **k: None})()
+
+            def isRunning(self) -> bool:
+                return False
+
+            def start(self) -> None:
+                fake_started.append(self)
+
+        horiz_path = self.vdir / 'praia_horiz.mp4'
+        fdlg = FramingDialog(
+            horiz_path,
+            'praia_horiz.mp4',
+            'b' * 64,
+            {'width': 640, 'height': 360, 'orientation': 'horizontal'},
+            None,
+            out_dir=self.base / 'framed_race',
+        )
+        self.addCleanup(fdlg._stop_worker)
+
+        finishing = _FinishingWorker()
+        fdlg._worker = finishing  # type: ignore[assignment]
+        dummy_res = FramedCopyResult(
+            copy_path=self.base / 'framed_race' / 'out.mp4',
+            original_sha256='b' * 64,
+            copy_sha256='c' * 64,
+            mode='fit',
+            offset=0.0,
+            width=1080,
+            height=1920,
+            duration=2.0,
+            has_audio=False,
+        )
+        fdlg._on_render_done(dummy_res)
+        self.assertEqual(finishing.wait_calls, 1)
+        self.assertIsNone(fdlg._worker)
+
+        fdlg.rb_fill.setChecked(True)
+        with patch('stories_app.ui.widgets._RenderWorker', _NextWorker):
+            fdlg._start_render()
+        self.assertEqual(len(fake_started), 1)
+
 
 if __name__ == '__main__':
     unittest.main()
