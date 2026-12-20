@@ -535,26 +535,26 @@ class UiControllerTests(unittest.TestCase):
             self.app.processEvents()
 
             # Ensure feedback banner starts hidden
-            win.feedback_banner.btn_dismiss.click()
-            self.assertFalse(win.feedback_banner.isVisible())
+            win.banners.feedback_banner.btn_dismiss.click()
+            self.assertFalse(win.banners.feedback_banner.isVisible())
 
             # Normal save (without changing schedule time) -> top feedback_banner, inline lbl_feedback hidden
             cfg.ed_user.setText('conta_atualizada')
             cfg._save()
             self._pump_until(lambda: not win._busy and not cfg._saving)
-            self.assertTrue(win.feedback_banner.isVisible())
-            self.assertIn('Configuração salva.', win.feedback_banner.lbl_message.text())
+            self.assertTrue(win.banners.feedback_banner.isVisible())
+            self.assertIn('Configuração salva.', win.banners.feedback_banner.lbl_message.text())
             self.assertFalse(cfg.lbl_feedback.isVisible())
 
             # Unsaved username + password save -> banner confirms and lbl_pwd shows saved status
-            win.feedback_banner.btn_dismiss.click()
+            win.banners.feedback_banner.btn_dismiss.click()
             cfg.ed_user.setText('conta_pendente')
             cfg.ed_pwd.setText('senha-segura')
             self.assertTrue(cfg.btn_pwd.isEnabled())
             cfg._save_password()
             self._pump_until(lambda: not win._busy and not cfg._saving)
-            self.assertTrue(win.feedback_banner.isVisible())
-            self.assertIn('cofre do Windows', win.feedback_banner.lbl_message.text())
+            self.assertTrue(win.banners.feedback_banner.isVisible())
+            self.assertIn('cofre do Windows', win.banners.feedback_banner.lbl_message.text())
             self.assertFalse(cfg.lbl_pwd_feedback.isVisible())
             self.assertNotEqual(cfg.lbl_pwd.text(), 'Ainda não guardada no cofre do Windows.')
             self.assertIn('Guardada no cofre do Windows', cfg.lbl_pwd.text())
