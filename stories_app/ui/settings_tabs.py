@@ -57,6 +57,7 @@ class ConfigTab(QWidget):
         self._worker: CallableWorker | None = None
         self._cached_settings: dict[str, str] = dict(settings_store.DEFAULTS)
         self._cached_has_password: bool = False
+        self._session_saved_password_users: set[str] = set()
         self._request_seq: int = 0
         self._saving: bool = False
         root = QVBoxLayout(self)
@@ -136,6 +137,10 @@ class ConfigTab(QWidget):
         self.ed_pwd.setAccessibleName('Senha do Instagram')
         self.ed_pwd.setPlaceholderText('Digite para guardar ou trocar (pode salvar junto acima)')
         self.btn_pwd = QPushButton('Guardar senha no Windows')
+        self.lbl_pwd_error = QLabel('')
+        self.lbl_pwd_error.setWordWrap(True)
+        self.lbl_pwd_error.setStyleSheet(f'color: {PALETTE["danger"]}; font-weight: 600;')
+        self.lbl_pwd_error.setVisible(False)
         self.lbl_pwd_feedback = QLabel('')
         self.lbl_pwd_feedback.setWordWrap(True)
         self.lbl_pwd_feedback.setStyleSheet(f'color: {PALETTE["success"]}; font-weight: 600;')
@@ -143,6 +148,7 @@ class ConfigTab(QWidget):
         pwd.addRow('Senha', self.lbl_pwd)
         pwd.addRow('', self.ed_pwd)
         pwd.addRow('', self.btn_pwd)
+        pwd.addRow('', self.lbl_pwd_error)
         pwd.addRow('', self.lbl_pwd_feedback)
         note = QLabel('A senha vai direto para o Gerenciador de Credenciais do Windows. '
                       'Ela não é salva nos arquivos de configuração nem aparece depois.')
@@ -170,7 +176,7 @@ class ConfigTab(QWidget):
         self.ed_remote.textChanged.connect(self._on_form_changed)
         self.ed_time.textChanged.connect(self._on_form_changed)
         self.cmb_tz.currentIndexChanged.connect(self._on_form_changed)
-        self.ed_pwd.textChanged.connect(lambda _t: self._update_controls_state())
+        self.ed_pwd.textChanged.connect(self._on_pwd_text_changed)
         self.controller.busy_changed.connect(self._on_busy_changed)
         self.load()
 
@@ -200,6 +206,10 @@ class ConfigTab(QWidget):
 
     def _on_drive_toggled(self, _checked: bool) -> None:
         self._mark_user_edited()
+        self._update_controls_state()
+
+    def _on_pwd_text_changed(self, _text: str) -> None:
+        self._show_pwd_error('')
         self._update_controls_state()
 
     def _start_worker(
@@ -241,6 +251,8 @@ class ConfigTab(QWidget):
         self.lbl_error.setVisible(False)
         self.lbl_feedback.setText('')
         self.lbl_feedback.setVisible(False)
+        self.lbl_pwd_error.setText('')
+        self.lbl_pwd_error.setVisible(False)
         self.lbl_pwd_feedback.setText('')
         self.lbl_pwd_feedback.setVisible(False)
         self._initial_values = self._values()
@@ -267,6 +279,7 @@ class ConfigTab(QWidget):
             return
         self.ed_pwd.clear()
         self._show_error('')
+        self._show_pwd_error('')
         self._show_feedback('')
         self._apply_loaded_settings(self._cached_settings)
         self.load()
@@ -279,6 +292,12 @@ class ConfigTab(QWidget):
         s, has_pwd = result
         self._cached_settings = dict(s)
         self._cached_has_password = bool(has_pwd)
+        loaded_user = self._cached_settings.get('IG_USERNAME', '')
+        if loaded_user:
+            if self._cached_has_password:
+                self._session_saved_password_users.add(loaded_user)
+            else:
+                self._session_saved_password_users.discard(loaded_user)
         self.ed_pwd.clear()
         self._apply_loaded_settings(self._cached_settings)
 
@@ -323,6 +342,10 @@ class ConfigTab(QWidget):
         self.lbl_error.setText(message)
         self.lbl_error.setVisible(bool(message))
 
+    def _show_pwd_error(self, message: str) -> None:
+        self.lbl_pwd_error.setText(message)
+        self.lbl_pwd_error.setVisible(bool(message))
+
     def _show_feedback(self, message: str) -> None:
         self.lbl_feedback.setText(message)
         self.lbl_feedback.setVisible(bool(message))
@@ -333,12 +356,19 @@ class ConfigTab(QWidget):
         typed_user = self.ed_user.text().strip().lstrip('@')
         effective_user = typed_user or saved_user
         self.ed_pwd.setEnabled(not busy)
-        self.btn_pwd.setEnabled((not busy) and bool(effective_user) and not self._saving)
+        self.btn_pwd.setEnabled(
+            (not busy) and bool(effective_user) and (not self._saving) and bool(self.ed_pwd.text())
+        )
         if not effective_user:
             self.lbl_pwd.setText('Informe o usuário e a senha para salvar tudo junto.')
             return
         if saved_user and effective_user == saved_user and self._cached_has_password:
             self.lbl_pwd.setText('Guardada no cofre do Windows.')
+        elif effective_user in self._session_saved_password_users:
+            self.lbl_pwd.setText(
+                f'Guardada no cofre do Windows para @{effective_user}. '
+                'Salve a configuração acima para usar este usuário.'
+            )
         else:
             self.lbl_pwd.setText('Ainda não guardada no cofre do Windows.')
 
@@ -363,6 +393,7 @@ class ConfigTab(QWidget):
 
         self._show_feedback('')
         self._show_error('')
+        self._show_pwd_error('')
         values = self._values()
         errors = validate(values)
         if errors:
@@ -434,6 +465,12 @@ class ConfigTab(QWidget):
 
         self._cached_settings = saved
         self._cached_has_password = has_pwd
+        saved_user = saved.get('IG_USERNAME', '')
+        if saved_user:
+            if has_pwd:
+                self._session_saved_password_users.add(saved_user)
+            else:
+                self._session_saved_password_users.discard(saved_user)
         if pwd_saved:
             self.ed_pwd.clear()
         if req_id == self._request_seq:
@@ -444,7 +481,7 @@ class ConfigTab(QWidget):
         self.saved.emit()
         if pwd_error:
             self._set_saving(False)
-            self._show_error(pwd_error)
+            self._show_pwd_error(pwd_error)
             return
 
         msg = (
@@ -462,7 +499,9 @@ class ConfigTab(QWidget):
         if new_time != old_time and self.task_time_fn is None:
             msg += f' Lembre de ajustar o horário da tarefa agendada para {new_time}.'
         self._set_saving(False)
-        self._show_feedback(msg)
+        self.controller.notify_feedback(msg)
+        if not self._has_shared_controller:
+            self._show_feedback(msg)
 
     def _on_save_failed(self, _req_id: int, detail: str) -> None:
         self._set_saving(False)
@@ -510,11 +549,16 @@ class ConfigTab(QWidget):
     def _save_password(self) -> None:
         if self._saving or self.controller.is_busy:
             return
+        password = self.ed_pwd.text()
+        if not password:
+            return
         self._show_feedback('')
         self._show_error('')
+        self._show_pwd_error('')
+        self.lbl_pwd_feedback.setText('')
+        self.lbl_pwd_feedback.setVisible(False)
         typed_user = self.ed_user.text().strip().lstrip('@')
         cached_user = self._cached_settings.get('IG_USERNAME', '')
-        password = self.ed_pwd.text()
         req_id = self._next_request_id()
         self._set_saving(True, 'Guardando senha no cofre do Windows…')
 
@@ -544,6 +588,8 @@ class ConfigTab(QWidget):
         had_password = bool(result.get('had_password'))
         if saved_user and not self._cached_settings.get('IG_USERNAME'):
             self._cached_settings['IG_USERNAME'] = saved_user
+        if target_user:
+            self._session_saved_password_users.add(target_user)
         if saved_user and target_user == saved_user:
             self._cached_has_password = True
         self.ed_pwd.clear()
@@ -558,7 +604,7 @@ class ConfigTab(QWidget):
     def _on_save_password_failed(self, _req_id: int, detail: str) -> None:
         self._set_saving(False)
         self.lbl_pwd_feedback.setVisible(False)
-        self._show_error(f'Não foi possível guardar a senha: {detail}')
+        self._show_pwd_error(f'Não foi possível guardar a senha: {detail}')
 
 
 class DiagnosticsTab(QWidget):

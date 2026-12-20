@@ -311,6 +311,8 @@ def setup_tray(win: MainWindow, app: QApplication) -> QSystemTrayIcon:
     def _quit_app() -> None:
         win.allow_quit = True
         tray.hide()
+        win.shutdown_workers(wait_for_completion=True)
+        win.close()
         app.quit()
 
     act_open.triggered.connect(win.show_and_focus)

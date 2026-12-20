@@ -234,9 +234,9 @@ class HistoryAutoFilterLoadingTests(unittest.TestCase):
             self.app.processEvents()
 
             self.assertFalse(win.history_tab.loading_strip.isVisible())
-            self.assertFalse(win.btn_prev_page.isEnabled())
-            self.assertTrue(win.btn_next_page.isEnabled())
-            self.assertFalse(win.btn_clear_filters.isEnabled())
+            self.assertFalse(win.history_tab.btn_prev_page.isEnabled())
+            self.assertTrue(win.history_tab.btn_next_page.isEnabled())
+            self.assertFalse(win.history_tab.btn_clear_filters.isEnabled())
 
             # Gate HistoryWorker to observe active loading state
             orig_load_history = backend.load_history_page
@@ -249,18 +249,18 @@ class HistoryAutoFilterLoadingTests(unittest.TestCase):
                 return orig_load_history(*args, **kwargs)
 
             with patch.object(backend, 'load_history_page', side_effect=gated_load_history):
-                win.btn_next_page.click()
+                win.history_tab.btn_next_page.click()
                 self.assertTrue(entered.wait(timeout=3))
                 self.app.processEvents()
 
                 self.assertTrue(win.history_tab.is_loading())
                 self.assertTrue(win.history_tab.loading_strip.isVisible())
-                self.assertFalse(win.cmb_status.isEnabled())
-                self.assertFalse(win.chk_date_filter.isEnabled())
-                self.assertFalse(win.date_filter_edit.isEnabled())
-                self.assertFalse(win.btn_clear_filters.isEnabled())
-                self.assertFalse(win.btn_prev_page.isEnabled())
-                self.assertFalse(win.btn_next_page.isEnabled())
+                self.assertFalse(win.history_tab.cmb_status.isEnabled())
+                self.assertFalse(win.history_tab.chk_date_filter.isEnabled())
+                self.assertFalse(win.history_tab.date_filter_edit.isEnabled())
+                self.assertFalse(win.history_tab.btn_clear_filters.isEnabled())
+                self.assertFalse(win.history_tab.btn_prev_page.isEnabled())
+                self.assertFalse(win.history_tab.btn_next_page.isEnabled())
                 for btn in win.history_tab._history_resolve_buttons:
                     self.assertFalse(btn.isEnabled())
 
@@ -268,11 +268,11 @@ class HistoryAutoFilterLoadingTests(unittest.TestCase):
                 self._pump_until(lambda: win._history_worker is None and not win.history_tab.is_loading())
 
             self.assertFalse(win.history_tab.loading_strip.isVisible())
-            self.assertTrue(win.cmb_status.isEnabled())
-            self.assertTrue(win.chk_date_filter.isEnabled())
-            self.assertFalse(win.date_filter_edit.isEnabled())
-            self.assertTrue(win.btn_prev_page.isEnabled())
-            self.assertFalse(win.btn_next_page.isEnabled())
+            self.assertTrue(win.history_tab.cmb_status.isEnabled())
+            self.assertTrue(win.history_tab.chk_date_filter.isEnabled())
+            self.assertFalse(win.history_tab.date_filter_edit.isEnabled())
+            self.assertTrue(win.history_tab.btn_prev_page.isEnabled())
+            self.assertFalse(win.history_tab.btn_next_page.isEnabled())
 
             # Verify failure also clears loading state and restores controls (including checked date picker)
             entered_fail = threading.Event()
@@ -284,19 +284,19 @@ class HistoryAutoFilterLoadingTests(unittest.TestCase):
                 raise RuntimeError('Falha simulada no SQLite')
 
             with patch.object(backend, 'load_history_page', side_effect=failing_load_history):
-                win.chk_date_filter.setChecked(True)
+                win.history_tab.chk_date_filter.setChecked(True)
                 self.assertTrue(entered_fail.wait(timeout=3))
                 self.app.processEvents()
                 self.assertTrue(win.history_tab.loading_strip.isVisible())
-                self.assertFalse(win.date_filter_edit.isEnabled())
+                self.assertFalse(win.history_tab.date_filter_edit.isEnabled())
 
                 release_fail.set()
                 self._pump_until(lambda: win._history_worker is None and not win.history_tab.is_loading())
 
             self.assertFalse(win.history_tab.loading_strip.isVisible())
-            self.assertTrue(win.chk_date_filter.isChecked())
-            self.assertTrue(win.date_filter_edit.isEnabled())
-            self.assertTrue(win.btn_clear_filters.isEnabled())
+            self.assertTrue(win.history_tab.chk_date_filter.isChecked())
+            self.assertTrue(win.history_tab.date_filter_edit.isEnabled())
+            self.assertTrue(win.history_tab.btn_clear_filters.isEnabled())
 
 
 if __name__ == '__main__':

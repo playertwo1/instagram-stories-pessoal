@@ -413,22 +413,22 @@ class PlainPortugueseUiTests(unittest.TestCase):
                     self.assertIn('Registro 1', '\n'.join(_visible_texts(win.history_tab)))
 
                     # Date picker filters automatically by dd/MM/yyyy -> YYYY-MM-DD and clears in one click
-                    win.chk_date_filter.setChecked(True)
-                    win.date_filter_edit.setDate(QDate(2026, 12, 1))
+                    win.history_tab.chk_date_filter.setChecked(True)
+                    win.history_tab.date_filter_edit.setDate(QDate(2026, 12, 1))
                     self._pump_until(
                         lambda: win.snapshot['history']['date_filter'] == '2026-12-01'
                         and win._history_worker is None
                     )
                     self.assertEqual(win.snapshot['history']['total'], 1)
-                    self.assertTrue(win.btn_clear_filters.isEnabled())
+                    self.assertTrue(win.history_tab.btn_clear_filters.isEnabled())
 
-                    win.btn_clear_filters.click()
+                    win.history_tab.btn_clear_filters.click()
                     self._pump_until(
                         lambda: win.snapshot['history']['date_filter'] is None
                         and win._history_worker is None
                     )
-                    self.assertFalse(win.chk_date_filter.isChecked())
-                    self.assertFalse(win.btn_clear_filters.isEnabled())
+                    self.assertFalse(win.history_tab.chk_date_filter.isChecked())
+                    self.assertFalse(win.history_tab.btn_clear_filters.isEnabled())
                 finally:
                     win.shutdown_workers()
                     win.close()

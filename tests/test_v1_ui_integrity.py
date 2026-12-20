@@ -204,11 +204,11 @@ class V1UiIntegrityTests(unittest.TestCase):
             win.show()
             self._pump_until(lambda: bool(win.snapshot))
 
-            self.assertEqual(win.lbl_next_title.text(), f'{scen["previewCandidate"]}.mp4')
+            self.assertEqual(win.next_tab.lbl_next_title.text(), f'{scen["previewCandidate"]}.mp4')
 
             # Cancelar diálogo de confirmação não publica nem cria tentativa
             with patch.object(ConfirmPublishDialog, 'exec', return_value=QDialog.DialogCode.Rejected):
-                win.btn_publish.click()
+                win.next_tab.btn_publish.click()
             self.app.processEvents()
             self.assertEqual(self.upload_calls, [])
 
@@ -219,13 +219,13 @@ class V1UiIntegrityTests(unittest.TestCase):
             conn.close()
 
             with patch.object(ConfirmPublishDialog, 'exec', return_value=QDialog.DialogCode.Accepted):
-                win.btn_publish.click()
+                win.next_tab.btn_publish.click()
                 self._pump_until(lambda: not win._busy and len(warnings) == 1)
-                self._pump_until(lambda: win.lbl_next_title.text() == f'{scen["headAfterSync"]}.mp4')
+                self._pump_until(lambda: win.next_tab.lbl_next_title.text() == f'{scen["headAfterSync"]}.mp4')
 
             self.assertEqual(len(self.upload_calls), scen['expectedUploadCalls'])
             self.assertIn('mudou após a prévia', warnings[0])
-            self.assertEqual(win.lbl_next_title.text(), f'{scen["headAfterSync"]}.mp4')
+            self.assertEqual(win.next_tab.lbl_next_title.text(), f'{scen["headAfterSync"]}.mp4')
             win.close()
 
         conn = stories.database(self.db_path)
@@ -264,13 +264,13 @@ class V1UiIntegrityTests(unittest.TestCase):
             self._pump_until(lambda: bool(win.snapshot))
 
             with patch.object(ConfirmPublishDialog, 'exec', return_value=QDialog.DialogCode.Accepted):
-                win.btn_publish.click()
+                win.next_tab.btn_publish.click()
                 self._pump_until(lambda: not win._busy and win.snapshot.get('tray_state') == 'needs_attention')
 
             self.assertEqual(len(self.upload_calls), 1)
-            self.assertFalse(win.btn_publish.isEnabled())
-            self.assertTrue(win.banner.isVisible())
-            self.assertEqual(win.lbl_status_pill.text(), 'Aguardando verificação')
+            self.assertFalse(win.next_tab.btn_publish.isEnabled())
+            self.assertTrue(win.banners.banner.isVisible())
+            self.assertEqual(win.header.lbl_status_pill.text(), 'Aguardando verificação')
             self.assertEqual(fake_tray.tooltip, 'Stories Pessoal — Aguardando verificação')
             win.allow_quit = True
             win.close()
@@ -285,7 +285,7 @@ class V1UiIntegrityTests(unittest.TestCase):
             self._pump_until(lambda: bool(win2.snapshot))
 
             self.assertEqual(win2.snapshot['tray_state'], 'needs_attention')
-            self.assertFalse(win2.btn_publish.isEnabled())
+            self.assertFalse(win2.next_tab.btn_publish.isEnabled())
             self.assertEqual(len(self.upload_calls), 1)
 
             # Resolução explícita como não publicado libera o vídeo
@@ -296,10 +296,10 @@ class V1UiIntegrityTests(unittest.TestCase):
                     setattr(dlg, 'chosen_resolution', 'not-posted'),
                 )[0]),
             ):
-                win2.btn_banner_action.click()
+                win2.banners.btn_banner_action.click()
                 self._pump_until(lambda: win2.snapshot.get('tray_state') != 'needs_attention')
 
-            self.assertTrue(win2.btn_publish.isEnabled())
+            self.assertTrue(win2.next_tab.btn_publish.isEnabled())
             self.assertEqual(len(self.upload_calls), 1)
             win2.allow_quit = True
             win2.close()
@@ -346,21 +346,21 @@ class V1UiIntegrityTests(unittest.TestCase):
 
             # Mais de 5 itens paginados (12 total -> 10 na página 1, 2 na página 2)
             self.assertEqual(win.snapshot['history']['total'], 12)
-            self.assertIn('Página 1 de 2 (12 itens)', win.lbl_page.text())
-            self.assertIn('Última atualização:', win.lbl_next_sync.text())
+            self.assertIn('Página 1 de 2 (12 itens)', win.history_tab.lbl_page.text())
+            self.assertIn('Última atualização:', win.next_tab.lbl_next_sync.text())
 
-            win.btn_next_page.click()
+            win.history_tab.btn_next_page.click()
             self._pump_until(lambda: win.snapshot['history']['page'] == 2)
             self.assertEqual(len(win.snapshot['history']['items']), 2)
 
             # Filtro por situação ('posted' -> 6 itens)
-            idx_posted = win.cmb_status.findData('posted')
-            win.cmb_status.setCurrentIndex(idx_posted)
+            idx_posted = win.history_tab.cmb_status.findData('posted')
+            win.history_tab.cmb_status.setCurrentIndex(idx_posted)
             self._pump_until(lambda: win.snapshot['history']['status_filter'] == 'posted' and win.snapshot['history']['total'] == 6)
 
             # Filtro por data (dd/MM/yyyy -> YYYY-MM-DD no backend, aplicado automaticamente)
-            win.chk_date_filter.setChecked(True)
-            win.date_filter_edit.setDate(QDate(2026, 11, 3))
+            win.history_tab.chk_date_filter.setChecked(True)
+            win.history_tab.date_filter_edit.setDate(QDate(2026, 11, 3))
             self._pump_until(
                 lambda: win.snapshot['history']['date_filter'] == '2026-11-03'
                 and win.snapshot['history']['total'] == 1
@@ -369,12 +369,12 @@ class V1UiIntegrityTests(unittest.TestCase):
 
             # Estado 'Em envio' durante publicação
             with patch.object(ConfirmPublishDialog, 'exec', return_value=QDialog.DialogCode.Accepted):
-                win.btn_publish.click()
+                win.next_tab.btn_publish.click()
                 self.assertTrue(entered.wait(timeout=3))
                 self.app.processEvents()
-                self.assertEqual(win.lbl_status_pill.text(), 'Em envio')
+                self.assertEqual(win.header.lbl_status_pill.text(), 'Em envio')
                 self.assertEqual(fake_tray.tooltip, 'Stories Pessoal — Em envio')
-                self.assertFalse(win.btn_publish.isEnabled())
+                self.assertFalse(win.next_tab.btn_publish.isEnabled())
                 gate.set()
                 self._pump_until(lambda: not win._busy and win.snapshot.get('today_status') == 'posted')
 

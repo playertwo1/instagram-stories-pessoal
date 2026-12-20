@@ -143,7 +143,7 @@ class UiAccessibilityLayoutTests(unittest.TestCase):
             win.resize(760, 560)
             self.app.processEvents()
 
-            for widget in (win.btn_pause, win.btn_sync, win.chk_startup):
+            for widget in (win.header.btn_pause, win.header.btn_sync, win.footer.chk_startup):
                 before = widget.size()
                 widget.setFocus(Qt.FocusReason.TabFocusReason)
                 self.app.processEvents()
@@ -192,12 +192,12 @@ class UiAccessibilityLayoutTests(unittest.TestCase):
             win.resize(760, 560)
             self.app.processEvents()
 
-            self.assertTrue(win.lbl_title.wordWrap())
-            self.assertTrue(win.lbl_subtitle.wordWrap())
-            self.assertEqual(win.lbl_subtitle.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Ignored)
+            self.assertTrue(win.header.lbl_title.wordWrap())
+            self.assertTrue(win.header.lbl_subtitle.wordWrap())
+            self.assertEqual(win.header.lbl_subtitle.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Ignored)
             self.assertEqual(win.footer.minimumHeight(), 0)
-            self.assertTrue(win.lbl_schedule.wordWrap())
-            self.assertEqual(win.lbl_schedule.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Ignored)
+            self.assertTrue(win.footer.lbl_schedule.wordWrap())
+            self.assertEqual(win.footer.lbl_schedule.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Ignored)
 
             # Queue card filename label wraps with flexible horizontal policy
             win.show_tab('queue')
@@ -330,12 +330,12 @@ class UiAccessibilityLayoutTests(unittest.TestCase):
 
             # Sync shortcuts respect enabled state
             with patch.object(win, 'trigger_sync') as mock_sync:
-                win.btn_sync.setEnabled(True)
+                win.header.btn_sync.setEnabled(True)
                 win._shortcuts['F5'].activated.emit()
                 win._shortcuts['Ctrl+R'].activated.emit()
                 self.assertEqual(mock_sync.call_count, 2)
 
-                win.btn_sync.setEnabled(False)
+                win.header.btn_sync.setEnabled(False)
                 win._shortcuts['F5'].activated.emit()
                 win._shortcuts['Ctrl+R'].activated.emit()
                 self.assertEqual(mock_sync.call_count, 2)
@@ -361,18 +361,18 @@ class UiAccessibilityLayoutTests(unittest.TestCase):
             patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
         ):
             win = self._make_window()
-            self.assertIs(win.lbl_status_filter.buddy(), win.cmb_status)
-            self.assertIs(win.lbl_date_filter.buddy(), win.date_filter_edit)
+            self.assertIs(win.history_tab.lbl_status_filter.buddy(), win.history_tab.cmb_status)
+            self.assertIs(win.history_tab.lbl_date_filter.buddy(), win.history_tab.date_filter_edit)
 
             controls = [
-                win.cmb_status,
-                win.chk_date_filter,
-                win.date_filter_edit,
-                win.btn_clear_filters,
-                win.loading_progress,
-                win.btn_prev_page,
-                win.lbl_page,
-                win.btn_next_page,
+                win.history_tab.cmb_status,
+                win.history_tab.chk_date_filter,
+                win.history_tab.date_filter_edit,
+                win.history_tab.btn_clear_filters,
+                win.history_tab.loading_progress,
+                win.history_tab.btn_prev_page,
+                win.history_tab.lbl_page,
+                win.history_tab.btn_next_page,
             ]
             names = [c.accessibleName() for c in controls]
             self.assertTrue(all(names), f'Missing accessibleName in {names}')

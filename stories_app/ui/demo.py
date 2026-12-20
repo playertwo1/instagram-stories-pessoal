@@ -90,7 +90,3 @@ def create_demo_backend(tmp_dir: Path) -> AppBackend:
         startup_toggle_fn=lambda enabled: enabled,
         is_demo=True,
     )
-
-
-_make_synthetic_mp4 = make_synthetic_mp4
-_create_demo_backend = create_demo_backend
