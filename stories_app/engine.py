@@ -689,6 +689,94 @@ def _derive_dashboard_status(
     return tray_state, tray_label, today_status, headline, blocking_reason, session_warning
 
 
+@dataclass(frozen=True)
+class _SnapshotAttemptState:
+    stuck_row: sqlite3.Row | None
+    today_posted_row: sqlite3.Row | None
+    latest_attempt_row: sqlite3.Row | None
+    today_scheduled_row: sqlite3.Row | None
+    active_count: int
+
+
+def _load_snapshot_attempt_state(conn: sqlite3.Connection, today: str) -> _SnapshotAttemptState:
+    """Carrega tentativas relevantes e contagem de vídeos ativos compartilhadas entre snapshots."""
+    stuck_row = find_stuck_attempt(conn, include_video=True)
+    today_posted_row = find_posted_for_day(conn, today, include_video=True)
+    latest_attempt_row = conn.execute(
+        '''SELECT a.*
+           FROM attempts a
+           ORDER BY a.id DESC LIMIT 1'''
+    ).fetchone()
+    today_scheduled_row = conn.execute(
+        '''SELECT a.*
+           FROM attempts a
+           WHERE LOWER(COALESCE(a.origin, '')) = 'scheduled'
+             AND COALESCE(a.observed_local_day, a.local_day) = ?
+           ORDER BY a.id DESC LIMIT 1''',
+        (today,),
+    ).fetchone()
+    active_count = int(conn.execute('SELECT COUNT(*) AS n FROM videos WHERE active=1').fetchone()['n'])
+    return _SnapshotAttemptState(
+        stuck_row=stuck_row,
+        today_posted_row=today_posted_row,
+        latest_attempt_row=latest_attempt_row,
+        today_scheduled_row=today_scheduled_row,
+        active_count=active_count,
+    )
+
+
+def _build_common_snapshot_envelope(
+    *,
+    attempt_state: _SnapshotAttemptState,
+    pause: dict,
+    cycle_id: int | None,
+    cycle: dict | None,
+    has_next_candidate: bool,
+    sync_stale: bool,
+    schedule: dict,
+    clock: Clock,
+    now_loc: datetime,
+    post_time: str,
+    tz_name: str,
+    account: str,
+    session_missing: bool = False,
+) -> tuple[dict, str | None]:
+    """Deriva o estado comum e monta o envelope compartilhado entre bandeja e painel."""
+    tray_state, tray_label, today_status, headline, blocking_reason, session_warning = _derive_dashboard_status(
+        stuck_row=attempt_state.stuck_row,
+        today_posted_row=attempt_state.today_posted_row,
+        pause=pause,
+        active_count=attempt_state.active_count,
+        cycle_id=cycle_id,
+        has_next_candidate=has_next_candidate,
+        sync_stale=sync_stale,
+        schedule=schedule,
+        now_loc=now_loc,
+        post_time=post_time,
+        tz_name=tz_name,
+        session_missing=session_missing,
+    )
+    envelope = {
+        'version': CONTRACT_VERSION,
+        'generated_at_utc': clock.utc_now_iso(),
+        'timezone': tz_name,
+        'local_now': now_loc.isoformat(timespec='seconds'),
+        'account': account,
+        'tray_state': tray_state,
+        'tray_label': tray_label,
+        'today_status': today_status,
+        'headline': headline,
+        'cycle': cycle,
+        'attempt_summary': {
+            'latest': _summarize_attempt_metadata(attempt_state.latest_attempt_row, tz_name),
+            'today_scheduled': _summarize_attempt_metadata(attempt_state.today_scheduled_row, tz_name),
+        },
+        'pause': pause,
+        'blocking_reason': blocking_reason,
+    }
+    return envelope, session_warning
+
+
 def get_tray_status_snapshot(
     conn: sqlite3.Connection,
     *,
@@ -720,21 +808,7 @@ def get_tray_status_snapshot(
             is not None
         )
 
-    stuck_row = find_stuck_attempt(conn, include_video=True)
-    today_posted_row = find_posted_for_day(conn, today, include_video=True)
-    latest_attempt_row = conn.execute(
-        '''SELECT a.*
-           FROM attempts a
-           ORDER BY a.id DESC LIMIT 1'''
-    ).fetchone()
-    today_scheduled_row = conn.execute(
-        '''SELECT a.*
-           FROM attempts a
-           WHERE LOWER(COALESCE(a.origin, '')) = 'scheduled'
-             AND COALESCE(a.observed_local_day, a.local_day) = ?
-           ORDER BY a.id DESC LIMIT 1''',
-        (today,),
-    ).fetchone()
+    attempt_state = _load_snapshot_attempt_state(conn, today)
 
     sync_row = conn.execute('SELECT stale FROM sync_metadata WHERE id=1').fetchone()
     sync_stale = bool(sync_row['stale']) if sync_row else False
@@ -744,41 +818,23 @@ def get_tray_status_snapshot(
         else inspect_windows_task(expected_timezone=tz_name, allow_subprocess=allow_schedule_subprocess)
     )
     pause = get_pause_state(conn, profile=account, clock=clk, post_time=cfg.post_time, config=cfg)
-    active_count = conn.execute('SELECT COUNT(*) AS n FROM videos WHERE active=1').fetchone()['n']
 
-    tray_state, tray_label, today_status, headline, blocking_reason, _ = _derive_dashboard_status(
-        stuck_row=stuck_row,
-        today_posted_row=today_posted_row,
+    envelope, _ = _build_common_snapshot_envelope(
+        attempt_state=attempt_state,
         pause=pause,
-        active_count=active_count,
         cycle_id=cycle_id,
+        cycle={'id': cycle_id} if cycle_id is not None else None,
         has_next_candidate=has_next_candidate,
         sync_stale=sync_stale,
         schedule=schedule,
+        clock=clk,
         now_loc=now_loc,
         post_time=cfg.post_time,
         tz_name=tz_name,
+        account=account,
         session_missing=False,
     )
-
-    return {
-        'version': CONTRACT_VERSION,
-        'generated_at_utc': clk.utc_now_iso(),
-        'timezone': tz_name,
-        'local_now': now_loc.isoformat(timespec='seconds'),
-        'account': account,
-        'tray_state': tray_state,
-        'tray_label': tray_label,
-        'today_status': today_status,
-        'headline': headline,
-        'cycle': {'id': cycle_id} if cycle_id is not None else None,
-        'attempt_summary': {
-            'latest': _summarize_attempt_metadata(latest_attempt_row, tz_name),
-            'today_scheduled': _summarize_attempt_metadata(today_scheduled_row, tz_name),
-        },
-        'pause': pause,
-        'blocking_reason': blocking_reason,
-    }
+    return envelope
 
 
 def get_dashboard_snapshot(
@@ -812,21 +868,7 @@ def get_dashboard_snapshot(
         conn, vdir, tz_name
     )
     next_candidate = _build_next_candidate(conn, cycle_id, cycle_info, vdir, account, probe_media=probe_media)
-    stuck_row = find_stuck_attempt(conn, include_video=True)
-    today_posted_row = find_posted_for_day(conn, today, include_video=True)
-    latest_attempt_row = conn.execute(
-        '''SELECT a.*
-           FROM attempts a
-           ORDER BY a.id DESC LIMIT 1'''
-    ).fetchone()
-    today_scheduled_row = conn.execute(
-        '''SELECT a.*
-           FROM attempts a
-           WHERE LOWER(COALESCE(a.origin, '')) = 'scheduled'
-             AND COALESCE(a.observed_local_day, a.local_day) = ?
-           ORDER BY a.id DESC LIMIT 1''',
-        (today,),
-    ).fetchone()
+    attempt_state = _load_snapshot_attempt_state(conn, today)
     history = _build_history_snapshot(
         conn,
         page=page,
@@ -834,8 +876,8 @@ def get_dashboard_snapshot(
         status_filter=status_filter,
         date_filter=date_filter,
         tz_name=tz_name,
-        stuck_row=stuck_row,
-        today_posted_row=today_posted_row,
+        stuck_row=attempt_state.stuck_row,
+        today_posted_row=attempt_state.today_posted_row,
         next_candidate=next_candidate,
     )
     last_sync, schedule, pause = _build_sync_and_schedule(
@@ -849,41 +891,32 @@ def get_dashboard_snapshot(
         schedule_inspector=schedule_inspector,
         allow_schedule_subprocess=allow_schedule_subprocess,
     )
-    active_count = conn.execute('SELECT COUNT(*) AS n FROM videos WHERE active=1').fetchone()['n']
     session_missing = not sess_path.is_file()
-    tray_state, tray_label, today_status, headline, blocking_reason, session_warning = _derive_dashboard_status(
-        stuck_row=stuck_row,
-        today_posted_row=today_posted_row,
+    envelope, session_warning = _build_common_snapshot_envelope(
+        attempt_state=attempt_state,
         pause=pause,
-        active_count=active_count,
         cycle_id=cycle_id,
+        cycle=cycle_info,
         has_next_candidate=next_candidate is not None,
         sync_stale=bool(last_sync['stale']),
         schedule=schedule,
+        clock=clk,
         now_loc=now_loc,
         post_time=cfg.post_time,
         tz_name=tz_name,
+        account=account,
         session_missing=session_missing,
     )
     queue_empty_msg = None
     if cycle_id is None:
         queue_empty_msg = (
             'Ordem da próxima rodada ainda não definida'
-            if active_count > 0
+            if attempt_state.active_count > 0
             else 'Sem vídeos no cache'
         )
 
     return {
-        'version': CONTRACT_VERSION,
-        'generated_at_utc': clk.utc_now_iso(),
-        'timezone': tz_name,
-        'local_now': now_loc.isoformat(timespec='seconds'),
-        'account': account,
-        'tray_state': tray_state,
-        'tray_label': tray_label,
-        'today_status': today_status,
-        'headline': headline,
-        'cycle': cycle_info,
+        **envelope,
         'next_candidate': next_candidate,
         'queue': {
             'remaining': remaining_items,
@@ -892,14 +925,8 @@ def get_dashboard_snapshot(
             'empty_message': queue_empty_msg,
         },
         'history': history,
-        'attempt_summary': {
-            'latest': _summarize_attempt_metadata(latest_attempt_row, tz_name),
-            'today_scheduled': _summarize_attempt_metadata(today_scheduled_row, tz_name),
-        },
         'schedule': schedule,
-        'pause': pause,
         'last_sync': last_sync,
-        'blocking_reason': blocking_reason,
         'session_ready': not session_missing,
         'session_warning': session_warning,
     }
