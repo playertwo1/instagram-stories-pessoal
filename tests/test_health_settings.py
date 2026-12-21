@@ -161,6 +161,195 @@ class HealthTests(unittest.TestCase):
             r = {x.id: x for x in _svc(tmp).offline()}['db']
             self.assertEqual(r.status, health.FAIL)
 
+    def test_deps_check_requires_dotenv_and_tzdata(self):
+        import builtins
+        from unittest.mock import patch
+
+        real_import = builtins.__import__
+        for missing in ('dotenv', 'tzdata'):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as d:
+                tmp = Path(d)
+
+                def blocked_import(name, *args, _missing=missing, **kwargs):
+                    if name == _missing:
+                        raise ImportError(f'No module named {_missing!r}')
+                    return real_import(name, *args, **kwargs)
+
+                with patch.object(builtins, '__import__', side_effect=blocked_import):
+                    res = {r.id: r for r in _svc(tmp).offline()}
+                self.assertEqual(res['deps'].status, health.FAIL)
+
+
+class DoctorCliTests(unittest.TestCase):
+    def _setup_env(self, tmp: Path, settings: dict[str, str] | None = None, *, create_env: bool = True):
+        if create_env:
+            base = {
+                'IG_USERNAME': 'conta_demo',
+                'POST_TIME': '09:00',
+                'TIMEZONE': 'America/Sao_Paulo',
+                'DRIVE_ENABLED': 'true',
+                'DRIVE_REMOTE': 'gdrive:Pasta/Entrada',
+            }
+            if settings:
+                base.update(settings)
+            ss.save_settings(tmp / '.env', base)
+        (tmp / 'cache').mkdir(exist_ok=True)
+        (tmp / 'cache' / 'a.mp4').write_bytes(b'x')
+        (tmp / 'state').mkdir(exist_ok=True)
+        (tmp / 'state' / 'session.json').write_text('{}', encoding='utf-8')
+
+    def _run_doctor(
+        self,
+        tmp: Path,
+        *,
+        os_name: str = 'nt',
+        which=None,
+        password: str | None = 'segredo',
+    ) -> tuple[bool, str]:
+        import contextlib
+        import io
+        from unittest.mock import patch
+
+        import keyring
+
+        import stories
+
+        which_fn = which or (lambda t: f'/bin/{t}')
+        buf = io.StringIO()
+        with (
+            patch.object(stories, 'ROOT', tmp),
+            patch.object(stories, 'VIDEO_DIR', tmp / 'cache'),
+            patch.object(stories, 'STATE_DIR', tmp / 'state'),
+            patch.object(stories, 'SESSION_PATH', tmp / 'state' / 'session.json'),
+            patch.object(stories, 'DB_PATH', tmp / 'state' / 'stories.sqlite3'),
+            patch.object(stories.os, 'name', os_name),
+            patch.object(stories.shutil, 'which', which_fn),
+            patch.object(keyring, 'get_password', return_value=password),
+            contextlib.redirect_stdout(buf),
+        ):
+            ok = stories.doctor()
+        return ok, buf.getvalue()
+
+    def test_healthy_setup_returns_true_and_skips_task_scheduler(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            self._setup_env(tmp)
+            ok, out = self._run_doctor(tmp)
+            self.assertTrue(ok, out)
+            self.assertIn('DIAGNÓSTICO LOCAL (não realiza publicações nem autenticação):', out)
+            self.assertIn('Conta Google e Instagram exigem autorização humana; doctor NÃO as verifica.', out)
+            self.assertIn('[OK]', out)
+            self.assertNotIn('[FALTA]', out)
+            self.assertNotIn('Tarefa agendada do Windows', out)
+
+    def test_drive_off_without_rclone_skips_drive_and_returns_true(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            self._setup_env(tmp, {'DRIVE_ENABLED': 'false', 'DRIVE_REMOTE': ''})
+            ok, out = self._run_doctor(tmp, which=lambda t: None if t == 'rclone' else f'/bin/{t}')
+            self.assertTrue(ok, out)
+            self.assertIn('[PULADO] Pasta do Google Drive', out)
+            self.assertIn('[PULADO] Conector do Google Drive', out)
+            self.assertNotIn('[FALTA]', out)
+
+    def test_non_brasilia_iana_timezone_warns_and_returns_true(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            self._setup_env(tmp, {'TIMEZONE': 'America/Manaus'})
+            ok, out = self._run_doctor(tmp)
+            self.assertTrue(ok, out)
+            self.assertIn('[AVISO]  Fuso horário diferente de Brasília', out)
+            self.assertIn('Manaus', out)
+            self.assertNotIn('[FALTA]', out)
+
+    def test_missing_env_returns_false_and_cli_exits_2(self):
+        import contextlib
+        import io
+        from unittest.mock import patch
+
+        import keyring
+
+        import stories
+
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            self._setup_env(tmp, create_env=False)
+            ok, out = self._run_doctor(tmp)
+            self.assertFalse(ok)
+            self.assertIn('[FALTA]  Configuração salva', out)
+
+            buf = io.StringIO()
+            with (
+                patch.object(stories, 'ROOT', tmp),
+                patch.object(stories, 'VIDEO_DIR', tmp / 'cache'),
+                patch.object(stories, 'STATE_DIR', tmp / 'state'),
+                patch.object(stories, 'SESSION_PATH', tmp / 'state' / 'session.json'),
+                patch.object(stories, 'DB_PATH', tmp / 'state' / 'stories.sqlite3'),
+                patch.object(stories.os, 'name', 'nt'),
+                patch.object(stories.shutil, 'which', lambda t: f'/bin/{t}'),
+                patch.object(keyring, 'get_password', return_value='segredo'),
+                patch.object(sys, 'argv', ['stories.py', 'doctor']),
+                contextlib.redirect_stdout(buf),
+                self.assertRaises(SystemExit) as ctx,
+            ):
+                stories.main()
+            self.assertEqual(ctx.exception.code, 2)
+
+    def test_missing_ffmpeg_returns_false_and_cli_exits_2(self):
+        import contextlib
+        import io
+        from unittest.mock import patch
+
+        import keyring
+
+        import stories
+
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            self._setup_env(tmp)
+            which_no_ffmpeg = lambda t: None if t == 'ffmpeg' else f'/bin/{t}'  # noqa: E731
+            ok, out = self._run_doctor(tmp, which=which_no_ffmpeg)
+            self.assertFalse(ok)
+            self.assertIn('[FALTA]  Processador de vídeo', out)
+
+            buf = io.StringIO()
+            with (
+                patch.object(stories, 'ROOT', tmp),
+                patch.object(stories, 'VIDEO_DIR', tmp / 'cache'),
+                patch.object(stories, 'STATE_DIR', tmp / 'state'),
+                patch.object(stories, 'SESSION_PATH', tmp / 'state' / 'session.json'),
+                patch.object(stories, 'DB_PATH', tmp / 'state' / 'stories.sqlite3'),
+                patch.object(stories.os, 'name', 'nt'),
+                patch.object(stories.shutil, 'which', which_no_ffmpeg),
+                patch.object(keyring, 'get_password', return_value='segredo'),
+                patch.object(sys, 'argv', ['stories.py', 'doctor']),
+                contextlib.redirect_stdout(buf),
+                self.assertRaises(SystemExit) as ctx,
+            ):
+                stories.main()
+            self.assertEqual(ctx.exception.code, 2)
+
+    def test_non_windows_fails_doctor_without_changing_health_service(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            self._setup_env(tmp)
+            ok, out = self._run_doctor(tmp, os_name='posix')
+            self.assertFalse(ok)
+            self.assertIn('[FALTA]  Windows (necessário para o ambiente de produção)', out)
+            svc_ids = {r.id for r in _svc(tmp, vault={('InstagramStoriesPessoal', 'conta_demo'): 'x'}).offline()}
+            self.assertNotIn('os_windows', svc_ids)
+
+    def test_stories_and_health_import_without_pyside6(self):
+        repo_root = str(Path(__file__).resolve().parents[1])
+        code = (
+            'import sys; '
+            f'sys.path.insert(0, {repo_root!r}); '
+            'import stories, stories_app.health; '
+            "assert not any(m == 'PySide6' or m.startswith('PySide6.') for m in sys.modules)"
+        )
+        proc = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
 
 class SettingsUiTests(unittest.TestCase):
     @classmethod

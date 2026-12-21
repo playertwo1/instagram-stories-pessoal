@@ -1,4 +1,5 @@
 import io
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -405,6 +406,234 @@ class PipelineHelperTests(unittest.TestCase):
         )
         self.assertEqual(res4.status, 'failed')
         self.assertEqual(res4.error_message, 'Vídeo fora do perfil recomendado: arquivo corrompido')
+
+    def test_database_creates_secondary_indexes_on_fresh_and_legacy_db(self) -> None:
+        expected_indexes = {
+            'idx_cycles_open',
+            'idx_cycle_items_cycle_pos',
+            'idx_cycle_items_cycle_status_pos',
+            'idx_attempts_status_id',
+            'idx_attempts_eff_day_id',
+            'idx_attempts_posted_local_day',
+            'idx_attempts_posted_plausible_day',
+        }
+
+        def index_names(conn: sqlite3.Connection) -> set[str]:
+            return {
+                row['name']
+                for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'").fetchall()
+            }
+
+        # Fresh database + idempotent reopen
+        self.assertTrue(expected_indexes.issubset(index_names(self.conn)))
+        reopened = stories.database(self.db_path)
+        self.addCleanup(reopened.close)
+        self.assertTrue(expected_indexes.issubset(index_names(reopened)))
+
+        # Legacy database without migrated columns on videos or attempts
+        legacy_path = self.base / 'legacy.sqlite3'
+        raw = sqlite3.connect(str(legacy_path))
+        raw.executescript('''
+            CREATE TABLE videos (
+                id INTEGER PRIMARY KEY,
+                sha256 TEXT NOT NULL UNIQUE,
+                filename TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                first_seen_at TEXT NOT NULL
+            );
+            CREATE TABLE cycles (
+                id INTEGER PRIMARY KEY,
+                started_at TEXT NOT NULL,
+                completed_at TEXT
+            );
+            CREATE TABLE cycle_items (
+                cycle_id INTEGER NOT NULL REFERENCES cycles(id),
+                video_id INTEGER NOT NULL REFERENCES videos(id),
+                position INTEGER NOT NULL,
+                status TEXT NOT NULL CHECK(status IN ('pending','claimed','posted','skipped')),
+                posted_at TEXT,
+                PRIMARY KEY(cycle_id, video_id)
+            );
+            CREATE TABLE attempts (
+                id INTEGER PRIMARY KEY,
+                local_day TEXT NOT NULL,
+                cycle_id INTEGER NOT NULL,
+                video_id INTEGER NOT NULL,
+                status TEXT NOT NULL CHECK(status IN ('claimed','posted','failed','unknown')),
+                started_at TEXT NOT NULL,
+                finished_at TEXT,
+                story_pk TEXT,
+                error TEXT
+            );
+        ''')
+        raw.execute(
+            "INSERT INTO videos(sha256, filename, active, first_seen_at) VALUES('sha-leg', 'legacy.mp4', 1, '2026-01-01T00:00:00+00:00')"
+        )
+        raw.execute("INSERT INTO cycles(started_at) VALUES('2026-01-01T00:00:00+00:00')")
+        raw.execute(
+            "INSERT INTO attempts(local_day, cycle_id, video_id, status, started_at) VALUES('2026-01-02', 1, 1, 'posted', '2026-01-02T12:00:00+00:00')"
+        )
+        raw.commit()
+        raw.close()
+
+        upgraded = stories.database(legacy_path)
+        self.addCleanup(upgraded.close)
+        self.assertTrue(expected_indexes.issubset(index_names(upgraded)))
+
+        # Repeated open on upgraded database remains idempotent and preserves legacy data
+        upgraded_again = stories.database(legacy_path)
+        self.addCleanup(upgraded_again.close)
+        self.assertTrue(expected_indexes.issubset(index_names(upgraded_again)))
+        found = pipeline.find_posted_attempt_for_day(upgraded_again, '2026-01-02', include_filename=True)
+        self.assertIsNotNone(found)
+        self.assertEqual(found['filename'], 'legacy.mp4')
+
+    def test_explain_query_plan_uses_indexes_and_preserves_rollover_semantics(self) -> None:
+        self._add_video('v1.mp4', b'v1')
+        self._add_video('v2.mp4', b'v2')
+        with self.conn:
+            cid = stories.ensure_cycle(self.conn)
+        vid = self.conn.execute('SELECT id FROM videos ORDER BY id LIMIT 1').fetchone()['id']
+
+        def plan_details(sql: str, params: tuple = ()) -> list[str]:
+            return [row['detail'] for row in self.conn.execute(f'EXPLAIN QUERY PLAN {sql}', params).fetchall()]
+
+        # 1. current_cycle
+        p_cycle = plan_details('SELECT id FROM cycles WHERE completed_at IS NULL ORDER BY id DESC LIMIT 1')
+        self.assertTrue(any('idx_cycles_open' in d for d in p_cycle), p_cycle)
+        self.assertFalse(any(d == 'SCAN cycles' for d in p_cycle), p_cycle)
+
+        # 2. next_video
+        p_next = plan_details(
+            '''SELECT ci.cycle_id, ci.video_id, v.filename, v.sha256, ci.position
+               FROM cycle_items ci JOIN videos v ON v.id=ci.video_id
+               WHERE ci.cycle_id=? AND ci.status='pending' AND v.active=1
+               ORDER BY ci.position LIMIT 1''',
+            (cid,),
+        )
+        self.assertTrue(any('idx_cycle_items_cycle_status_pos' in d for d in p_next), p_next)
+        self.assertFalse(any('USE TEMP B-TREE FOR ORDER BY' in d for d in p_next), p_next)
+
+        # 3. cycle_items listing
+        p_items = plan_details(
+            '''SELECT ci.cycle_id, ci.video_id, ci.position, ci.status, ci.posted_at,
+                      v.filename, v.sha256, v.active
+               FROM cycle_items ci
+               JOIN videos v ON v.id = ci.video_id
+               WHERE ci.cycle_id=?
+               ORDER BY ci.position''',
+            (cid,),
+        )
+        self.assertTrue(any('idx_cycle_items_cycle_pos' in d for d in p_items), p_items)
+        self.assertFalse(any('USE TEMP B-TREE FOR ORDER BY' in d for d in p_items), p_items)
+
+        # 4. finish_cycle_if_done
+        p_finish = plan_details(
+            "SELECT count(*) AS n FROM cycle_items WHERE cycle_id=? AND status IN ('pending', 'claimed')",
+            (cid,),
+        )
+        self.assertTrue(any('idx_cycle_items_cycle_status_pos' in d for d in p_finish), p_finish)
+
+        # 5. stuck_row
+        p_stuck = plan_details(
+            '''SELECT a.*, v.filename
+               FROM attempts a JOIN videos v ON v.id = a.video_id
+               WHERE a.status IN ('claimed', 'unknown')
+               ORDER BY a.id DESC LIMIT 1'''
+        )
+        self.assertTrue(any('idx_attempts_status_id' in d for d in p_stuck), p_stuck)
+        self.assertFalse(any(d.startswith('SCAN a') for d in p_stuck), p_stuck)
+
+        # 6. find_posted_attempt_for_day and core.queries.find_posted_for_day (both include_filename/include_video False and True)
+        from stories_app.core import queries as core_queries
+
+        for id_sql in (pipeline._POSTED_FOR_DAY_ID_SQL, core_queries._POSTED_FOR_DAY_ID_SQL):
+            for sql in (
+                f'SELECT * FROM attempts WHERE id = ({id_sql})',
+                f'SELECT a.*, v.filename FROM attempts a JOIN videos v ON v.id = a.video_id WHERE a.id = ({id_sql})',
+            ):
+                p_posted = plan_details(sql, ('2026-12-01', '2026-12-01', '2026-12-01'))
+                self.assertTrue(any('uq_one_posted_per_observed_day' in d for d in p_posted), p_posted)
+                self.assertTrue(any('idx_attempts_posted_local_day' in d for d in p_posted), p_posted)
+                self.assertTrue(any('idx_attempts_posted_plausible_day' in d for d in p_posted), p_posted)
+                self.assertFalse(any(d.startswith(('SCAN attempts', 'SCAN a')) for d in p_posted), p_posted)
+
+        # 7. today_scheduled_row
+        p_sched = plan_details(
+            '''SELECT a.*
+               FROM attempts a
+               WHERE LOWER(COALESCE(a.origin, '')) = 'scheduled'
+                 AND COALESCE(a.observed_local_day, a.local_day) = ?
+               ORDER BY a.id DESC LIMIT 1''',
+            ('2026-12-01',),
+        )
+        self.assertTrue(any('idx_attempts_eff_day_id' in d for d in p_sched), p_sched)
+        self.assertFalse(any(d.startswith('SCAN a') for d in p_sched), p_sched)
+
+        # 8. Filtered get_history_page queries (status and effective date)
+        for sql, params, expected_idx in (
+            ('SELECT COUNT(*) AS n FROM attempts a WHERE a.status = ?', ('failed',), 'idx_attempts_status_id'),
+            (
+                'SELECT a.*, v.filename, v.sha256 FROM attempts a JOIN videos v ON v.id = a.video_id WHERE a.status = ? ORDER BY a.id DESC LIMIT ? OFFSET ?',
+                ('failed', 20, 0),
+                'idx_attempts_status_id',
+            ),
+            (
+                'SELECT COUNT(*) AS n FROM attempts a WHERE COALESCE(a.observed_local_day, a.local_day) = ?',
+                ('2026-12-01',),
+                'idx_attempts_eff_day_id',
+            ),
+            (
+                'SELECT a.*, v.filename, v.sha256 FROM attempts a JOIN videos v ON v.id = a.video_id WHERE COALESCE(a.observed_local_day, a.local_day) = ? ORDER BY a.id DESC LIMIT ? OFFSET ?',
+                ('2026-12-01', 20, 0),
+                'idx_attempts_eff_day_id',
+            ),
+        ):
+            p_hist = plan_details(sql, params)
+            self.assertTrue(any(expected_idx in d for d in p_hist), p_hist)
+            self.assertFalse(any(d.startswith('SCAN a') for d in p_hist), p_hist)
+
+        # Verify UNION ALL rollover semantics across all three branches & highest-id precedence
+        with self.conn:
+            c1 = self.conn.execute(
+                '''INSERT INTO attempts(local_day, observed_local_day, plausible_end_day, cycle_id, video_id, status, started_at)
+                   VALUES('2026-12-10', NULL, '2026-12-11', ?, ?, 'posted', '2026-12-11T02:59:00+00:00')''',
+                (cid, vid),
+            ).lastrowid
+            c2 = self.conn.execute(
+                '''INSERT INTO attempts(local_day, observed_local_day, plausible_end_day, cycle_id, video_id, status, started_at)
+                   VALUES('2026-12-11', '2026-12-11', NULL, ?, ?, 'posted', '2026-12-11T12:00:00+00:00')''',
+                (cid, vid),
+            ).lastrowid
+            # Row with observed_local_day set must NOT match its local_day or plausible_end_day
+            self.conn.execute(
+                '''INSERT INTO attempts(local_day, observed_local_day, plausible_end_day, cycle_id, video_id, status, started_at)
+                   VALUES('2026-12-15', '2026-12-16', '2026-12-17', ?, ?, 'posted', '2026-12-16T03:00:00+00:00')''',
+                (cid, vid),
+            )
+        # On 2026-12-10: only c1 (branch 2: local_day)
+        r_10 = pipeline.find_posted_attempt_for_day(self.conn, '2026-12-10')
+        self.assertIsNotNone(r_10)
+        self.assertEqual(r_10['id'], c1)
+        r_10_core = core_queries.find_posted_for_day(self.conn, '2026-12-10')
+        self.assertIsNotNone(r_10_core)
+        self.assertEqual(r_10_core['id'], c1)
+        # On 2026-12-11: both c1 (branch 3: plausible_end_day) and c2 (branch 1: observed_local_day) match -> highest id (c2) wins
+        r_11 = pipeline.find_posted_attempt_for_day(self.conn, '2026-12-11', include_filename=True)
+        self.assertIsNotNone(r_11)
+        self.assertEqual(r_11['id'], c2)
+        self.assertIn('filename', r_11.keys())
+        r_11_core = core_queries.find_posted_for_day(self.conn, '2026-12-11', include_video=True)
+        self.assertIsNotNone(r_11_core)
+        self.assertEqual(r_11_core['id'], c2)
+        self.assertIn('filename', r_11_core.keys())
+        # On 2026-12-15 and 2026-12-17: observed_local_day='2026-12-16' overrides local_day and plausible_end_day
+        self.assertIsNone(pipeline.find_posted_attempt_for_day(self.conn, '2026-12-15'))
+        self.assertIsNotNone(pipeline.find_posted_attempt_for_day(self.conn, '2026-12-16'))
+        self.assertIsNone(pipeline.find_posted_attempt_for_day(self.conn, '2026-12-17'))
+        self.assertIsNone(core_queries.find_posted_for_day(self.conn, '2026-12-15'))
+        self.assertIsNotNone(core_queries.find_posted_for_day(self.conn, '2026-12-16'))
+        self.assertIsNone(core_queries.find_posted_for_day(self.conn, '2026-12-17'))
 
 
 if __name__ == '__main__':

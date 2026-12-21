@@ -880,7 +880,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             release.wait(timeout=5)
             return fake_copy
 
-        with patch('stories_app.ui.widgets.render_framed_copy', side_effect=_slow_render):
+        with patch('stories_app.ui.framing_dialog.render_framed_copy', side_effect=_slow_render):
             dlg._start_render()
             self.assertTrue(entered.wait(timeout=3))
             self.app.processEvents()
@@ -923,7 +923,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             release2.wait(timeout=5)
             raise RuntimeError('ffmpeg cancelado')
 
-        with patch('stories_app.ui.widgets.render_framed_copy', side_effect=_failing_render):
+        with patch('stories_app.ui.framing_dialog.render_framed_copy', side_effect=_failing_render):
             dlg._start_render()
             self.assertTrue(entered2.wait(timeout=3))
             self.app.processEvents()
