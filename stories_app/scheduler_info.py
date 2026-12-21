@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from .sanitizer import sanitize_text
@@ -17,9 +20,44 @@ TASK_NAME = 'InstagramStoriesPessoal'
 RUN_KEY_PATH = r'Software\Microsoft\Windows\CurrentVersion\Run'
 RUN_VALUE_NAME = 'InstagramStoriesPessoalTray'
 DEFAULT_TASK_CACHE_TTL_SECONDS = 300.0
+_HHMM_RE = re.compile(r'([01]\d|2[0-3]):[0-5]\d')
 
 _TASK_CACHE_LOCK = threading.Lock()
 _TASK_CACHE: dict[tuple[str, str], tuple[float, dict]] = {}
+
+
+def build_schedule_status(
+    *,
+    supported: bool,
+    task_name: str = TASK_NAME,
+    exists: bool = False,
+    enabled: bool = False,
+    state: str = 'unknown',
+    last_run_at: str | None = None,
+    next_run_at: str | None = None,
+    last_result: int | None = None,
+    timezone_mismatch: bool = False,
+    system_timezone: str | None = None,
+    expected_timezone: str | None = None,
+    stale: bool = False,
+    error: str | None = None,
+) -> dict:
+    """Monta o dicionário canônico de 13 chaves do estado da tarefa agendada."""
+    return {
+        'supported': supported,
+        'task_name': task_name,
+        'exists': exists,
+        'enabled': enabled,
+        'state': state,
+        'last_run_at': last_run_at,
+        'next_run_at': next_run_at,
+        'last_result': last_result,
+        'timezone_mismatch': timezone_mismatch,
+        'system_timezone': system_timezone,
+        'expected_timezone': expected_timezone,
+        'stale': stale,
+        'error': error,
+    }
 
 
 def invalidate_windows_task_cache(task_name: str | None = None) -> None:
@@ -66,37 +104,25 @@ def inspect_windows_task(
 
     tz_info = _inspect_timezone(expected_timezone)
     if not _is_windows():
-        return {
-            'supported': False,
-            'task_name': task_name,
-            'exists': False,
-            'enabled': False,
-            'state': 'unavailable',
-            'last_run_at': None,
-            'next_run_at': None,
-            'last_result': None,
-            'timezone_mismatch': tz_info['mismatch'],
-            'system_timezone': tz_info['system_timezone'],
-            'expected_timezone': expected_timezone,
-            'stale': False,
-            'error': None,
-        }
+        return build_schedule_status(
+            supported=False,
+            task_name=task_name,
+            state='unavailable',
+            timezone_mismatch=tz_info['mismatch'],
+            system_timezone=tz_info['system_timezone'],
+            expected_timezone=expected_timezone,
+            stale=False,
+        )
     if not allow_subprocess:
-        return {
-            'supported': True,
-            'task_name': task_name,
-            'exists': False,
-            'enabled': False,
-            'state': 'unknown',
-            'last_run_at': None,
-            'next_run_at': None,
-            'last_result': None,
-            'timezone_mismatch': tz_info['mismatch'],
-            'system_timezone': tz_info['system_timezone'],
-            'expected_timezone': expected_timezone,
-            'stale': True,
-            'error': None,
-        }
+        return build_schedule_status(
+            supported=True,
+            task_name=task_name,
+            state='unknown',
+            timezone_mismatch=tz_info['mismatch'],
+            system_timezone=tz_info['system_timezone'],
+            expected_timezone=expected_timezone,
+            stale=True,
+        )
     ps_script = (
         f"$t = Get-ScheduledTask -TaskName '{task_name}' -ErrorAction SilentlyContinue; "
         "if (-not $t) { @{ exists = $false } | ConvertTo-Json -Compress; exit 0 }; "
@@ -119,83 +145,96 @@ def inspect_windows_task(
             timeout=10,
         )
         if res.returncode != 0:
-            return {
-                'supported': True,
-                'task_name': task_name,
-                'exists': False,
-                'enabled': False,
-                'state': 'error',
-                'last_run_at': None,
-                'next_run_at': None,
-                'last_result': None,
-                'timezone_mismatch': tz_info['mismatch'],
-                'system_timezone': tz_info['system_timezone'],
-                'expected_timezone': expected_timezone,
-                'stale': True,
-                'error': sanitize_text(res.stderr or 'Não foi possível consultar o Agendador.'),
-            }
+            return build_schedule_status(
+                supported=True,
+                task_name=task_name,
+                state='error',
+                timezone_mismatch=tz_info['mismatch'],
+                system_timezone=tz_info['system_timezone'],
+                expected_timezone=expected_timezone,
+                stale=True,
+                error=sanitize_text(res.stderr or 'Não foi possível consultar o Agendador.'),
+            )
         raw = (res.stdout or '').strip()
         data = json.loads(raw) if raw else {'exists': False}
         exists = bool(data.get('exists'))
         state = str(data.get('state') or ('Disabled' if exists and not data.get('enabled') else 'Missing'))
         enabled = bool(data.get('enabled')) and state.lower() != 'disabled'
-        result = {
-            'supported': True,
-            'task_name': task_name,
-            'exists': exists,
-            'enabled': enabled,
-            'state': state if exists else 'not_registered',
-            'last_run_at': _to_iso_or_none(data.get('lastRun')),
-            'next_run_at': _to_iso_or_none(data.get('nextRun')),
-            'last_result': data.get('lastResult'),
-            'timezone_mismatch': tz_info['mismatch'],
-            'system_timezone': tz_info['system_timezone'],
-            'expected_timezone': expected_timezone,
-            'stale': False,
-            'error': None,
-        }
+        result = build_schedule_status(
+            supported=True,
+            task_name=task_name,
+            exists=exists,
+            enabled=enabled,
+            state=state if exists else 'not_registered',
+            last_run_at=_to_iso_or_none(data.get('lastRun')),
+            next_run_at=_to_iso_or_none(data.get('nextRun')),
+            last_result=data.get('lastResult'),
+            timezone_mismatch=tz_info['mismatch'],
+            system_timezone=tz_info['system_timezone'],
+            expected_timezone=expected_timezone,
+            stale=False,
+        )
         with _TASK_CACHE_LOCK:
             _TASK_CACHE[cache_key] = (time.monotonic(), dict(result))
         return result
     except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
-        return {
-            'supported': True,
-            'task_name': task_name,
-            'exists': False,
-            'enabled': False,
-            'state': 'error',
-            'last_run_at': None,
-            'next_run_at': None,
-            'last_result': None,
-            'timezone_mismatch': tz_info['mismatch'],
-            'system_timezone': tz_info['system_timezone'],
-            'expected_timezone': expected_timezone,
-            'stale': True,
-            'error': sanitize_text(str(exc)),
-        }
+        return build_schedule_status(
+            supported=True,
+            task_name=task_name,
+            state='error',
+            timezone_mismatch=tz_info['mismatch'],
+            system_timezone=tz_info['system_timezone'],
+            expected_timezone=expected_timezone,
+            stale=True,
+            error=sanitize_text(str(exc)),
+        )
+
+
+def _run_powershell_task_mutation(
+    ps_script: str,
+    *,
+    task_name: str,
+    success_message: str,
+    default_error: str,
+    runner: Callable[..., Any] | None = None,
+    caught_exceptions: tuple[type[Exception], ...] = (OSError, subprocess.SubprocessError),
+) -> tuple[bool, str]:
+    """Executa uma mutação de tarefa via PowerShell, invalida o cache e sanitiza erros."""
+    run_fn = runner or subprocess.run
+    try:
+        res = run_fn(
+            ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', ps_script],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
+    except caught_exceptions as exc:
+        return False, sanitize_text(str(exc))
+    finally:
+        invalidate_windows_task_cache(task_name)
+    if res.returncode != 0:
+        return False, sanitize_text(res.stderr or default_error)
+    return True, success_message
 
 
 def update_task_time(hhmm: str, task_name: str = TASK_NAME) -> tuple[bool, str]:
     """Troca só o horário diário da tarefa já registrada (ação explícita do usuário ao salvar)."""
     if not _is_windows():
         return False, 'Só existe no Windows.'
-    import re
-    if not re.fullmatch(r'([01]\d|2[0-3]):[0-5]\d', hhmm or ''):
+    if not _HHMM_RE.fullmatch(hhmm or ''):
         return False, 'Horário inválido.'
     ps = (f"$t = Get-ScheduledTask -TaskName '{task_name}' -ErrorAction Stop; "
           f"Set-ScheduledTask -TaskName '{task_name}' -Trigger (New-ScheduledTaskTrigger -Daily -At '{hhmm}') "
           "-ErrorAction Stop | Out-Null")
-    try:
-        res = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', ps],
-                             check=False, capture_output=True, text=True, timeout=30,
-                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-    except (OSError, subprocess.SubprocessError) as exc:
-        invalidate_windows_task_cache(task_name)
-        return False, sanitize_text(str(exc))
-    invalidate_windows_task_cache(task_name)
-    if res.returncode != 0:
-        return False, sanitize_text(res.stderr or 'O Agendador recusou a alteração.')
-    return True, f'Tarefa agendada passou a rodar às {hhmm}.'
+    return _run_powershell_task_mutation(
+        ps,
+        task_name=task_name,
+        success_message=f'Tarefa agendada passou a rodar às {hhmm}.',
+        default_error='O Agendador recusou a alteração.',
+        caught_exceptions=(OSError, subprocess.SubprocessError),
+    )
 
 
 def _ps_quote(value: str) -> str:
@@ -212,8 +251,7 @@ def register_windows_task(
     """Registra (ou reativa) a tarefa diária do usuário atual no Agendador do Windows sem exigir admin."""
     if not _is_windows():
         return False, 'O agendamento automático só existe no Windows.'
-    import re
-    if not re.fullmatch(r'([01]\d|2[0-3]):[0-5]\d', hhmm or ''):
+    if not _HHMM_RE.fullmatch(hhmm or ''):
         return False, 'Horário inválido. Use o formato HH:MM.'
 
     root = os.path.abspath(os.fspath(project_root))
@@ -253,22 +291,14 @@ def register_windows_task(
         "-ErrorAction Stop | Out-Null; "
         "}"
     )
-    run_fn = runner or subprocess.run
-    try:
-        res = run_fn(
-            ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', ps],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
-        )
-    except Exception as exc:  # noqa: BLE001  # subprocess boundary: return sanitized error to UI
-        invalidate_windows_task_cache(task_name)
-        return False, sanitize_text(str(exc))
-    invalidate_windows_task_cache(task_name)
-    if res.returncode != 0:
-        return False, sanitize_text(res.stderr or 'Não foi possível registrar a tarefa no Agendador do Windows.')
-    return True, f'Agendamento diário ativado às {hhmm}.'
+    return _run_powershell_task_mutation(
+        ps,
+        task_name=task_name,
+        success_message=f'Agendamento diário ativado às {hhmm}.',
+        default_error='Não foi possível registrar a tarefa no Agendador do Windows.',
+        runner=runner,
+        caught_exceptions=(Exception,),
+    )
 
 
 def _inspect_timezone(expected_timezone: str = 'America/Sao_Paulo') -> dict:
