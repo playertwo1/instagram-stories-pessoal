@@ -560,6 +560,77 @@ class UiControllerTests(unittest.TestCase):
             self.assertIn('Guardada no cofre do Windows', cfg.lbl_pwd.text())
             self.assertFalse(cfg.btn_pwd.isEnabled())
 
+    def test_config_saved_releases_busy_lock_and_runs_offline_diagnostics(self) -> None:
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+        ):
+            win, _ = self._make_window()
+            cfg = win.config_tab
+            win.show_tab('config')
+            self.app.processEvents()
+
+            busy_on_saved: list[bool] = []
+            events: list[str] = []
+
+            def _on_saved() -> None:
+                busy_on_saved.append(win._busy)
+                events.append('saved')
+
+            cfg.saved.connect(_on_saved)
+
+            with patch.object(win.diag_tab, 'run_offline', wraps=win.diag_tab.run_offline) as run_offline_mock:
+                # 1. Normal save
+                cfg.ed_user.setText('conta_normal')
+                cfg._save()
+                self._pump_until(lambda: not win._busy and len(busy_on_saved) == 1)
+                win.diag_tab.wait()
+                self.assertEqual(busy_on_saved, [False])
+                self.assertEqual(run_offline_mock.call_count, 1)
+
+                # 2. Password-error save (no POST_TIME change)
+                with patch.object(cfg.service, 'save_password', side_effect=RuntimeError('cofre indisponível')):
+                    cfg.ed_pwd.setText('segredo-falho')
+                    cfg._save()
+                    self._pump_until(lambda: not win._busy and len(busy_on_saved) == 2)
+                win.diag_tab.wait()
+                self.assertEqual(busy_on_saved, [False, False])
+                self.assertEqual(run_offline_mock.call_count, 2)
+                self.assertTrue(cfg.lbl_pwd_error.isVisible())
+
+                # 3. Task-time save (success)
+                cfg.task_time_fn = lambda hhmm: (True, f'Horário atualizado para {hhmm}.')
+                cfg.ed_time.setText('18:15')
+                cfg._save()
+                self._pump_until(lambda: not win._busy and len(busy_on_saved) == 3)
+                win.diag_tab.wait()
+                self.assertEqual(busy_on_saved, [False, False, False])
+                self.assertEqual(run_offline_mock.call_count, 3)
+
+                # 4. Task-time save (returned failure) emits saved before modal warning
+                events.clear()
+                cfg.task_time_fn = lambda _hhmm: (False, 'sem permissão')
+                cfg.ed_time.setText('19:45')
+                with patch.object(QMessageBox, 'warning', side_effect=lambda *_a: events.append('warning')):
+                    cfg._save()
+                    self._pump_until(lambda: not win._busy and len(events) == 2)
+                win.diag_tab.wait()
+                self.assertEqual(busy_on_saved[-1], False)
+                self.assertEqual(run_offline_mock.call_count, 4)
+                self.assertEqual(events, ['saved', 'warning'])
+
+                # 5. Task-time save (raised exception) emits saved before modal warning
+                events.clear()
+                cfg.task_time_fn = lambda _hhmm: (_ for _ in ()).throw(RuntimeError('falha schtasks'))
+                cfg.ed_time.setText('20:30')
+                with patch.object(QMessageBox, 'warning', side_effect=lambda *_a: events.append('warning')):
+                    cfg._save()
+                    self._pump_until(lambda: not win._busy and len(events) == 2)
+                win.diag_tab.wait()
+                self.assertEqual(busy_on_saved[-1], False)
+                self.assertEqual(run_offline_mock.call_count, 5)
+                self.assertEqual(events, ['saved', 'warning'])
+
 
 if __name__ == '__main__':
     unittest.main()
