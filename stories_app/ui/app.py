@@ -172,6 +172,7 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
             'next': self.next_tab, 'queue': self.queue_tab, 'history': self.history_tab,
             'config': self.config_tab, 'diagnostics': self.diag_tab, 'diag': self.diag_tab,
         }
+        self.tabs.currentChanged.connect(self._on_tab_changed)
 
     def _on_config_saved(self) -> None:
         invalidate_windows_task_cache()
@@ -238,7 +239,7 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
     def shutdown_workers(self, *, wait_for_completion: bool = False) -> None:
         self._shutting_down = True
         self._snapshot_pending = self._history_pending = False
-        self._snapshot_pending_light = None
+        self._snapshot_pending_light = self._snapshot_pending_periodic = None
         self.poll_timer.stop()
         self._startup_diag_timer.stop()
         self.banners.stop_timers()
@@ -271,7 +272,20 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
             self._update_tray_appearance(snap.get('tray_state', 'ready'), f'Stories Pessoal — {snap.get("tray_label", "Pronto")}')
             self._emit_tray_notification(notif)
             return
+        if snap.get('unchanged'):
+            self._sync_tray_pause_menu(pause)
+            if not self._busy:
+                self._update_tray_appearance(snap.get('tray_state', 'ready'), f'Stories Pessoal — {snap.get("tray_label", "Pronto")}')
+            self._emit_tray_notification(notif)
+            return
 
+        history_included = snap.get('history') is not None
+        if not history_included:
+            if self.snapshot and self.snapshot.get('history') is not None:
+                snap['history'] = self.snapshot['history']
+            self._history_dirty = True
+        else:
+            self._history_dirty = False
         self.snapshot = snap
         self.current_thumb, self._current_thumb_key = self.next_tab.load_cached_pixmap(thumb_file)
         cand = snap.get('next_candidate')
@@ -284,7 +298,8 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
         self._update_next_tab(snap)
         self._update_banner(snap)
         self._update_queue_tab(snap)
-        self._update_history_tab(snap)
+        if history_included:
+            self._update_history_tab(snap)
         self._update_footer(snap)
 
         self.header.btn_pause.setText('Retomar agendamento' if pause.get('active') else 'Pausar até…')

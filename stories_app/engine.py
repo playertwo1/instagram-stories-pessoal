@@ -398,17 +398,34 @@ def get_history_page(
     }
 
 
+def _scan_video_dir(video_dir: Path) -> tuple[set[str], int]:
+    """Varre video_dir em passagem única retornando arquivos regulares e contagem de .mp4."""
+    existing_files: set[str] = set()
+    mp4_count = 0
+    try:
+        with os.scandir(video_dir) as entries:
+            for entry in entries:
+                if entry.is_file():
+                    existing_files.add(entry.name)
+                    if entry.name.lower().endswith('.mp4') and len(entry.name) > 4:
+                        mp4_count += 1
+    except OSError:
+        return set(), 0
+    return existing_files, mp4_count
+
+
 def _build_cycle_snapshot(
     conn: sqlite3.Connection,
     video_dir: Path,
     tz_name: str,
-) -> tuple[int | None, dict | None, list[dict], list[dict], list[dict]]:
+) -> tuple[int | None, dict | None, list[dict], list[dict], list[dict], set[str], int]:
     """Lê o estado da rodada atual sem criar ciclo (100% somente leitura)."""
     cycle_id = current_cycle(conn)
     cycle_info = None
     remaining_items: list[dict] = []
     unavailable_items: list[dict] = []
     pending_next_cycle: list[dict] = []
+    existing_files, mp4_count = _scan_video_dir(video_dir)
 
     if cycle_id is None:
         active_rows = conn.execute(
@@ -421,7 +438,7 @@ def _build_cycle_snapshot(
                 'sha256': r['sha256'],
                 'first_seen_at': r['first_seen_at'],
             })
-        return None, None, remaining_items, unavailable_items, pending_next_cycle
+        return None, None, remaining_items, unavailable_items, pending_next_cycle, existing_files, mp4_count
 
     cyc_row = conn.execute('SELECT id, started_at, completed_at FROM cycles WHERE id=?', (cycle_id,)).fetchone()
     rows = conn.execute(
@@ -435,12 +452,6 @@ def _build_cycle_snapshot(
     ).fetchall()
     completed_count = 0
     skipped_count = 0
-    existing_files: set[str] = set()
-    try:
-        with os.scandir(video_dir) as entries:
-            existing_files = {entry.name for entry in entries if entry.is_file()}
-    except OSError:
-        existing_files = set()
     for r in rows:
         entry = {
             'cycle_id': r['cycle_id'],
@@ -485,7 +496,7 @@ def _build_cycle_snapshot(
         'remaining': len(remaining_items),
         'skipped': skipped_count,
     }
-    return cycle_id, cycle_info, remaining_items, unavailable_items, pending_next_cycle
+    return cycle_id, cycle_info, remaining_items, unavailable_items, pending_next_cycle, existing_files, mp4_count
 
 
 def _build_next_candidate(
@@ -496,16 +507,18 @@ def _build_next_candidate(
     account: str,
     *,
     probe_media: bool,
+    existing_files: set[str] | None = None,
 ) -> dict | None:
     """Monta a representação somente leitura do próximo candidato da rodada."""
     next_row = next_video(conn, cycle_id) if cycle_id is not None else None
     if next_row is None:
         return None
     source_path = video_dir / next_row['filename']
+    file_exists = (next_row['filename'] in existing_files) if existing_files is not None else source_path.is_file()
     if probe_media:
         media_info = inspect_media_file(source_path)
     else:
-        exists = source_path.is_file()
+        exists = file_exists
         media_info = {
             'checked': False,
             'ok': exists,
@@ -537,6 +550,7 @@ def _build_next_candidate(
         'filename': next_row['filename'],
         'sha256': next_row['sha256'],
         'path': str(source_path),
+        'file_exists': file_exists,
         'account': account,
         'media_check': media_info,
     }
@@ -781,6 +795,97 @@ def get_tray_status_snapshot(
     }
 
 
+def get_dashboard_state_fingerprint(
+    conn: sqlite3.Connection,
+    *,
+    clock: Clock | None = None,
+    config: RuntimeConfig | None = None,
+) -> tuple:
+    """Retorna impressão digital leve e somente leitura do estado do banco e do relógio local."""
+    cfg = _resolve_config(config)
+    clk = clock or Clock(timezone_name=cfg.timezone)
+    now_loc = clk.local_now()
+    today = now_loc.date().isoformat()
+    account = current_profile_name()
+    try:
+        hour, minute = map(int, cfg.post_time.split(':'))
+        post_time_passed = (now_loc.hour, now_loc.minute) >= (hour, minute)
+    except ValueError:
+        post_time_passed = False
+
+    row = conn.execute(
+        '''SELECT
+               (SELECT id FROM attempts ORDER BY id DESC LIMIT 1) AS latest_attempt_id,
+               (SELECT status FROM attempts ORDER BY id DESC LIMIT 1) AS latest_attempt_status,
+               (SELECT finished_at FROM attempts ORDER BY id DESC LIMIT 1) AS latest_attempt_finished_at,
+               (SELECT observed_at FROM attempts ORDER BY id DESC LIMIT 1) AS latest_attempt_observed_at,
+               (SELECT resolved_at FROM attempts ORDER BY id DESC LIMIT 1) AS latest_attempt_resolved_at,
+               (SELECT COUNT(*) FROM attempts) AS attempt_count,
+               (SELECT MAX(resolved_at) FROM attempts) AS max_resolved_at,
+               (SELECT id FROM attempts WHERE status IN ('claimed', 'unknown') ORDER BY id DESC LIMIT 1) AS stuck_attempt_id,
+               (SELECT status FROM attempts WHERE status IN ('claimed', 'unknown') ORDER BY id DESC LIMIT 1) AS stuck_attempt_status,
+               (SELECT id FROM cycles WHERE completed_at IS NULL ORDER BY id DESC LIMIT 1) AS active_cycle_id,
+               (SELECT COUNT(*) FROM videos WHERE active = 1) AS active_video_count,
+               (SELECT MAX(id) FROM videos WHERE active = 1) AS max_active_video_id,
+               (SELECT SUM(id) FROM videos WHERE active = 1) AS sum_active_video_id,
+               (SELECT last_attempt_at FROM sync_metadata WHERE id = 1) AS sync_last_attempt_at,
+               (SELECT last_success_at FROM sync_metadata WHERE id = 1) AS sync_last_success_at,
+               (SELECT last_error FROM sync_metadata WHERE id = 1) AS sync_last_error,
+               (SELECT stale FROM sync_metadata WHERE id = 1) AS sync_stale,
+               (SELECT pause_until_day FROM profile_settings WHERE profile = ?) AS pause_until_day,
+               (SELECT updated_at FROM profile_settings WHERE profile = ?) AS pause_updated_at''',
+        (account, account),
+    ).fetchone()
+
+    active_cycle_id = row['active_cycle_id']
+    cycle_counts: tuple[int, int, int, int] | None = None
+    if active_cycle_id is not None:
+        c_row = conn.execute(
+            '''SELECT COUNT(*) AS total,
+                      SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
+                      SUM(CASE WHEN status = 'posted' THEN 1 ELSE 0 END) AS posted,
+                      SUM(CASE WHEN status = 'skipped' THEN 1 ELSE 0 END) AS skipped
+               FROM cycle_items WHERE cycle_id = ?''',
+            (active_cycle_id,),
+        ).fetchone()
+        cycle_counts = (
+            c_row['total'] or 0,
+            c_row['pending'] or 0,
+            c_row['posted'] or 0,
+            c_row['skipped'] or 0,
+        )
+
+    pause_until_day = row['pause_until_day']
+    pause_active = bool(pause_until_day and today < pause_until_day)
+    return (
+        today,
+        post_time_passed,
+        cfg.post_time,
+        account,
+        row['latest_attempt_id'],
+        row['latest_attempt_status'],
+        row['latest_attempt_finished_at'],
+        row['latest_attempt_observed_at'],
+        row['latest_attempt_resolved_at'],
+        row['attempt_count'],
+        row['max_resolved_at'],
+        row['stuck_attempt_id'],
+        row['stuck_attempt_status'],
+        active_cycle_id,
+        cycle_counts,
+        row['active_video_count'],
+        row['max_active_video_id'],
+        row['sum_active_video_id'],
+        row['sync_last_attempt_at'],
+        row['sync_last_success_at'],
+        row['sync_last_error'],
+        row['sync_stale'],
+        pause_until_day,
+        row['pause_updated_at'],
+        pause_active,
+    )
+
+
 def get_dashboard_snapshot(
     conn: sqlite3.Connection,
     *,
@@ -796,6 +901,8 @@ def get_dashboard_snapshot(
     root: Path | None = None,
     session_path: Path | None = None,
     config: RuntimeConfig | None = None,
+    include_history: bool = True,
+    _dir_stats: dict[str, int] | None = None,
 ) -> dict:
     """Consulta 100% somente leitura e sem efeitos colaterais para a bandeja e o painel."""
     cfg = _resolve_config(config)
@@ -808,10 +915,26 @@ def get_dashboard_snapshot(
     account = current_profile_name()
     tz_name = cfg.timezone
 
-    cycle_id, cycle_info, remaining_items, unavailable_items, pending_next_cycle = _build_cycle_snapshot(
-        conn, vdir, tz_name
+    (
+        cycle_id,
+        cycle_info,
+        remaining_items,
+        unavailable_items,
+        pending_next_cycle,
+        existing_files,
+        mp4_count,
+    ) = _build_cycle_snapshot(conn, vdir, tz_name)
+    if _dir_stats is not None:
+        _dir_stats['mp4_count'] = mp4_count
+    next_candidate = _build_next_candidate(
+        conn,
+        cycle_id,
+        cycle_info,
+        vdir,
+        account,
+        probe_media=probe_media,
+        existing_files=existing_files,
     )
-    next_candidate = _build_next_candidate(conn, cycle_id, cycle_info, vdir, account, probe_media=probe_media)
     stuck_row = find_stuck_attempt(conn, include_video=True)
     today_posted_row = find_posted_for_day(conn, today, include_video=True)
     latest_attempt_row = conn.execute(
@@ -827,16 +950,20 @@ def get_dashboard_snapshot(
            ORDER BY a.id DESC LIMIT 1''',
         (today,),
     ).fetchone()
-    history = _build_history_snapshot(
-        conn,
-        page=page,
-        page_size=page_size,
-        status_filter=status_filter,
-        date_filter=date_filter,
-        tz_name=tz_name,
-        stuck_row=stuck_row,
-        today_posted_row=today_posted_row,
-        next_candidate=next_candidate,
+    history = (
+        _build_history_snapshot(
+            conn,
+            page=page,
+            page_size=page_size,
+            status_filter=status_filter,
+            date_filter=date_filter,
+            tz_name=tz_name,
+            stuck_row=stuck_row,
+            today_posted_row=today_posted_row,
+            next_candidate=next_candidate,
+        )
+        if include_history
+        else None
     )
     last_sync, schedule, pause = _build_sync_and_schedule(
         conn,

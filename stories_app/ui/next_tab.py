@@ -370,7 +370,8 @@ class NextTab(QWidget):
                 media_ready = False
             self.lbl_media_detail.setText(mc.get('summary') or '')
 
-        file_ok = Path(cand['path']).is_file()
+        file_exists = cand.get('file_exists')
+        file_ok = bool(file_exists) if file_exists is not None else Path(cand['path']).is_file()
         session_ok = backend.is_demo or bool(snap.get('session_ready'))
         self.btn_watch.setEnabled(not busy and not framing_busy and file_ok)
         self.btn_frame.setEnabled(
