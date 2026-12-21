@@ -20,9 +20,12 @@ import stories
 from stories_app import engine, health, scheduler_info
 from stories_app.engine import (
     Clock,
+    IncidentTracker,
     clear_media_inspect_cache,
     get_dashboard_snapshot,
+    get_tray_status_snapshot,
     inspect_media_file,
+    set_pause_until,
 )
 from stories_app.scheduler_info import (
     inspect_windows_task,
@@ -505,6 +508,235 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
             self.assertEqual(tray.setIcon.call_count, 0)
             self.assertIs(win.queue_tab.queue_list_container.itemAt(0).widget(), first_queue_widget)
             self.assertIs(win.history_tab.history_list_layout.itemAt(0).widget(), first_history_widget)
+
+            win.allow_quit = True
+            win.close()
+
+    # ---- Dedicated tray status query and backend path ----
+
+    def test_tray_status_snapshot_matches_dashboard_snapshot_across_all_states(self) -> None:
+        clk = Clock(lambda: datetime(2026, 12, 2, 10, 0, tzinfo=TZ))
+        sched_enabled = {
+            'supported': True,
+            'task_name': 'InstagramStoriesPessoal',
+            'exists': True,
+            'enabled': True,
+            'state': 'Ready',
+            'last_run_at': None,
+            'next_run_at': None,
+            'last_result': 0,
+            'timezone_mismatch': False,
+            'stale': False,
+            'error': None,
+        }
+        sched_disabled = {**sched_enabled, 'exists': False, 'enabled': False}
+
+        def assert_parity(conn, *, sched: dict, label: str) -> tuple[dict, dict]:
+            full = get_dashboard_snapshot(
+                conn,
+                video_dir=self.vdir,
+                clock=clk,
+                schedule_inspector=lambda: dict(sched),
+                probe_media=False,
+                allow_schedule_subprocess=False,
+                session_path=self.session_path,
+            )
+            tray = get_tray_status_snapshot(
+                conn,
+                clock=clk,
+                schedule_inspector=lambda: dict(sched),
+                allow_schedule_subprocess=False,
+            )
+            for field in ('tray_state', 'tray_label', 'pause', 'blocking_reason', 'attempt_summary', 'today_status', 'headline'):
+                self.assertEqual(tray[field], full[field], f'Mismatch in {field} for state {label}')
+            full_cycle_id = (full.get('cycle') or {}).get('id')
+            tray_cycle_id = (tray.get('cycle') or {}).get('id')
+            self.assertEqual(tray_cycle_id, full_cycle_id, f'Mismatch in cycle.id for state {label}')
+            return full, tray
+
+        conn = stories.database(self.db_path)
+        self.addCleanup(conn.close)
+
+        # 1. Scheduled
+        _, tray = assert_parity(conn, sched=sched_enabled, label='scheduled')
+        self.assertEqual(tray['tray_state'], 'ready')
+        self.assertEqual(tray['today_status'], 'scheduled')
+
+        # 2. Ready (idle)
+        _, tray = assert_parity(conn, sched=sched_disabled, label='ready')
+        self.assertEqual(tray['tray_state'], 'ready')
+        self.assertEqual(tray['tray_label'], 'Pronto')
+
+        # 3. Offline stale sync
+        with conn:
+            conn.execute(
+                '''INSERT INTO sync_metadata(id, last_attempt_at, last_success_at, stale, last_error)
+                   VALUES(1, '2026-12-02T12:00:00+00:00', '2026-12-01T12:00:00+00:00', 1, 'network timeout')
+                   ON CONFLICT(id) DO UPDATE SET stale=1, last_error='network timeout' '''
+            )
+        _, tray = assert_parity(conn, sched=sched_enabled, label='offline')
+        self.assertEqual(tray['tray_state'], 'offline')
+        with conn:
+            conn.execute('UPDATE sync_metadata SET stale=0, last_error=NULL WHERE id=1')
+
+        # 4. Paused
+        set_pause_until(conn, '2026-12-10', clock=clk)
+        _, tray = assert_parity(conn, sched=sched_enabled, label='paused')
+        self.assertEqual(tray['tray_state'], 'paused')
+        with conn:
+            conn.execute('DELETE FROM profile_settings')
+
+        # 5. Session expiry in latest attempt
+        vid_id = conn.execute('SELECT id FROM videos ORDER BY id LIMIT 1').fetchone()['id']
+        with conn:
+            conn.execute(
+                '''INSERT INTO attempts(local_day, observed_local_day, cycle_id, video_id, status,
+                                        started_at, finished_at, observed_at, origin, error)
+                   VALUES('2026-12-01', '2026-12-01', 1, ?, 'failed',
+                          '2026-12-01T12:00:00+00:00', '2026-12-01T12:01:00+00:00',
+                          '2026-12-01T12:01:00+00:00', 'scheduled', 'LoginRequired: session expired')''',
+                (vid_id,),
+            )
+        full, tray = assert_parity(conn, sched=sched_enabled, label='session_expiry')
+        self.assertEqual(
+            IncidentTracker(conn, clock=clk)._detect_incidents(tray),
+            IncidentTracker(conn, clock=clk)._detect_incidents(full),
+        )
+
+        # 6. Posted today
+        with conn:
+            conn.execute(
+                '''INSERT INTO attempts(local_day, observed_local_day, cycle_id, video_id, status,
+                                        started_at, finished_at, observed_at, origin)
+                   VALUES('2026-12-02', '2026-12-02', 1, ?, 'posted',
+                          '2026-12-02T12:00:00+00:00', '2026-12-02T12:01:00+00:00',
+                          '2026-12-02T12:01:00+00:00', 'scheduled')''',
+                (vid_id,),
+            )
+        _, tray = assert_parity(conn, sched=sched_enabled, label='posted_today')
+        self.assertEqual(tray['today_status'], 'posted')
+
+        # 7. Uncertain attempt (takes precedence over posted today)
+        with conn:
+            conn.execute(
+                '''INSERT INTO attempts(local_day, observed_local_day, cycle_id, video_id, status,
+                                        started_at, origin)
+                   VALUES('2026-12-01', '2026-12-01', 1, ?, 'unknown',
+                          '2026-12-01T12:30:00+00:00', 'manual')''',
+                (vid_id,),
+            )
+        _, tray = assert_parity(conn, sched=sched_enabled, label='uncertain_attempt')
+        self.assertEqual(tray['tray_state'], 'needs_attention')
+        self.assertEqual(tray['blocking_reason']['code'], 'uncertain_attempt')
+
+        # 8. No cycle defined yet (active videos exist, but no open cycle)
+        with conn:
+            conn.execute('DELETE FROM attempts')
+            conn.execute("UPDATE cycles SET completed_at='2026-12-01T00:00:00+00:00'")
+        _, tray = assert_parity(conn, sched=sched_enabled, label='no_cycle_yet')
+        self.assertEqual(tray['tray_state'], 'no_videos')
+        self.assertIsNone(tray['cycle'])
+        self.assertIsNone(tray['blocking_reason'])
+
+        # 9. Empty queue (no active videos)
+        with conn:
+            conn.execute('UPDATE videos SET active=0')
+        _, tray = assert_parity(conn, sched=sched_enabled, label='empty_queue')
+        self.assertEqual(tray['tray_state'], 'no_videos')
+        self.assertEqual(tray['blocking_reason']['code'], 'empty_queue')
+
+    def test_hidden_tray_poll_uses_dedicated_tray_status_and_skips_disk_env_keyring_and_history(self) -> None:
+        ps_stdout = '{"exists":true,"state":"Ready","enabled":true,"lastRun":null,"nextRun":null,"lastResult":0}'
+        backend = self._make_backend(schedule_inspector=None)
+        thumb_path = _make_jpg(self.tdir / 'thumb_dedicated.jpg')
+
+        with (
+            patch.object(scheduler_info, '_is_windows', return_value=True),
+            patch.object(
+                scheduler_info.subprocess,
+                'run',
+                return_value=subprocess.CompletedProcess(['powershell.exe'], 0, ps_stdout, ''),
+            ) as mock_ps,
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()) as mock_probe,
+            patch.object(stories, 'make_thumbnail', return_value=thumb_path) as mock_thumb,
+        ):
+            win = MainWindow(backend, tray_available=True)
+            self.addCleanup(win.shutdown_workers)
+            tray = MagicMock(spec=QSystemTrayIcon)
+            tray.isVisible.return_value = True
+            win.attach_tray(tray)
+            win.show()
+            self._pump_until(lambda: bool(win.snapshot) and win._snapshot_worker is None)
+
+            clear_media_inspect_cache()
+            invalidate_windows_task_cache()
+            ps_before = mock_ps.call_count
+            probe_before = mock_probe.call_count
+            thumb_before = mock_thumb.call_count
+
+            # Close window to system tray
+            win.close()
+            self.assertFalse(win.isVisible())
+
+            # Insert an uncertain attempt so IncidentTracker notifies while minimized
+            conn = stories.database(self.db_path)
+            vid_id = conn.execute('SELECT id FROM videos ORDER BY id LIMIT 1').fetchone()['id']
+            with conn:
+                conn.execute(
+                    '''INSERT INTO attempts(local_day, observed_local_day, cycle_id, video_id, status,
+                                            started_at, origin)
+                       VALUES('2026-12-02', '2026-12-02', 1, ?, 'unknown',
+                              '2026-12-02T12:30:00+00:00', 'manual')''',
+                    (vid_id,),
+                )
+            conn.close()
+
+            service = backend.health_service
+            with (
+                patch.object(backend, 'load_tray_status', wraps=backend.load_tray_status) as spy_tray,
+                patch.object(backend, 'load_snapshot', side_effect=AssertionError('load_snapshot must not run on hidden poll')),
+                patch.object(os, 'scandir', side_effect=AssertionError('os.scandir must not run on hidden poll')),
+                patch.object(Path, 'iterdir', side_effect=AssertionError('video_dir.iterdir must not run on hidden poll')),
+                patch.object(service, 'settings', side_effect=AssertionError('health_service.settings must not run on hidden poll')),
+                patch.object(service, 'has_password', side_effect=AssertionError('health_service.has_password must not run on hidden poll')),
+                patch.object(engine, 'get_history_page', side_effect=AssertionError('get_history_page must not run on hidden poll')),
+                patch.object(engine, 'get_start_with_windows', side_effect=AssertionError('get_start_with_windows must not run on hidden poll')),
+            ):
+                seq_before = win._snapshot_seq
+                win._on_poll_timer()
+                self._pump_until(lambda: win._applied_snapshot_seq > seq_before and win._snapshot_worker is None)
+                self.assertEqual(spy_tray.call_count, 1)
+
+            self.assertEqual(mock_ps.call_count, ps_before)
+            self.assertEqual(mock_probe.call_count, probe_before)
+            self.assertEqual(mock_thumb.call_count, thumb_before)
+            self.assertTrue(tray.showMessage.called)
+            self.assertIn('verificação', tray.showMessage.call_args[0][1])
+            self.assertTrue(any('Aguardando verificação' in call.args[0] for call in tray.setToolTip.call_args_list))
+
+            # Direct load_snapshot(light_poll=True) also delegates to load_tray_status without setup_state or I/O
+            with (
+                patch.object(backend, 'load_tray_status', wraps=backend.load_tray_status) as spy_direct_tray,
+                patch.object(os, 'scandir', side_effect=AssertionError('os.scandir must not run')),
+                patch.object(service, 'settings', side_effect=AssertionError('settings must not run')),
+                patch.object(service, 'has_password', side_effect=AssertionError('has_password must not run')),
+            ):
+                status_snap, status_thumb, _status_notif = backend.load_snapshot(light_poll=True)
+                self.assertEqual(spy_direct_tray.call_count, 1)
+                self.assertIsNone(status_thumb)
+                self.assertNotIn('setup_state', status_snap)
+                self.assertNotIn('queue', status_snap)
+                self.assertNotIn('history', status_snap)
+
+            # Restoring window triggers full load_snapshot with setup_state, queue, history, and media checks
+            seq_before_show = win._snapshot_seq
+            win.show_and_focus()
+            self._pump_until(lambda: win._applied_snapshot_seq > seq_before_show and win._snapshot_worker is None)
+            self.assertIn('queue', win.snapshot)
+            self.assertIn('history', win.snapshot)
+            self.assertIn('setup_state', win.snapshot)
+            self.assertEqual(mock_probe.call_count, probe_before + 1)
+            self.assertEqual(mock_ps.call_count, ps_before + 1)
 
             win.allow_quit = True
             win.close()

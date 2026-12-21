@@ -608,16 +608,16 @@ def _derive_dashboard_status(
     pause: dict,
     active_count: int,
     cycle_id: int | None,
-    next_candidate: dict | None,
-    last_sync: dict,
+    has_next_candidate: bool,
+    sync_stale: bool,
     schedule: dict,
     now_loc: datetime,
     post_time: str,
     tz_name: str,
-    session_missing: bool,
+    session_missing: bool = False,
 ) -> tuple[str, str, str, str, dict | None, str | None]:
     """Deriva tray_state, tray_label, today_status, headline, blocking_reason e session_warning."""
-    blocking_reason = None
+    blocking_reason: dict | None = None
     if stuck_row is not None:
         o_code, o_label = _format_origin(stuck_row['origin'])
         blocking_reason = {
@@ -650,7 +650,7 @@ def _derive_dashboard_status(
         tray_label = f'Pausado até {pause["pause_until_display"]}'
         today_status = 'paused'
         headline = f'Pausado até {pause["pause_until_display"]}'
-    elif active_count == 0 or next_candidate is None:
+    elif active_count == 0 or not has_next_candidate:
         tray_state = 'no_videos'
         tray_label = 'Sem vídeos'
         today_status = 'idle'
@@ -664,7 +664,7 @@ def _derive_dashboard_status(
                 'code': 'empty_queue',
                 'message': 'Nenhum vídeo MP4 ativo no cache local. Sincronize o Google Drive ou adicione arquivos.',
             }
-    elif last_sync['stale']:
+    elif sync_stale:
         tray_state = 'offline'
         tray_label = 'Sem conexão'
         today_status = 'idle'
@@ -687,6 +687,98 @@ def _derive_dashboard_status(
     else:
         session_warning = None
     return tray_state, tray_label, today_status, headline, blocking_reason, session_warning
+
+
+def get_tray_status_snapshot(
+    conn: sqlite3.Connection,
+    *,
+    clock: Clock | None = None,
+    schedule_inspector: Callable[[], dict] | None = None,
+    allow_schedule_subprocess: bool = False,
+    config: RuntimeConfig | None = None,
+) -> dict:
+    """Consulta leve e somente leitura apenas com os campos usados pela bandeja e IncidentTracker."""
+    cfg = _resolve_config(config)
+    clk = clock or Clock(timezone_name=cfg.timezone)
+    now_loc = clk.local_now()
+    today = now_loc.date().isoformat()
+    account = current_profile_name()
+    tz_name = cfg.timezone
+
+    cycle_id = current_cycle(conn)
+    has_next_candidate = False
+    if cycle_id is not None:
+        has_next_candidate = (
+            conn.execute(
+                '''SELECT 1
+                   FROM cycle_items ci
+                   JOIN videos v ON v.id = ci.video_id
+                   WHERE ci.cycle_id=? AND ci.status='pending' AND v.active=1
+                   LIMIT 1''',
+                (cycle_id,),
+            ).fetchone()
+            is not None
+        )
+
+    stuck_row = find_stuck_attempt(conn, include_video=True)
+    today_posted_row = find_posted_for_day(conn, today, include_video=True)
+    latest_attempt_row = conn.execute(
+        '''SELECT a.*
+           FROM attempts a
+           ORDER BY a.id DESC LIMIT 1'''
+    ).fetchone()
+    today_scheduled_row = conn.execute(
+        '''SELECT a.*
+           FROM attempts a
+           WHERE LOWER(COALESCE(a.origin, '')) = 'scheduled'
+             AND COALESCE(a.observed_local_day, a.local_day) = ?
+           ORDER BY a.id DESC LIMIT 1''',
+        (today,),
+    ).fetchone()
+
+    sync_row = conn.execute('SELECT stale FROM sync_metadata WHERE id=1').fetchone()
+    sync_stale = bool(sync_row['stale']) if sync_row else False
+    schedule = (
+        schedule_inspector()
+        if schedule_inspector is not None
+        else inspect_windows_task(expected_timezone=tz_name, allow_subprocess=allow_schedule_subprocess)
+    )
+    pause = get_pause_state(conn, profile=account, clock=clk, post_time=cfg.post_time, config=cfg)
+    active_count = conn.execute('SELECT COUNT(*) AS n FROM videos WHERE active=1').fetchone()['n']
+
+    tray_state, tray_label, today_status, headline, blocking_reason, _ = _derive_dashboard_status(
+        stuck_row=stuck_row,
+        today_posted_row=today_posted_row,
+        pause=pause,
+        active_count=active_count,
+        cycle_id=cycle_id,
+        has_next_candidate=has_next_candidate,
+        sync_stale=sync_stale,
+        schedule=schedule,
+        now_loc=now_loc,
+        post_time=cfg.post_time,
+        tz_name=tz_name,
+        session_missing=False,
+    )
+
+    return {
+        'version': CONTRACT_VERSION,
+        'generated_at_utc': clk.utc_now_iso(),
+        'timezone': tz_name,
+        'local_now': now_loc.isoformat(timespec='seconds'),
+        'account': account,
+        'tray_state': tray_state,
+        'tray_label': tray_label,
+        'today_status': today_status,
+        'headline': headline,
+        'cycle': {'id': cycle_id} if cycle_id is not None else None,
+        'attempt_summary': {
+            'latest': _summarize_attempt_metadata(latest_attempt_row, tz_name),
+            'today_scheduled': _summarize_attempt_metadata(today_scheduled_row, tz_name),
+        },
+        'pause': pause,
+        'blocking_reason': blocking_reason,
+    }
 
 
 def get_dashboard_snapshot(
@@ -765,8 +857,8 @@ def get_dashboard_snapshot(
         pause=pause,
         active_count=active_count,
         cycle_id=cycle_id,
-        next_candidate=next_candidate,
-        last_sync=last_sync,
+        has_next_candidate=next_candidate is not None,
+        sync_stale=bool(last_sync['stale']),
         schedule=schedule,
         now_loc=now_loc,
         post_time=cfg.post_time,

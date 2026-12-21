@@ -54,13 +54,7 @@ class SnapshotWorker(QThread):
     def run(self) -> None:
         try:
             if self.light_poll:
-                snap, thumb_file, notif = self.backend.load_snapshot(
-                    page=self.page,
-                    page_size=10,
-                    status_filter=self.status_filter,
-                    date_filter=self.date_filter or None,
-                    light_poll=True,
-                )
+                snap, thumb_file, notif = self.backend.load_tray_status()
             else:
                 snap, thumb_file, notif = self.backend.load_snapshot(
                     page=self.page,
