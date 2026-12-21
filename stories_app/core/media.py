@@ -1,7 +1,9 @@
 """Sondagem e validação de mídia em passagem única (ffprobe) e geração de thumbnails."""
 from __future__ import annotations
 
+import copy
 import json
+import os
 import stat
 import subprocess
 import threading
@@ -24,12 +26,42 @@ MEDIA_REQUIRED_CODEC = 'h264'
 _MEDIA_INSPECT_CACHE_MAX = 256
 _MEDIA_INSPECT_LOCK = threading.Lock()
 _MEDIA_INSPECT_CACHE: dict[tuple[str, int, int], dict] = {}
+_MEDIA_PROBE_CACHE: dict[tuple[str, int, int], dict] = {}
 
 
 def clear_media_inspect_cache() -> None:
-    """Limpa o cache em memória de inspect_media_file."""
+    """Limpa os caches em memória de inspect_media_file e media_probe."""
     with _MEDIA_INSPECT_LOCK:
         _MEDIA_INSPECT_CACHE.clear()
+        _MEDIA_PROBE_CACHE.clear()
+
+
+def _media_cache_key(path: Path, st: os.stat_result | None = None) -> tuple[str, int, int] | None:
+    if st is None:
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    try:
+        resolved = str(path.resolve())
+    except OSError:
+        resolved = str(path)
+    return (resolved, st.st_mtime_ns, st.st_size)
+
+
+def _get_cached_probe(cache_key: tuple[str, int, int]) -> dict | None:
+    with _MEDIA_INSPECT_LOCK:
+        cached = _MEDIA_PROBE_CACHE.get(cache_key)
+        return copy.deepcopy(cached) if cached is not None else None
+
+
+def _put_cached_probe(cache_key: tuple[str, int, int], data: dict) -> None:
+    with _MEDIA_INSPECT_LOCK:
+        if len(_MEDIA_PROBE_CACHE) >= _MEDIA_INSPECT_CACHE_MAX:
+            _MEDIA_PROBE_CACHE.pop(next(iter(_MEDIA_PROBE_CACHE)))
+        _MEDIA_PROBE_CACHE[cache_key] = copy.deepcopy(data)
 
 
 def _copy_media_info(info: dict) -> dict:
@@ -156,7 +188,19 @@ def media_probe_and_validate(
 ) -> tuple[dict | None, list[str]]:
     """Executa ffprobe no máximo uma vez e retorna (dados_probe, lista_de_problemas)."""
     try:
-        data = probe_data if probe_data is not None else (probe_fn or media_probe)(path)
+        if probe_data is not None:
+            data = probe_data
+        elif probe_fn is None or probe_fn is media_probe:
+            cache_key = _media_cache_key(path)
+            cached = _get_cached_probe(cache_key) if cache_key is not None else None
+            if cached is not None:
+                data = cached
+            else:
+                data = media_probe(path)
+                if cache_key is not None:
+                    _put_cached_probe(cache_key, data)
+        else:
+            data = probe_fn(path)
         return data, validate_probe_data(data, path=path)
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         return None, [str(exc)]
@@ -200,18 +244,25 @@ def inspect_media_file(
             'summary': 'Arquivo ausente no cache local',
             'needs_framing': False,
         }
-    try:
-        resolved = str(path.resolve())
-    except OSError:
-        resolved = str(path)
-    cache_key = (resolved, st.st_mtime_ns, st.st_size)
+    cache_key = _media_cache_key(path, st)
+    assert cache_key is not None
     with _MEDIA_INSPECT_LOCK:
         cached = _MEDIA_INSPECT_CACHE.get(cache_key)
     if cached is not None:
         return _copy_media_info(cached)
 
     try:
-        data = (probe_fn or media_probe)(path)
+        use_default_probe = probe_fn is None or probe_fn is media_probe
+        if use_default_probe:
+            cached_raw = _get_cached_probe(cache_key)
+            if cached_raw is not None:
+                data = cached_raw
+            else:
+                data = media_probe(path)
+                _put_cached_probe(cache_key, data)
+        else:
+            assert probe_fn is not None
+            data = probe_fn(path)
         meta, issues = parse_and_validate_media_probe(path, data)
         width, height, rotation = meta.width, meta.height, meta.rotation
         duration, size_bytes, codec = meta.duration, meta.size_bytes, meta.codec

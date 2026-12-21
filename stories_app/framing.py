@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import shutil
+import stat
 import subprocess
 import threading
 import time
@@ -96,8 +97,13 @@ def render_framed_copy(
     disk_usage_fn: Callable[[Path], object] | None = None,
 ) -> FramedCopyResult:
     """Renderiza cópia local 1080x1920 em segundo plano sem modificar o original."""
-    if not source_path.is_file():
+    try:
+        src_stat_before = source_path.stat()
+    except OSError:
+        src_stat_before = None
+    if src_stat_before is None or not stat.S_ISREG(src_stat_before.st_mode):
         raise RuntimeError('Arquivo original não encontrado no cache local.')
+    src_fingerprint_before = (src_stat_before.st_size, src_stat_before.st_mtime_ns)
 
     orig_sha = original_sha256 or sha256_file(source_path)
     meta = inspect_media_file(source_path)
@@ -110,7 +116,7 @@ def render_framed_copy(
     target_dir.mkdir(parents=True, exist_ok=True)
 
     # Checagem conservadora de espaço em disco antes de iniciar o render.
-    src_size = source_path.stat().st_size
+    src_size = src_stat_before.st_size
     min_required = max(50 * 1024 * 1024, src_size * 2)
     usage = (disk_usage_fn or shutil.disk_usage)(target_dir)
     if getattr(usage, 'free', 0) < min_required:
@@ -204,7 +210,17 @@ def render_framed_copy(
         raise RuntimeError('Falha ao gerar cópia local: ' + (stderr_text[-300:] or f'código {rc}'))
 
     # Garante que o original não foi substituído durante o render.
-    if not source_path.is_file() or sha256_file(source_path) != orig_sha:
+    try:
+        src_stat_after = source_path.stat()
+    except OSError:
+        src_stat_after = None
+    if src_stat_after is None or not stat.S_ISREG(src_stat_after.st_mode):
+        out_path.unlink(missing_ok=True)
+        raise RuntimeError('O arquivo original mudou durante o processamento. Cópia descartada.')
+    if (
+        (src_stat_after.st_size, src_stat_after.st_mtime_ns) != src_fingerprint_before
+        and sha256_file(source_path) != orig_sha
+    ):
         out_path.unlink(missing_ok=True)
         raise RuntimeError('O arquivo original mudou durante o processamento. Cópia descartada.')
 

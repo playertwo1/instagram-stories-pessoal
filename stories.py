@@ -173,6 +173,9 @@ def sha256_file(path: Path) -> str:
     return _core_sha256_file(path)
 
 
+_DEFAULT_SHA256_FILE = sha256_file
+
+
 def database(path: Path | None = None) -> sqlite3.Connection:
     return _core_database(path=path, config=current_runtime_config())
 
@@ -310,6 +313,8 @@ def publish(conn: sqlite3.Connection, scheduled: bool, *, cl_factory=None) -> No
     attempt_id, item = claim
     source = cfg.video_dir / item['filename']
     print(f'Tentativa {attempt_id}: ciclo {item["cycle_id"]}, arquivo {source.name}')
+    resolved_probe_fn = None if media_probe is _DEFAULT_MEDIA_PROBE else media_probe
+    resolved_sha256_fn = None if sha256_file is _DEFAULT_SHA256_FILE else sha256_file
     result = execute_staged_publish(
         conn,
         attempt_id=attempt_id,
@@ -321,9 +326,9 @@ def publish(conn: sqlite3.Connection, scheduled: bool, *, cl_factory=None) -> No
         config=cfg,
         work_dir=cfg.work_dir,
         local_now_fn=local_now,
-        probe_fn=media_probe,
+        probe_fn=resolved_probe_fn,
         thumbnail_fn=make_thumbnail,
-        sha256_fn=sha256_file,
+        sha256_fn=resolved_sha256_fn,
         cl_factory=cl_factory,
         auth_client_fn=auth_client,
     )
@@ -401,6 +406,9 @@ def video_display_dimensions(video_stream: dict) -> tuple[int, int, int]:
 
 def media_probe(path: Path) -> dict:
     return _core_media_probe(path)
+
+
+_DEFAULT_MEDIA_PROBE = media_probe
 
 
 def parse_and_validate_media_probe(

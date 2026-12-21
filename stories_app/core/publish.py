@@ -21,7 +21,7 @@ from .media import (
     media_probe_and_validate,
     video_display_dimensions,
 )
-from .queries import find_resolvable_attempt, mark_result, sha256_file
+from .queries import copy_and_sha256, find_resolvable_attempt, mark_result, sha256_file
 
 RESOLUTION_NOTE_POSTED = 'Confirmado manualmente após verificação no aplicativo'
 RESOLUTION_NOTE_NOT_POSTED = 'Confirmado manualmente como não publicado'
@@ -122,6 +122,7 @@ def execute_staged_publish(
     local_now_fn: Callable[[], datetime] | None = None,
     probe_fn: Callable[[Path], dict] | None = None,
     pre_probed_data: dict | None = None,
+    pre_staged_path: Path | None = None,
     thumbnail_fn: Callable[..., Path] | None = None,
     sha256_fn: Callable[[Path], str] | None = None,
     uploader: Callable[[Path, Path, str], object] | None = None,
@@ -134,15 +135,24 @@ def execute_staged_publish(
     wdir.mkdir(parents=True, exist_ok=True)
     staged = wdir / f'{attempt_id}.mp4'
     now_loc_fn = local_now_fn or (lambda: local_now(cfg.timezone))
-    hash_fn = sha256_fn or sha256_file
+    custom_sha256_fn = sha256_fn if (sha256_fn is not None and sha256_fn is not sha256_file) else None
     probe = probe_fn or media_probe
     make_thumb = thumbnail_fn or (lambda p, output_path=None: make_thumbnail(p, output_path=output_path, config=cfg))
 
     cl: StoryUploadClient | None = None
     try:
-        shutil.copy2(upload_source, staged)
-        if hash_fn(staged) != expected_sha256:
-            raise RuntimeError('Integridade da cópia de trabalho falhou (SHA-256 divergente).')
+        if pre_staged_path is not None:
+            if pre_staged_path != staged:
+                pre_staged_path.replace(staged)
+            if custom_sha256_fn is not None and custom_sha256_fn(staged) != expected_sha256:
+                raise RuntimeError('Integridade da cópia de trabalho falhou (SHA-256 divergente).')
+        elif custom_sha256_fn is not None:
+            shutil.copy2(upload_source, staged)
+            if custom_sha256_fn(staged) != expected_sha256:
+                raise RuntimeError('Integridade da cópia de trabalho falhou (SHA-256 divergente).')
+        else:
+            if copy_and_sha256(upload_source, staged) != expected_sha256:
+                raise RuntimeError('Integridade da cópia de trabalho falhou (SHA-256 divergente).')
         probe_data, problems = media_probe_and_validate(staged, probe_data=pre_probed_data, probe_fn=probe)
         if problems:
             raise RuntimeError('Vídeo fora do perfil recomendado: ' + '; '.join(problems))
@@ -163,6 +173,8 @@ def execute_staged_publish(
         fin_utc = now_loc_fn().astimezone(UTC).isoformat(timespec='seconds')
         mark_result(conn, attempt_id, 'failed', error=msg, finished_at=fin_utc, timezone_name=cfg.timezone)
         staged.unlink(missing_ok=True)
+        if pre_staged_path is not None and pre_staged_path != staged:
+            pre_staged_path.unlink(missing_ok=True)
         return PublishResult(
             ok=False,
             status='failed',

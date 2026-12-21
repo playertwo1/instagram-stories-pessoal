@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+import shutil
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -71,6 +72,21 @@ def sha256_file(path: Path) -> str:
     with path.open('rb') as fh:
         for chunk in iter(lambda: fh.read(1024 * 1024), b''):
             digest.update(chunk)
+    return digest.hexdigest()
+
+
+def copy_and_sha256(src: Path, dst: Path, *, chunk_size: int = 1024 * 1024) -> str:
+    """Copia `src` para `dst` em blocos de 1 MiB calculando SHA-256 em passagem única."""
+    digest = hashlib.sha256()
+    try:
+        with src.open('rb') as src_fh, dst.open('wb') as dst_fh:
+            for chunk in iter(lambda: src_fh.read(chunk_size), b''):
+                dst_fh.write(chunk)
+                digest.update(chunk)
+        shutil.copystat(src, dst)
+    except Exception:
+        dst.unlink(missing_ok=True)
+        raise
     return digest.hexdigest()
 
 
@@ -242,7 +258,7 @@ def ensure_cycle(conn: sqlite3.Connection) -> int | None:
 
 def next_video(conn: sqlite3.Connection, cycle_id: int):
     return conn.execute(
-        '''SELECT ci.cycle_id, ci.video_id, v.filename, v.sha256, ci.position
+        '''SELECT ci.cycle_id, ci.video_id, v.filename, v.sha256, ci.position, v.file_size, v.mtime_ns
            FROM cycle_items ci JOIN videos v ON v.id=ci.video_id
            WHERE ci.cycle_id=? AND ci.status='pending' AND v.active=1
            ORDER BY ci.position LIMIT 1''',
