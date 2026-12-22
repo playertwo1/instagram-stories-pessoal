@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from stories_app import pipeline
+from stories_app.core.publish import MANUAL_POSTED_STORY_PK
 from stories_app.ui.theme import PALETTE
 from stories_app.ui.widgets import (
     EmptyStateCard,
@@ -304,7 +304,7 @@ class HistoryTab(QWidget):
                 err_lbl.setWordWrap(True)
                 lay.addWidget(err_lbl)
             elif st == 'posted':
-                is_manual_confirmed = item.get('story_pk') == pipeline.MANUAL_POSTED_STORY_PK
+                is_manual_confirmed = item.get('story_pk') == MANUAL_POSTED_STORY_PK
                 posted_lbl = QLabel('Confirmado manualmente' if is_manual_confirmed else 'Publicado no Instagram')
                 posted_lbl.setObjectName('Muted')
                 posted_lbl.setWordWrap(True)
@@ -327,7 +327,7 @@ class HistoryTab(QWidget):
                 fmode = 'Encaixar' if item['framing_mode'] == 'fit' else 'Preencher'
                 tech_parts.append(f'Cópia local 9:16 aplicada ({fmode})')
             if item.get('story_pk'):
-                if item['story_pk'] == pipeline.MANUAL_POSTED_STORY_PK:
+                if item['story_pk'] == MANUAL_POSTED_STORY_PK:
                     tech_parts.append('Confirmação manual registrada')
                 else:
                     tech_parts.append(f'Story ID: {item["story_pk"]}')

@@ -25,7 +25,8 @@ from PySide6.QtWidgets import (
 )
 
 import stories
-from stories_app import health, pipeline
+from stories_app import health
+from stories_app.core.publish import MANUAL_POSTED_STORY_PK
 from stories_app.engine import Clock, inspect_media_file
 from stories_app.framing import FramedCopyResult
 from stories_app.sanitizer import classify_error
@@ -345,7 +346,7 @@ class PlainPortugueseUiTests(unittest.TestCase):
                         'posted',
                         '2026-12-01T12:00:00+00:00',
                         '2026-12-01T12:02:00+00:00',
-                        pipeline.MANUAL_POSTED_STORY_PK,
+                        MANUAL_POSTED_STORY_PK,
                         'manual',
                     ),
                 )
