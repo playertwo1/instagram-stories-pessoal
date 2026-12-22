@@ -4,12 +4,15 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
+
+from filelock import Timeout
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import stories
@@ -661,17 +664,23 @@ class V2FeaturesTests(unittest.TestCase):
             c = stories.database(self.db_path)
             try:
                 barrier.wait(timeout=5)
-                publish_confirmed(
-                    c,
-                    identity,
-                    allow_during_pause=True,
-                    uploader=fake_upload,
-                    clock=Clock(lambda: fixed),
-                    video_dir=self.vdir,
-                    work_dir=self.wdir,
-                    thumb_dir=self.tdir,
-                    lock_path=self.lock_path,
-                )
+                # Lock ocupado (ex.: agendado pulando pela pausa) recusa na hora; o usuário tentaria de novo.
+                for _ in range(500):
+                    try:
+                        publish_confirmed(
+                            c,
+                            identity,
+                            allow_during_pause=True,
+                            uploader=fake_upload,
+                            clock=Clock(lambda: fixed),
+                            video_dir=self.vdir,
+                            work_dir=self.wdir,
+                            thumb_dir=self.tdir,
+                            lock_path=self.lock_path,
+                        )
+                        break
+                    except Timeout:
+                        time.sleep(0.01)
             except Exception as exc:  # noqa: BLE001  # concurrency test records lock/race errors without aborting join
                 thread_errors.append(exc)
             finally:
