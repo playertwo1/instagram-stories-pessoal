@@ -2,11 +2,17 @@ name: Stitch Loops Auto-Merge
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
 
 permissions:
   contents: write
   pull-requests: write
+  checks: read
+  statuses: read
+
+concurrency:
+  group: stitch-automerge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   automerge:
@@ -21,14 +27,62 @@ jobs:
         contains(github.event.pull_request.labels.*.name, 'automerge')
       )
     steps:
-      - name: Enable auto-merge or merge immediately
+      - name: Aguardar todos os testes ficarem verdes e fazer auto-merge
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPO: ${{ github.repository }}
         run: |
-          if gh pr merge --auto --squash --delete-branch "$PR_URL"; then
-            echo "Auto-merge ativado para $PR_URL"
-          else
-            echo "PR já está pronto para merge direto; tentando merge imediato..."
-            gh pr merge --squash --delete-branch "$PR_URL"
+          set -euo pipefail
+
+          # Aguarda outros workflows de pull_request serem enfileirados
+          echo "Aguardando registro dos checks de CI para $HEAD_SHA..."
+          sleep 15
+
+          MAX_ATTEMPTS=120 # até ~30 minutos
+          ATTEMPT=0
+
+          while [ "$ATTEMPT" -lt "$MAX_ATTEMPTS" ]; do
+            ATTEMPT=$((ATTEMPT + 1))
+
+            CHECKS_JSON=$(gh api "/repos/$REPO/commits/$HEAD_SHA/check-runs?per_page=100")
+
+            # Filtra fora o próprio job de auto-merge para evitar deadlock
+            PENDING=$(echo "$CHECKS_JSON" | jq '[.check_runs[] | select(.name != "Auto-merge Stitch PR" and .name != "Stitch Loops Auto-Merge") | select(.status != "completed")] | length')
+            FAILED=$(echo "$CHECKS_JSON" | jq '[.check_runs[] | select(.name != "Auto-merge Stitch PR" and .name != "Stitch Loops Auto-Merge") | select(.status == "completed") | select(.conclusion != "success" and .conclusion != "neutral" and .conclusion != "skipped")] | length')
+            TOTAL=$(echo "$CHECKS_JSON" | jq '[.check_runs[] | select(.name != "Auto-merge Stitch PR" and .name != "Stitch Loops Auto-Merge")] | length')
+
+            # Verifica também commit statuses legados
+            STATUS_JSON=$(gh api "/repos/$REPO/commits/$HEAD_SHA/status")
+            STATUS_COUNT=$(echo "$STATUS_JSON" | jq '.total_count')
+            STATUS_STATE=$(echo "$STATUS_JSON" | jq -r '.state')
+
+            echo "[Tentativa $ATTEMPT] Check-runs: total=$TOTAL, pendentes=$PENDING, falhos=$FAILED | Statuses: count=$STATUS_COUNT, state=$STATUS_STATE"
+
+            if [ "$FAILED" -gt 0 ]; then
+              echo "ERRO: $FAILED check(s) falharam. Auto-merge cancelado:"
+              echo "$CHECKS_JSON" | jq -r '.check_runs[] | select(.name != "Auto-merge Stitch PR" and .name != "Stitch Loops Auto-Merge") | select(.status == "completed") | select(.conclusion != "success" and .conclusion != "neutral" and .conclusion != "skipped") | " - \(.name): \(.conclusion)"'
+              exit 1
+            fi
+
+            if [ "$STATUS_COUNT" -gt 0 ] && { [ "$STATUS_STATE" = "failure" ] || [ "$STATUS_STATE" = "error" ]; }; then
+              echo "ERRO: Commit status falhou ($STATUS_STATE). Auto-merge cancelado."
+              exit 1
+            fi
+
+            if [ "$PENDING" -eq 0 ] && { [ "$STATUS_COUNT" -eq 0 ] || [ "$STATUS_STATE" = "success" ]; }; then
+              echo "Todos os checks concluíram verdes (total=$TOTAL). Prosseguindo com o merge..."
+              break
+            fi
+
+            sleep 15
+          done
+
+          if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
+            echo "ERRO: Timeout aguardando checks de CI. Auto-merge cancelado."
+            exit 1
           fi
+
+          gh pr merge "$PR_NUMBER" --auto --squash --delete-branch \
+            || gh pr merge "$PR_NUMBER" --squash --delete-branch
