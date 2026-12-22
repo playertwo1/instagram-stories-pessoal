@@ -17,6 +17,7 @@ from stories_app.engine import (
     IncidentTracker,
     clear_pause,
     get_dashboard_snapshot,
+    get_dashboard_state_fingerprint,
     get_history_page,
     get_protected_framed_hashes,
     get_tray_status_snapshot,
@@ -75,6 +76,7 @@ class AppBackend:
         self.is_demo = is_demo
         self._health_service = health_service
         self._cached_schedule: dict | None = None
+        self._last_snapshot_fingerprint: tuple | None = None
 
     @property
     def health_service(self) -> HealthService:
@@ -139,6 +141,30 @@ class AppBackend:
         finally:
             conn.close()
 
+    @staticmethod
+    def _path_stat_key(path: Path) -> tuple[bool, int, int]:
+        try:
+            st = os.stat(path)
+            return (True, st.st_mtime_ns, st.st_size)
+        except OSError:
+            return (False, 0, 0)
+
+    def _compute_state_fingerprint(self, conn: sqlite3.Connection) -> tuple:
+        env_path = self._health_service.env_path if self._health_service is not None else (stories.ROOT / '.env')
+        cache_version = (
+            self._health_service.cache_version
+            if (not self.is_demo and self._health_service is not None)
+            else 0
+        )
+        return (
+            get_dashboard_state_fingerprint(conn, clock=self.clock),
+            self._path_stat_key(self.video_dir),
+            self._path_stat_key(env_path),
+            self._path_stat_key(self.session_path),
+            cache_version,
+            self.is_demo,
+        )
+
     def load_snapshot(
         self,
         *,
@@ -148,11 +174,29 @@ class AppBackend:
         date_filter: str | None = None,
         probe_media: bool = True,
         light_poll: bool = False,
+        periodic: bool = False,
+        include_history: bool = True,
     ) -> tuple[dict, str | None, dict | None]:
         if light_poll:
             return self.load_tray_status()
         conn = self._connect()
         try:
+            if periodic:
+                fingerprint = self._compute_state_fingerprint(conn)
+                if self._last_snapshot_fingerprint is not None and fingerprint == self._last_snapshot_fingerprint:
+                    status = get_tray_status_snapshot(
+                        conn,
+                        clock=self.clock,
+                        schedule_inspector=self._tray_schedule_inspector(),
+                        allow_schedule_subprocess=False,
+                    )
+                    notif = IncidentTracker(conn, clock=self.clock).pending_notification(status)
+                    status['unchanged'] = True
+                    return status, None, notif
+            elif not self.is_demo:
+                self.health_service.invalidate_cache()
+
+            dir_stats: dict[str, int] = {}
             snap = get_dashboard_snapshot(
                 conn,
                 page=page,
@@ -165,12 +209,14 @@ class AppBackend:
                 probe_media=probe_media,
                 allow_schedule_subprocess=True,
                 session_path=self.session_path,
+                include_history=include_history,
+                _dir_stats=dir_stats,
             )
             if isinstance(snap.get('schedule'), dict):
                 self._cached_schedule = dict(snap['schedule'])
             thumb_file: str | None = None
             cand = snap.get('next_candidate')
-            if cand and Path(cand['path']).is_file():
+            if cand and cand.get('file_exists', Path(cand['path']).is_file()):
                 target_thumb: Path | None = self.thumb_dir / f'{cand["sha256"][:16]}.jpg'
                 if target_thumb is not None and not target_thumb.is_file():
                     try:
@@ -187,23 +233,16 @@ class AppBackend:
                 username = cfg.get('IG_USERNAME', '').strip()
                 user_valid = bool(username) and 'IG_USERNAME' not in errors
                 pwd_ok = user_valid and service.has_password(username=username)
-                try:
-                    mp4_count = (
-                        sum(1 for p in self.video_dir.iterdir() if p.suffix.lower() == '.mp4')
-                        if self.video_dir.is_dir()
-                        else 0
-                    )
-                except OSError:
-                    mp4_count = 0
                 snap['setup_state'] = {
                     'username': username,
                     'user_valid': user_valid,
                     'has_password': pwd_ok,
-                    'mp4_count': mp4_count,
+                    'mp4_count': dir_stats.get('mp4_count', 0),
                     'post_time': cfg.get('POST_TIME') or '09:00',
                 }
             else:
                 snap['setup_state'] = None
+            self._last_snapshot_fingerprint = self._compute_state_fingerprint(conn)
             return snap, thumb_file, notif
         finally:
             conn.close()

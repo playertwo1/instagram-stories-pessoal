@@ -6,6 +6,7 @@ Nada aqui publica, sincroniza ou altera arquivos de mídia.
 """
 from __future__ import annotations
 
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -435,25 +436,70 @@ class HealthService:
         self.register_task_fn = register_task_fn
         self.login_fn = login_fn
         self.enable_active = enable_active
+        self._cache_lock = threading.RLock()
+        self._cache_version = 0
+        self._settings_cache_key: tuple[bool, int, int] | None = None
+        self._settings_cache_value: dict[str, str] | None = None
+        self._password_cache: dict[tuple[tuple[bool, int, int], str], bool] = {}
+
+    @property
+    def cache_version(self) -> int:
+        with self._cache_lock:
+            return self._cache_version
+
+    def _env_stat_key(self) -> tuple[bool, int, int]:
+        try:
+            st = os.stat(self.env_path)
+            return (True, st.st_mtime_ns, st.st_size)
+        except OSError:
+            return (False, 0, 0)
+
+    def invalidate_cache(self) -> None:
+        with self._cache_lock:
+            self._settings_cache_key = None
+            self._settings_cache_value = None
+            self._password_cache.clear()
+            self._cache_version += 1
 
     def settings(self) -> dict[str, str]:
-        return ss.read_settings(self.env_path)
+        stat_key = self._env_stat_key()
+        with self._cache_lock:
+            if self._settings_cache_value is not None and self._settings_cache_key == stat_key:
+                return dict(self._settings_cache_value)
+            version_before = self._cache_version
+        data = ss.read_settings(self.env_path)
+        with self._cache_lock:
+            if self._cache_version == version_before:
+                self._settings_cache_key = stat_key
+                self._settings_cache_value = dict(data)
+        return dict(data)
 
     def save(self, values: dict[str, str]) -> dict[str, str]:
         saved = ss.save_settings(self.env_path, values)
         if self.runtime_config is not None or self.stories_module is not None:
             ss.apply_to_runtime(saved, self.stories_module, config=self.runtime_config)
+        self.invalidate_cache()
         from .scheduler_info import invalidate_windows_task_cache
         invalidate_windows_task_cache()
         return saved
 
     def has_password(self, username: str | None = None) -> bool:
         target_user = (username if username is not None else self.settings()['IG_USERNAME']).strip().lstrip('@')
-        return ss.has_password(target_user, get=self.password_get)
+        cache_key = (self._env_stat_key(), target_user)
+        with self._cache_lock:
+            if cache_key in self._password_cache:
+                return self._password_cache[cache_key]
+            version_before = self._cache_version
+        result = ss.has_password(target_user, get=self.password_get)
+        with self._cache_lock:
+            if self._cache_version == version_before:
+                self._password_cache[cache_key] = result
+        return result
 
     def save_password(self, password: str, *, username: str | None = None) -> None:
         target_user = (username if username is not None else self.settings()['IG_USERNAME']).strip().lstrip('@')
         ss.store_password(target_user, password, set_fn=self.password_set)
+        self.invalidate_cache()
 
     def offline(self, *, include_schedule: bool = True) -> list[CheckResult]:
         if self.enable_active:

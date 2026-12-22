@@ -8,6 +8,8 @@ from stories_app.ui.widgets import update_badge
 from stories_app.ui.workers import HistoryWorker, SnapshotWorker
 
 if TYPE_CHECKING:
+    from PySide6.QtWidgets import QTabWidget
+
     from stories_app.ui.backend import AppBackend
     from stories_app.ui.history_tab import HistoryTab
     from stories_app.ui.shell_widgets import HeaderBar, ShellBanners
@@ -22,6 +24,7 @@ class WindowRefreshMixin:
         snapshot: dict
         header: HeaderBar
         banners: ShellBanners
+        tabs: QTabWidget
         history_tab: HistoryTab
         _worker_pool: WorkerPool
         _shutting_down: bool
@@ -30,10 +33,12 @@ class WindowRefreshMixin:
         _snapshot_worker: SnapshotWorker | None
         _snapshot_pending: bool
         _snapshot_pending_light: bool | None
+        _snapshot_pending_periodic: bool | None
         _history_seq: int
         _applied_history_seq: int
         _history_worker: HistoryWorker | None
         _history_pending: bool
+        _history_dirty: bool
 
         @property
         def _busy(self) -> bool: ...
@@ -56,14 +61,24 @@ class WindowRefreshMixin:
         self._snapshot_worker = None
         self._snapshot_pending = False
         self._snapshot_pending_light = None
+        self._snapshot_pending_periodic = None
         self._history_seq = self._applied_history_seq = 0
         self._history_worker = None
         self._history_pending = False
+        self._history_dirty = False
+
+    def _is_history_tab_active(self) -> bool:
+        return self.tabs.currentWidget() is self.history_tab
+
+    def _on_tab_changed(self, _index: int = 0) -> None:
+        if self._history_dirty and self._is_history_tab_active():
+            self._history_dirty = False
+            self.refresh_history()
 
     def _on_poll_timer(self) -> None:
-        self.refresh_snapshot(light_poll=not self.isVisible())
+        self.refresh_snapshot(light_poll=not self.isVisible(), periodic=True)
 
-    def refresh_snapshot(self, *, light_poll: bool = False) -> int:
+    def refresh_snapshot(self, *, light_poll: bool = False, periodic: bool = False) -> int:
         self._snapshot_seq += 1
         req_id = self._snapshot_seq
         if self._snapshot_worker is not None and self._snapshot_worker.isRunning():
@@ -71,12 +86,26 @@ class WindowRefreshMixin:
             self._snapshot_pending_light = (
                 light_poll if self._snapshot_pending_light is None else (self._snapshot_pending_light and light_poll)
             )
+            self._snapshot_pending_periodic = (
+                periodic
+                if self._snapshot_pending_periodic is None
+                else (self._snapshot_pending_periodic and periodic)
+            )
             return req_id
-        self._start_snapshot_worker(req_id, light_poll=light_poll)
+        self._start_snapshot_worker(req_id, light_poll=light_poll, periodic=periodic)
         return req_id
 
-    def _start_snapshot_worker(self, req_id: int, *, light_poll: bool = False) -> None:
-        self._snapshot_pending, self._snapshot_pending_light = False, None
+    def _start_snapshot_worker(
+        self,
+        req_id: int,
+        *,
+        light_poll: bool = False,
+        periodic: bool = False,
+    ) -> None:
+        self._snapshot_pending = False
+        self._snapshot_pending_light = None
+        self._snapshot_pending_periodic = None
+        include_history = (not periodic) or self._is_history_tab_active()
         worker = SnapshotWorker(
             self.backend,
             self.history_tab.page,
@@ -84,6 +113,8 @@ class WindowRefreshMixin:
             self.history_tab.date_filter(),
             request_id=req_id,
             light_poll=light_poll,
+            periodic=periodic,
+            include_history=include_history,
         )
         worker.loaded.connect(
             lambda rid, snap, thumb, notif, lp: self._apply_snapshot(
@@ -99,7 +130,11 @@ class WindowRefreshMixin:
         if self._snapshot_worker is not None and not self._snapshot_worker.isRunning():
             self._snapshot_worker = None
         if self._snapshot_pending and not self._shutting_down and self._snapshot_worker is None:
-            self._start_snapshot_worker(self._snapshot_seq, light_poll=bool(self._snapshot_pending_light))
+            self._start_snapshot_worker(
+                self._snapshot_seq,
+                light_poll=bool(self._snapshot_pending_light),
+                periodic=bool(self._snapshot_pending_periodic),
+            )
 
     def _on_snapshot_failed(self, request_id: int, msg: str) -> None:
         if request_id < self._snapshot_seq:
@@ -145,6 +180,7 @@ class WindowRefreshMixin:
         if request_id < self._history_seq or request_id < self._applied_history_seq:
             return
         self._applied_history_seq = request_id
+        self._history_dirty = False
         if self.snapshot:
             self.snapshot['history'] = hist
         else:

@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -17,7 +18,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 import stories
-from stories_app import engine, health, scheduler_info
+from stories_app import engine, health, scheduler_info, settings_store
 from stories_app.engine import (
     Clock,
     IncidentTracker,
@@ -34,6 +35,7 @@ from stories_app.scheduler_info import (
     update_task_time,
 )
 from stories_app.ui.app import AppBackend, MainWindow
+from stories_app.ui.next_tab import NextTab
 from stories_app.ui.queue_tab import QueueTab
 from stories_app.ui.settings_tabs import DiagnosticsTab
 from stories_app.ui.theme import APP_QSS
@@ -880,6 +882,369 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
 
             win.allow_quit = True
             win.close()
+
+    def _make_real_backend(self, *, clock: Clock | None = None) -> AppBackend:
+        env_path = self.base / '.env'
+        env_path.write_text(
+            'IG_USERNAME=conta_teste\nPOST_TIME=09:00\nTIMEZONE=America/Sao_Paulo\nDRIVE_ENABLED=false\n',
+            encoding='utf-8',
+        )
+        vault: dict[tuple[str, str], str] = {(settings_store.KEYRING_SERVICE, 'conta_teste'): 'segredo'}
+        sched = lambda: {  # noqa: E731
+            'supported': True, 'exists': True, 'enabled': True, 'state': 'Ready', 'timezone_mismatch': False,
+        }
+        svc = health.HealthService(
+            env_path=env_path,
+            video_dir=self.vdir,
+            state_dir=self.base,
+            session_path=self.session_path,
+            db_path=self.db_path,
+            password_get=lambda s, u: vault.get((s, u)),
+            password_set=lambda s, u, p: vault.__setitem__((s, u), p),
+            schedule_inspector=sched,
+        )
+        return AppBackend(
+            db_path=self.db_path,
+            video_dir=self.vdir,
+            work_dir=self.wdir,
+            thumb_dir=self.tdir,
+            lock_path=self.base / 'process.lock',
+            session_path=self.session_path,
+            clock=clock or self.clock,
+            drive_sync_fn=lambda: None,
+            uploader=lambda s, t, m: type('S', (), {'pk': 'pk-1'})(),
+            schedule_inspector=sched,
+            startup_toggle_fn=lambda enabled: enabled,
+            health_service=svc,
+            is_demo=False,
+        )
+
+    def test_steady_state_visible_poll_skips_env_keyring_disk_history_and_ui_is_file(self) -> None:
+        backend = self._make_real_backend()
+        thumb_path = _make_jpg(self.tdir / 'thumb_visible_steady.jpg')
+
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', return_value=thumb_path),
+        ):
+            win = MainWindow(backend, tray_available=False)
+            self.addCleanup(win.shutdown_workers)
+            win.show()
+            self._pump_until(lambda: bool(win.snapshot) and win._snapshot_worker is None)
+            self.assertEqual(win.snapshot['setup_state']['mp4_count'], 4)
+            self.assertTrue(win.snapshot['next_candidate']['file_exists'])
+
+            service = backend.health_service
+            with (
+                patch.object(service, 'settings', side_effect=AssertionError('service.settings must not run on idle visible poll')),
+                patch.object(service, 'has_password', side_effect=AssertionError('service.has_password must not run on idle visible poll')),
+                patch.object(settings_store, 'read_settings', side_effect=AssertionError('dotenv_values must not run on idle visible poll')),
+                patch.object(settings_store, 'has_password', side_effect=AssertionError('keyring must not run on idle visible poll')),
+                patch.object(os, 'scandir', side_effect=AssertionError('os.scandir must not run on idle visible poll')),
+                patch.object(Path, 'iterdir', side_effect=AssertionError('Path.iterdir must not run on idle visible poll')),
+                patch.object(engine, 'get_history_page', side_effect=AssertionError('get_history_page must not run on idle visible poll')),
+                patch.object(Path, 'is_file', side_effect=AssertionError('UI-thread Path.is_file must not run on idle visible poll')),
+            ):
+                seq_before = win._snapshot_seq
+                win._on_poll_timer()
+                self._pump_until(lambda: win._applied_snapshot_seq > seq_before and win._snapshot_worker is None)
+
+            # Snapshot data remains intact after unchanged periodic poll
+            self.assertIn('queue', win.snapshot)
+            self.assertIn('setup_state', win.snapshot)
+            win.close()
+
+    def test_full_refresh_scans_video_dir_once_and_preserves_mp4_count(self) -> None:
+        backend = self._make_real_backend()
+        real_scandir = os.scandir
+        scandir_calls: list[Path] = []
+
+        def tracked_scandir(path='.'):
+            scandir_calls.append(Path(path))
+            return real_scandir(path)
+
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', return_value=None),
+            patch.object(engine.os, 'scandir', side_effect=tracked_scandir),
+            patch.object(Path, 'iterdir', side_effect=AssertionError('video_dir.iterdir must not run')),
+        ):
+            snap, _thumb, _notif = backend.load_snapshot(page=1, page_size=10)
+
+        self.assertEqual(scandir_calls, [self.vdir])
+        self.assertEqual(snap['setup_state']['mp4_count'], 4)
+
+    def test_health_service_caches_settings_and_password_and_invalidates_on_mutations_and_explicit_refresh(self) -> None:
+        backend = self._make_real_backend()
+        service = backend.health_service
+
+        read_calls = 0
+        pwd_calls = 0
+        orig_read = settings_store.read_settings
+        orig_pwd = settings_store.has_password
+
+        def counted_read(env_path: Path):
+            nonlocal read_calls
+            read_calls += 1
+            return orig_read(env_path)
+
+        def counted_pwd(username: str, *, get=None):
+            nonlocal pwd_calls
+            pwd_calls += 1
+            return orig_pwd(username, get=get)
+
+        with (
+            patch.object(settings_store, 'read_settings', side_effect=counted_read),
+            patch.object(settings_store, 'has_password', side_effect=counted_pwd),
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', return_value=None),
+        ):
+            # Repeated calls reuse cache
+            self.assertEqual(service.settings()['IG_USERNAME'], 'conta_teste')
+            self.assertEqual(service.settings()['IG_USERNAME'], 'conta_teste')
+            self.assertTrue(service.has_password('conta_teste'))
+            self.assertTrue(service.has_password('conta_teste'))
+            self.assertEqual(read_calls, 1)
+            self.assertEqual(pwd_calls, 1)
+
+            # save() invalidates both caches
+            service.save({
+                'IG_USERNAME': 'conta_teste',
+                'POST_TIME': '10:30',
+                'TIMEZONE': 'America/Sao_Paulo',
+                'DRIVE_ENABLED': 'false',
+                'DRIVE_REMOTE': '',
+            })
+            self.assertEqual(service.settings()['POST_TIME'], '10:30')
+            self.assertTrue(service.has_password('conta_teste'))
+            self.assertEqual(read_calls, 2)
+            self.assertEqual(pwd_calls, 2)
+
+            # save_password() invalidates cache
+            service.save_password('nova_senha', username='conta_teste')
+            self.assertTrue(service.has_password('conta_teste'))
+            self.assertEqual(pwd_calls, 3)
+
+            # Explicit load_snapshot(periodic=False) invalidates cache and refreshes
+            backend.load_snapshot(page=1, page_size=10, periodic=False)
+            self.assertEqual(read_calls, 3)
+            self.assertEqual(pwd_calls, 4)
+
+    def test_periodic_visible_poll_detects_state_changes_and_lazy_loads_history_on_tab_switch(self) -> None:
+        current_now = [datetime(2026, 12, 2, 10, 0, tzinfo=TZ)]
+        clock = Clock(lambda: current_now[0])
+        backend = self._make_real_backend(clock=clock)
+        thumb_path = _make_jpg(self.tdir / 'thumb_lazy_history.jpg')
+
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', return_value=thumb_path),
+        ):
+            win = MainWindow(backend, tray_available=False)
+            self.addCleanup(win.shutdown_workers)
+            win.show()
+            self._pump_until(lambda: bool(win.snapshot) and win._snapshot_worker is None)
+            self.assertIs(win.tabs.currentWidget(), win.next_tab)
+            self.assertEqual(win.snapshot['history']['total'], 15)
+
+            # External job inserts a new attempt while History tab is inactive
+            conn = stories.database(self.db_path)
+            vid_id = conn.execute('SELECT id FROM videos ORDER BY id LIMIT 1').fetchone()['id']
+            with conn:
+                conn.execute(
+                    '''INSERT INTO attempts(local_day, observed_local_day, cycle_id, video_id, status,
+                                            started_at, finished_at, origin)
+                       VALUES('2026-12-01', '2026-12-01', 1, ?, 'posted',
+                              '2026-12-01T12:00:00+00:00', '2026-12-01T12:01:00+00:00', 'scheduled')''',
+                    (vid_id,),
+                )
+            conn.close()
+
+            # Periodic visible poll detects DB change, refreshes panel, but skips get_history_page()
+            with patch.object(engine, 'get_history_page', side_effect=AssertionError('history query must be skipped while History tab is inactive')):
+                seq_before = win._snapshot_seq
+                win._on_poll_timer()
+                self._pump_until(lambda: win._applied_snapshot_seq > seq_before and win._snapshot_worker is None)
+            self.assertTrue(win._history_dirty)
+
+            # Switching to History tab triggers refresh_history() and loads fresh rows
+            hist_before = win._history_seq
+            win.show_tab('history')
+            self._pump_until(lambda: win._applied_history_seq > hist_before and win._history_worker is None)
+            self.assertFalse(win._history_dirty)
+            self.assertEqual(win.snapshot['history']['total'], 16)
+
+            # Local midnight rollover busts the fingerprint on periodic poll
+            current_now[0] = datetime(2026, 12, 3, 0, 5, tzinfo=TZ)
+            from stories_app.ui import backend as backend_mod
+            with patch.object(backend_mod, 'get_dashboard_snapshot', wraps=backend_mod.get_dashboard_snapshot) as spy_snap:
+                seq_before_day = win._snapshot_seq
+                win._on_poll_timer()
+                self._pump_until(lambda: win._applied_snapshot_seq > seq_before_day and win._snapshot_worker is None)
+                self.assertEqual(spy_snap.call_count, 1)
+            self.assertTrue(win.snapshot['local_now'].startswith('2026-12-03'))
+
+            win.close()
+
+    def test_next_tab_update_view_uses_worker_file_exists_and_keeps_synthetic_fallback(self) -> None:
+        backend = self._make_real_backend()
+        tab = NextTab()
+        cand_base = {
+            'filename': 'video_01.mp4',
+            'path': str(self.vdir / 'video_01.mp4'),
+            'sha256': 'abc123',
+            'account': 'conta_teste',
+            'position': 1,
+            'total_in_cycle': 4,
+            'cycle_id': 1,
+            'media_check': {'ok': True, 'status': 'ok', 'duration': 12.0, 'summary': 'OK'},
+        }
+        snap = {
+            'tray_state': 'ready',
+            'tray_label': 'Pronto',
+            'today_status': 'idle',
+            'headline': 'Pronto',
+            'session_ready': True,
+            'blocking_reason': None,
+            'next_candidate': {**cand_base, 'file_exists': True},
+            'setup_state': None,
+        }
+        view_kwargs = {
+            'backend': backend,
+            'current_thumb': None,
+            'framed_thumb': None,
+            'active_framed_copy': None,
+            'busy': False,
+            'framing_busy': False,
+        }
+        with patch.object(Path, 'is_file', side_effect=AssertionError('Path.is_file must not run when file_exists is provided')):
+            tab.update_view(snap, **view_kwargs)
+        self.assertTrue(tab.btn_watch.isEnabled())
+        self.assertTrue(tab.btn_publish.isEnabled())
+
+        # Synthetic snapshot omitting file_exists falls back to Path.is_file()
+        synthetic_snap = {**snap, 'next_candidate': dict(cand_base)}
+        tab.update_view(synthetic_snap, **view_kwargs)
+        self.assertTrue(tab.btn_watch.isEnabled())
+
+    def test_benchmark_500_videos_10_visible_polls_reduces_io_and_sql(self) -> None:
+        with tempfile.TemporaryDirectory() as bench_dir:
+            root = Path(bench_dir)
+            vdir = root / 'videos'
+            vdir.mkdir()
+            for idx in range(500):
+                (vdir / f'bench_{idx:04d}.mp4').write_bytes(f'video-payload-{idx:04d}'.encode())
+            db_path = root / 'bench.sqlite3'
+            env_path = root / '.env'
+            env_path.write_text('IG_USERNAME=bench_user\nPOST_TIME=09:00\nTIMEZONE=America/Sao_Paulo\n', encoding='utf-8')
+            session_path = root / 'session.json'
+            session_path.write_text('{}', encoding='utf-8')
+
+            conn = stories.database(db_path)
+            stories.sync_files(conn, vdir)
+            with conn:
+                stories.ensure_cycle(conn)
+            conn.close()
+
+            svc = health.HealthService(
+                env_path=env_path,
+                video_dir=vdir,
+                state_dir=root,
+                session_path=session_path,
+                db_path=db_path,
+                password_get=lambda _s, _u: 'secret',
+                schedule_inspector=lambda: {
+                    'supported': True, 'exists': True, 'enabled': True, 'state': 'Ready', 'timezone_mismatch': False,
+                },
+            )
+            backend = AppBackend(
+                db_path=db_path,
+                video_dir=vdir,
+                work_dir=root / 'work',
+                thumb_dir=root / 'thumbs',
+                lock_path=root / 'lock',
+                session_path=session_path,
+                clock=self.clock,
+                schedule_inspector=lambda: {
+                    'supported': True, 'exists': True, 'enabled': True, 'state': 'Ready', 'timezone_mismatch': False,
+                },
+                health_service=svc,
+            )
+
+            counts = {'scandir': 0, 'iterdir': 0, 'dotenv': 0, 'keyring': 0, 'history': 0, 'sql': 0}
+            orig_scandir = os.scandir
+            orig_iterdir = Path.iterdir
+            orig_read = settings_store.read_settings
+            orig_pwd = settings_store.has_password
+            orig_hist = engine.get_history_page
+            orig_connect = backend._connect
+
+            def counted_scandir(path='.'):
+                counts['scandir'] += 1
+                return orig_scandir(path)
+
+            def counted_iterdir(path_self):
+                counts['iterdir'] += 1
+                return orig_iterdir(path_self)
+
+            def counted_read(*a, **kw):
+                counts['dotenv'] += 1
+                return orig_read(*a, **kw)
+
+            def counted_pwd(*a, **kw):
+                counts['keyring'] += 1
+                return orig_pwd(*a, **kw)
+
+            def counted_hist(*a, **kw):
+                counts['history'] += 1
+                return orig_hist(*a, **kw)
+
+            def counted_connect():
+                c = orig_connect()
+                c.set_trace_callback(lambda _sql: counts.__setitem__('sql', counts['sql'] + 1))
+                return c
+
+            with (
+                patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+                patch.object(stories, 'make_thumbnail', return_value=None),
+                patch.object(os, 'scandir', side_effect=counted_scandir),
+                patch.object(Path, 'iterdir', counted_iterdir),
+                patch.object(settings_store, 'read_settings', side_effect=counted_read),
+                patch.object(settings_store, 'has_password', side_effect=counted_pwd),
+                patch.object(engine, 'get_history_page', side_effect=counted_hist),
+                patch.object(backend, '_connect', side_effect=counted_connect),
+            ):
+                # Measure 10 full explicit refreshes (baseline-equivalent)
+                backend.load_snapshot(page=1, page_size=10, periodic=False)
+                for k in counts:
+                    counts[k] = 0
+                t0 = time.perf_counter()
+                for _ in range(10):
+                    backend.load_snapshot(page=1, page_size=10, periodic=False)
+                full_ms = (time.perf_counter() - t0) * 1000
+                full_counts = dict(counts)
+
+                # Measure 10 steady-state periodic visible polls
+                for k in counts:
+                    counts[k] = 0
+                t1 = time.perf_counter()
+                for _ in range(10):
+                    snap, _thumb, _notif = backend.load_snapshot(
+                        page=1, page_size=10, periodic=True, include_history=False,
+                    )
+                    self.assertTrue(snap.get('unchanged'))
+                periodic_ms = (time.perf_counter() - t1) * 1000
+                periodic_counts = dict(counts)
+
+            self.assertEqual(full_counts['scandir'], 10)
+            self.assertEqual(full_counts['iterdir'], 0)
+            self.assertEqual(periodic_counts['scandir'], 0)
+            self.assertEqual(periodic_counts['iterdir'], 0)
+            self.assertEqual(periodic_counts['dotenv'], 0)
+            self.assertEqual(periodic_counts['keyring'], 0)
+            self.assertEqual(periodic_counts['history'], 0)
+            self.assertLess(periodic_counts['sql'], full_counts['sql'])
+            self.assertLess(periodic_ms, full_ms)
 
 
 if __name__ == '__main__':

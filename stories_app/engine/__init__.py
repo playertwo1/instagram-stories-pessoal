@@ -25,6 +25,7 @@ from .runtime import (
 )
 from .snapshots import (
     get_dashboard_snapshot,
+    get_dashboard_state_fingerprint,
     get_history_page,
     get_tray_status_snapshot,
 )
@@ -37,6 +38,7 @@ __all__ = [
     'clear_pause',
     'compute_next_scheduled_run',
     'get_dashboard_snapshot',
+    'get_dashboard_state_fingerprint',
     'get_history_page',
     'get_pause_state',
     'get_protected_framed_hashes',

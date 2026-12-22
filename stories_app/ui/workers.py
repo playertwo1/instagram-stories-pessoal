@@ -42,6 +42,8 @@ class SnapshotWorker(QThread):
         request_id: int = 0,
         *,
         light_poll: bool = False,
+        periodic: bool = False,
+        include_history: bool = True,
     ) -> None:
         super().__init__()
         self.backend = backend
@@ -50,11 +52,22 @@ class SnapshotWorker(QThread):
         self.date_filter = date_filter
         self.request_id = request_id
         self.light_poll = light_poll
+        self.periodic = periodic
+        self.include_history = include_history
 
     def run(self) -> None:
         try:
             if self.light_poll:
                 snap, thumb_file, notif = self.backend.load_tray_status()
+            elif self.periodic or not self.include_history:
+                snap, thumb_file, notif = self.backend.load_snapshot(
+                    page=self.page,
+                    page_size=10,
+                    status_filter=self.status_filter,
+                    date_filter=self.date_filter or None,
+                    periodic=self.periodic,
+                    include_history=self.include_history,
+                )
             else:
                 snap, thumb_file, notif = self.backend.load_snapshot(
                     page=self.page,
