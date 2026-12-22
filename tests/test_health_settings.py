@@ -252,15 +252,72 @@ class DoctorCliTests(unittest.TestCase):
             self.assertIn('[PULADO] Conector do Google Drive', out)
             self.assertNotIn('[FALTA]', out)
 
-    def test_non_brasilia_iana_timezone_warns_and_returns_true(self):
+    def test_non_brasilia_iana_timezone_passes_without_warning(self):
         with tempfile.TemporaryDirectory() as d:
             tmp = Path(d)
             self._setup_env(tmp, {'TIMEZONE': 'America/Manaus'})
             ok, out = self._run_doctor(tmp)
             self.assertTrue(ok, out)
-            self.assertIn('[AVISO]  Fuso horário diferente de Brasília', out)
-            self.assertIn('Manaus', out)
+            self.assertIn('[OK]     Fuso horário: Manaus', out)
+            self.assertNotIn('Fuso horário diferente de Brasília', out)
             self.assertNotIn('[FALTA]', out)
+
+    def test_all_supported_brazil_timezones_and_custom_iana_emit_no_tz_contract_warning(self):
+        import stories
+        from stories_app import health
+        from stories_app import settings_store as ss
+
+        zones = [iana for _, iana in ss.BRAZIL_TIMEZONES] + ['Europe/Lisbon']
+        for iana in zones:
+            with self.subTest(timezone=iana), tempfile.TemporaryDirectory() as d:
+                tmp = Path(d)
+                self._setup_env(tmp, {'TIMEZONE': iana})
+                db_path = tmp / 'state' / 'stories.sqlite3'
+                conn = stories.database(db_path)
+                conn.close()
+                results = health.run_offline_checks(
+                    env_path=tmp / '.env',
+                    video_dir=tmp / 'cache',
+                    state_dir=tmp / 'state',
+                    session_path=tmp / 'state' / 'session.json',
+                    db_path=db_path,
+                    which=lambda t: f'/bin/{t}',
+                    password_get=lambda _s, _u: 'segredo',
+                    check_windows=False,
+                )
+                by_id = {r.id: r for r in results}
+                self.assertNotIn('tz_contract', by_id)
+                self.assertEqual(by_id['timezone'].status, health.OK)
+                self.assertEqual(by_id['timezone'].detail, ss.timezone_label(iana))
+                self.assertFalse(any(r.status == health.WARN for r in results))
+
+    def test_invalid_iana_timezone_fails_offline_checks(self):
+        from stories_app import health
+
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            self._setup_env(tmp)
+            (tmp / '.env').write_text(
+                'IG_USERNAME=conta_demo\n'
+                'POST_TIME=09:00\n'
+                'TIMEZONE=Invalid/Nowhere\n'
+                'DRIVE_ENABLED=true\n'
+                'DRIVE_REMOTE=gdrive:Pasta/Entrada\n',
+                encoding='utf-8',
+            )
+            results = health.run_offline_checks(
+                env_path=tmp / '.env',
+                video_dir=tmp / 'cache',
+                state_dir=tmp / 'state',
+                session_path=tmp / 'state' / 'session.json',
+                db_path=tmp / 'state' / 'stories.sqlite3',
+                which=lambda t: f'/bin/{t}',
+                password_get=lambda _s, _u: 'segredo',
+                check_windows=False,
+            )
+            by_id = {r.id: r for r in results}
+            self.assertEqual(by_id['timezone'].status, health.FAIL)
+            self.assertNotIn('tz_contract', by_id)
 
     def test_missing_env_returns_false_and_cli_exits_2(self):
         import contextlib

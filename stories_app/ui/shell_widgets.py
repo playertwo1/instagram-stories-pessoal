@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from stories_app import settings_store
 from stories_app.ui.theme import PALETTE
 from stories_app.ui.widgets import (
     ActionBanner,
@@ -127,7 +128,12 @@ class FooterBar(QFrame):
                 f'Próxima: {sched.get("next_run_at") or "—"} · Última: {sched.get("last_run_at") or "—"}'
             )
             if sched.get('timezone_mismatch'):
-                txt += ' · ATENÇÃO: fuso horário do Windows diverge de Brasília!'
+                tz_name = (
+                    sched.get('expected_timezone')
+                    or snap.get('timezone')
+                    or settings_store.DEFAULTS['TIMEZONE']
+                )
+                txt += f' · ATENÇÃO: fuso horário do Windows diverge de {settings_store.timezone_label(tz_name)}!'
             self.btn_register_task.setVisible(not bool(sched.get('enabled')) and not schedule_in_strip)
         elif sched.get('supported'):
             txt = 'Agendamento diário: não registrado'

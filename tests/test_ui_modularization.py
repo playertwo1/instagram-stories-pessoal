@@ -210,9 +210,9 @@ class UiModularizationTests(unittest.TestCase):
             seen_post_times: list[str] = []
             orig_init = PauseDialog.__init__
 
-            def capture_pause(self_dlg, now, post_time, parent=None):
+            def capture_pause(self_dlg, now, post_time, parent=None, timezone_name=None):
                 seen_post_times.append(post_time)
-                orig_init(self_dlg, now, post_time, parent=parent)
+                orig_init(self_dlg, now, post_time, parent=parent, timezone_name=timezone_name)
 
             with (
                 patch.object(PauseDialog, '__init__', capture_pause),
