@@ -708,14 +708,32 @@ class UiSmokeTests(unittest.TestCase):
         win.show()
         self._pump_until(lambda: bool(win.snapshot))
 
-        # 1) Estado vazio em Próximo: lbl_media_status neutro (não verde), cartão vazio com ações e hint explícito
+        # 1) Estado vazio em Próximo: página vazia dedicada no content_stack, prévia oculta e cartão vazio com ações
+        self.assertIs(win.next_tab.content_stack.currentWidget(), win.next_tab.empty_page)
+        self.assertFalse(win.next_tab.left_card.isVisible())
+        self.assertFalse(win.next_tab.media_box.isVisible())
+        self.assertFalse(win.next_tab.btn_watch.isVisible())
+        self.assertFalse(win.next_tab.btn_frame.isVisible())
+        self.assertFalse(win.next_tab.btn_publish.isVisible())
+        self.assertFalse(win.next_tab.lbl_confirm_hint.isVisible())
         self.assertNotIn(PALETTE['success'], win.next_tab.lbl_media_status.styleSheet())
         self.assertIn(PALETTE['text_secondary'], win.next_tab.lbl_media_status.styleSheet())
         self.assertTrue(win.next_tab.next_empty_card.isVisible())
+        self.assertIsNotNone(win.next_tab.next_empty_card.lbl_badge)
+        assert win.next_tab.next_empty_card.lbl_badge is not None
+        self.assertEqual(win.next_tab.next_empty_card.lbl_badge.text(), 'FILA')
+        self.assertIsNotNone(win.next_tab.next_empty_card.lbl_meta)
+        assert win.next_tab.next_empty_card.lbl_meta is not None
+        self.assertIn('Última atualização:', win.next_tab.next_empty_card.lbl_meta.text())
         next_btn_texts = [b.text() for b in win.next_tab.next_empty_card.buttons]
         self.assertEqual(next_btn_texts, ['Atualizar fila', 'Abrir pasta de vídeos'])
+        self.assertTrue(win.next_tab.next_empty_card.buttons[0].isVisible())
+        self.assertEqual(win.next_tab.next_empty_card.buttons[0].objectName(), 'PrimaryButton')
+        self.assertTrue(win.next_tab.next_empty_card.buttons[1].isVisible())
         win.next_tab.next_empty_card.buttons[1].click()
         self.assertEqual(opened_paths, [empty_vdir])
+        self.assertFalse(win.next_tab.btn_watch.isEnabled())
+        self.assertFalse(win.next_tab.btn_frame.isEnabled())
         self.assertFalse(win.next_tab.btn_publish.isEnabled())
         self.assertIn('não há vídeo', win.next_tab.lbl_confirm_hint.text().lower())
 
@@ -788,7 +806,14 @@ class UiSmokeTests(unittest.TestCase):
         }
         horiz_snap['today_status'] = None
         horiz_snap['blocking_reason'] = None
+        win.tabs.setCurrentIndex(0)
         win._update_next_tab(horiz_snap)
+        self.assertIs(win.next_tab.content_stack.currentWidget(), win.next_tab.preview_page)
+        self.assertFalse(win.next_tab.next_empty_card.isVisible())
+        self.assertTrue(win.next_tab.left_card.isVisible())
+        self.assertTrue(win.next_tab.media_box.isVisible())
+        self.assertTrue(win.next_tab.btn_publish.isVisible())
+        self.assertTrue(win.next_tab.lbl_confirm_hint.isVisible())
         self.assertFalse(win.next_tab.btn_publish.isEnabled())
         self.assertIn('Enquadrar 9:16', win.next_tab.lbl_confirm_hint.text())
 

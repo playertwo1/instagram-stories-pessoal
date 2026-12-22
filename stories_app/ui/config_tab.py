@@ -418,7 +418,7 @@ class ConfigTab(QWidget):
             task_time_ran = False
             task_time_result: object = None
             task_time_error = ''
-            if not pwd_error and new_time != old_time and task_fn is not None:
+            if new_time != old_time and task_fn is not None:
                 task_time_ran = True
                 try:
                     task_time_result = task_fn(new_time)
@@ -469,11 +469,12 @@ class ConfigTab(QWidget):
         else:
             self._refresh_password_label()
 
-        self.saved.emit()
         if pwd_error:
-            self._set_saving(False)
             self._show_pwd_error(pwd_error)
-            return
+            if not task_time_ran:
+                self._set_saving(False)
+                self.saved.emit()
+                return
 
         msg = (
             'Configuração e senha salvas. O painel e a próxima publicação automática já usam os novos valores.'
@@ -493,6 +494,7 @@ class ConfigTab(QWidget):
         self.controller.notify_feedback(msg)
         if not self._has_shared_controller:
             self._show_feedback(msg)
+        self.saved.emit()
 
     def _on_save_failed(self, _req_id: int, detail: str) -> None:
         self._set_saving(False)
@@ -519,9 +521,11 @@ class ConfigTab(QWidget):
             self.controller.notify_feedback(msg)
             if not self._has_shared_controller:
                 self._show_feedback(msg)
+            self.saved.emit()
         else:
             self._show_feedback('')
             self._show_error(msg)
+            self.saved.emit()
             QMessageBox.warning(self, 'Configuração salva', msg)
 
     def _on_task_time_failed(self, detail: str, new_time: str, base_msg: str) -> None:
@@ -532,6 +536,7 @@ class ConfigTab(QWidget):
         )
         self._show_feedback('')
         self._show_error(msg)
+        self.saved.emit()
         QMessageBox.warning(self, 'Configuração salva', msg)
 
     def wait(self) -> None:

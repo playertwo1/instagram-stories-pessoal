@@ -1,10 +1,11 @@
 """Aba Próximo: faixa recolhível de configuração e prévia vertical local com ações de publicação."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QFrame,
@@ -13,6 +14,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -32,6 +34,64 @@ if TYPE_CHECKING:
     from stories_app.ui.backend import AppBackend
 
 ThumbKey = tuple[str, int, int]
+
+
+class _CurrentPageStackedWidget(QStackedWidget):
+    """QStackedWidget que calcula sizeHint/minimumSizeHint apenas pela página ativa."""
+
+    def sizeHint(self) -> QSize:
+        current = self.currentWidget()
+        return current.sizeHint() if current is not None else super().sizeHint()
+
+    def minimumSizeHint(self) -> QSize:
+        current = self.currentWidget()
+        return current.minimumSizeHint() if current is not None else super().minimumSizeHint()
+
+
+class _NextEmptyStateCard(EmptyStateCard):
+    """Cartão centralizado de estado vazio para a página dedicada da aba Próximo."""
+
+    def __init__(
+        self,
+        title: str,
+        description: str,
+        actions: list[tuple[str, Callable[[], None], bool]],
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(title, description, actions=actions, parent=parent)
+        self.setObjectName('Card')
+        lay = self.layout()
+        assert isinstance(lay, QVBoxLayout)
+        lay.setContentsMargins(24, 24, 24, 24)
+        lay.setSpacing(10)
+        lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self.lbl_badge = make_badge('FILA', PALETTE['text_secondary'], PALETTE['surface_alt'])
+        lay.insertWidget(0, self.lbl_badge, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        self.lbl_title.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        self.lbl_title.setStyleSheet(f'font-size: 15pt; font-weight: 700; color: {PALETTE["text"]};')
+
+        self.lbl_description.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+
+        self.lbl_meta = QLabel('')
+        self.lbl_meta.setObjectName('Subtle')
+        self.lbl_meta.setWordWrap(True)
+        self.lbl_meta.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        # Inserir antes da linha de botões
+        lay.insertWidget(3, self.lbl_meta)
+
+        btn_item = lay.itemAt(lay.count() - 1)
+        if btn_item is not None and isinstance(btn_item.layout(), QHBoxLayout):
+            btn_row = btn_item.layout()
+            assert isinstance(btn_row, QHBoxLayout)
+            btn_row.insertStretch(0, 1)
+
+    def set_badge(self, text: str, fg: str, bg: str) -> None:
+        update_badge(self.lbl_badge, text, fg, bg)
+
+    def set_meta(self, text: str) -> None:
+        self.lbl_meta.setText(text)
 
 
 class NextTab(QWidget):
@@ -58,8 +118,8 @@ class NextTab(QWidget):
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        next_page = QWidget()
-        next_root = QVBoxLayout(next_page)
+        self._next_page = QWidget()
+        next_root = QVBoxLayout(self._next_page)
         next_root.setContentsMargins(14, 14, 14, 14)
         next_root.setSpacing(12)
 
@@ -72,15 +132,18 @@ class NextTab(QWidget):
         self.onboarding.toggled.connect(self._on_setup_toggled)
         next_root.addWidget(self.onboarding)
 
-        # Prévia vertical local + ações de publicação (sempre acessível abaixo da faixa)
-        container = QWidget()
-        layout = QHBoxLayout(container)
+        # Pilha alternando entre a prévia populada e a página dedicada de estado vazio
+        self.content_stack: QStackedWidget = _CurrentPageStackedWidget()
+
+        # Página 0: prévia vertical local + ações de publicação
+        self.preview_page = QWidget()
+        layout = QHBoxLayout(self.preview_page)
         layout.setSpacing(18)
         layout.setContentsMargins(0, 0, 0, 0)
 
-        left_card = QFrame()
-        left_card.setObjectName('CardAlt')
-        left_lay = QVBoxLayout(left_card)
+        self.left_card = QFrame()
+        self.left_card.setObjectName('CardAlt')
+        left_lay = QVBoxLayout(self.left_card)
         left_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_thumb = QLabel('Prévia local')
         self.lbl_thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -93,7 +156,7 @@ class NextTab(QWidget):
         self.lbl_duration.setAlignment(Qt.AlignmentFlag.AlignCenter)
         left_lay.addWidget(self.lbl_thumb)
         left_lay.addWidget(self.lbl_duration)
-        layout.addWidget(left_card, 0)
+        layout.addWidget(self.left_card, 0)
 
         right = QVBoxLayout()
         right.setSpacing(10)
@@ -133,17 +196,6 @@ class NextTab(QWidget):
         mbox_lay.addWidget(self.lbl_media_detail)
         right.addWidget(self.media_box)
 
-        self.next_empty_card = EmptyStateCard(
-            'Nenhum vídeo elegível na fila',
-            'Adicione vídeos .mp4 na pasta local ou clique em Atualizar fila para carregar a rodada.',
-            actions=[
-                ('Atualizar fila', self.sync_requested.emit, True),
-                ('Abrir pasta de vídeos', self.open_video_folder_requested.emit, False),
-            ],
-        )
-        self.next_empty_card.setVisible(False)
-        right.addWidget(self.next_empty_card)
-
         self.lbl_framed_active = QLabel('')
         self.lbl_framed_active.setStyleSheet(f'color: {PALETTE["primary"]}; font-weight: 600;')
         self.lbl_framed_active.setWordWrap(True)
@@ -178,24 +230,81 @@ class NextTab(QWidget):
         right.addStretch(1)
 
         layout.addLayout(right, 1)
-        next_root.addWidget(container, 1)
+        self.content_stack.addWidget(self.preview_page)
 
-        scroll.setWidget(next_page)
+        # Página 1: estado vazio dedicado com cartão centralizado e ações deduplicadas
+        self.empty_page = QWidget()
+        empty_lay = QVBoxLayout(self.empty_page)
+        empty_lay.setContentsMargins(0, 0, 0, 0)
+        empty_lay.setSpacing(0)
+        self.next_empty_card = _NextEmptyStateCard(
+            'Nenhum vídeo elegível na fila',
+            'Adicione arquivos .mp4 na pasta de vídeos ou clique em Atualizar fila para carregar a rodada.',
+            actions=[
+                ('Atualizar fila', self.sync_requested.emit, True),
+                ('Abrir pasta de vídeos', self.open_video_folder_requested.emit, False),
+            ],
+        )
+        self.next_empty_card.setMinimumHeight(200)
+        empty_lay.addWidget(self.next_empty_card, 1)
+        self.content_stack.addWidget(self.empty_page)
+        self._set_stack_page(self.preview_page)
+
+        next_root.addWidget(self.content_stack, 1)
+
+        scroll.setWidget(self._next_page)
         root.addWidget(scroll)
 
         self.btn_watch.clicked.connect(self.watch_video_requested.emit)
         self.btn_frame.clicked.connect(self.frame_video_requested.emit)
         self.btn_publish.clicked.connect(self.publish_requested.emit)
 
+    def _set_stack_page(self, page: QWidget) -> None:
+        if page is self.preview_page:
+            self.lbl_thumb.setMinimumSize(216, 384)
+            self.content_stack.setMinimumHeight(0)
+        else:
+            self.lbl_thumb.setMinimumSize(0, 0)
+            self.content_stack.setMinimumHeight(0)
+        for i in range(self.content_stack.count()):
+            w = self.content_stack.widget(i)
+            if w is None:
+                continue
+            if w is page:
+                w.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+                w.setMaximumHeight(16777215)
+            else:
+                w.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+                w.setMaximumHeight(0)
+        self.content_stack.setCurrentWidget(page)
+        self.content_stack.updateGeometry()
+        self._next_page.adjustSize()
+
     def _on_setup_toggled(self) -> None:
         self.sync_primary_buttons()
         self.setup_toggled.emit()
 
+    def _empty_description_text(self, videos_in_strip: bool) -> str:
+        if videos_in_strip:
+            return 'Adicione arquivos .mp4 na pasta de vídeos para começar a montar a rodada.'
+        return 'Adicione arquivos .mp4 na pasta de vídeos ou clique em Atualizar fila para carregar a rodada.'
+
     def sync_primary_buttons(self) -> None:
         strip_owns_primary = self.onboarding.owns_primary()
+        videos_in_strip = self.onboarding.step_visible('videos')
         OnboardingChecklistWidget.set_button_primary(self.btn_publish, not strip_owns_primary)
         if self.next_empty_card.buttons:
-            OnboardingChecklistWidget.set_button_primary(self.next_empty_card.buttons[0], not strip_owns_primary)
+            btn_sync = self.next_empty_card.buttons[0]
+            btn_sync.setVisible(not videos_in_strip)
+            OnboardingChecklistWidget.set_button_primary(
+                btn_sync,
+                (not videos_in_strip) and (not strip_owns_primary),
+            )
+            if len(self.next_empty_card.buttons) > 1:
+                btn_folder = self.next_empty_card.buttons[1]
+                btn_folder.setVisible(True)
+                OnboardingChecklistWidget.set_button_primary(btn_folder, False)
+        self.next_empty_card.lbl_description.setText(self._empty_description_text(videos_in_strip))
 
     def load_cached_pixmap(self, thumb_file: object) -> tuple[QPixmap | None, ThumbKey | None]:
         if not thumb_file:
@@ -297,26 +406,30 @@ class NextTab(QWidget):
                 empty_state = 'no_videos'
             fg, bg = badge_colors_for_tray_state(empty_state)
             update_badge(self.lbl_next_badge, 'FILA', fg, bg)
+            self.next_empty_card.set_badge('FILA', fg, bg)
             empty_msg = (snap.get('queue') or {}).get('empty_message') or 'Nenhum vídeo elegível'
-            self.lbl_next_title.setText(empty_msg)
-            self.lbl_next_account.setText(f'Conta de destino: @{snap.get("account", "")}')
+            account = str(snap.get('account') or '').strip()
+            account_txt = f'Conta de destino: @{account}' if account else 'Conta de destino: não configurada'
+            self.lbl_next_title.setText('')
+            self.lbl_next_account.setText(account_txt)
             self.lbl_next_pos.setText('')
             self.lbl_media_status.setText('Sem arquivo para validar')
             self.lbl_media_status.setStyleSheet(f'font-weight: 700; color: {PALETTE["text_secondary"]};')
-            self.lbl_media_detail.setText('Adicione vídeos MP4 no cache ou clique em Atualizar fila.')
+            self.lbl_media_detail.setText('')
             self.next_empty_card.set_content(
                 empty_msg,
-                'Adicione arquivos .mp4 na pasta de vídeos ou clique em Atualizar fila para carregar a rodada.',
+                self._empty_description_text(self.onboarding.step_visible('videos')),
             )
-            self.next_empty_card.setVisible(True)
+            self.next_empty_card.set_meta(f'{account_txt} · {sync_txt}')
             self.btn_watch.setEnabled(False)
             self.btn_frame.setEnabled(False)
             self.btn_publish.setEnabled(False)
             self.lbl_confirm_hint.setText('Publicação indisponível: não há vídeo elegível na fila.')
             self.lbl_framed_active.setVisible(False)
+            self._set_stack_page(self.empty_page)
             return subtitle
 
-        self.next_empty_card.setVisible(False)
+        self._set_stack_page(self.preview_page)
 
         use_framed = active_framed_copy is not None and framed_thumb is not None and not framed_thumb.isNull()
         active_thumb = framed_thumb if use_framed else current_thumb
