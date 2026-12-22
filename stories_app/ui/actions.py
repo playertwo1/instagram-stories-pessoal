@@ -261,8 +261,15 @@ class WindowActionsMixin:
         if (self.snapshot.get('pause') or {}).get('active'):
             self._run_action(self.backend.resume, self._on_resume_done, 'Retomando agendamento…', op_id='resume')
             return
-        post_time = self.backend.health_service.settings().get('POST_TIME') or stories.POST_TIME
-        dlg = PauseDialog(self.backend.clock.local_now(), post_time, parent=self._parent_widget())
+        settings = self.backend.health_service.settings()
+        post_time = settings.get('POST_TIME') or stories.POST_TIME
+        tz_name = settings.get('TIMEZONE') or stories.TIMEZONE
+        dlg = PauseDialog(
+            self.backend.clock.local_now(),
+            post_time,
+            parent=self._parent_widget(),
+            timezone_name=tz_name,
+        )
         if dlg.exec() == PauseDialog.DialogCode.Accepted:
             day_iso = dlg.selected_iso_day()
             self._run_action(

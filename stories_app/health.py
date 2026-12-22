@@ -90,18 +90,6 @@ def run_offline_checks(
     else:
         res.append(CheckResult('drive_remote', 'Pasta do Google Drive', SKIP, 'Sincronização desligada (usa só o cache local).'))
 
-    if settings['TIMEZONE'] != 'America/Sao_Paulo' and 'TIMEZONE' not in errors:
-        tz_friendly = ss.timezone_label(settings['TIMEZONE'])
-        res.append(CheckResult(
-            'tz_contract',
-            'Fuso horário diferente de Brasília',
-            WARN,
-            f'O fuso configurado está em {tz_friendly}.',
-            'Volte para Brasília / São Paulo se sua conta segue o horário de Brasília.',
-            'config',
-            technical_detail=f'Fuso configurado: {settings["TIMEZONE"]} (padrão: America/Sao_Paulo)',
-        ))
-
     for tool, needed in (('ffmpeg', True), ('ffprobe', True), ('rclone', settings['DRIVE_ENABLED'] == 'true')):
         tool_label = _TOOL_LABELS.get(tool, tool)
         found = which(tool)

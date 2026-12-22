@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from stories_app import settings_store
 from stories_app.engine import compute_next_scheduled_run
 from stories_app.framing import FramedCopyResult
 from stories_app.ui.theme import PALETTE
@@ -120,12 +121,20 @@ class ConfirmPublishDialog(QDialog):
 class PauseDialog(QDialog):
     """Diálogo V2 para pausar o agendamento até uma data de retorno."""
 
-    def __init__(self, now_local: datetime, post_time: str, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        now_local: datetime,
+        post_time: str,
+        parent: QWidget | None = None,
+        timezone_name: str | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setWindowTitle('Pausar agendamento')
         self.setMinimumWidth(400)
         self._now_local = now_local
         self._post_time = post_time
+        self._timezone_name = (timezone_name or '').strip() or settings_store.DEFAULTS['TIMEZONE']
+        self._timezone_label = settings_store.timezone_label(self._timezone_name)
 
         layout = QVBoxLayout(self)
         layout.setSpacing(12)
@@ -133,7 +142,8 @@ class PauseDialog(QDialog):
         title.setObjectName('SectionTitle')
         layout.addWidget(title)
 
-        layout.addWidget(QLabel('Voltar a publicar a partir de (início do dia em Brasília):'))
+        self.prompt_lbl = QLabel(f'Voltar a publicar a partir de (início do dia em {self._timezone_label}):')
+        layout.addWidget(self.prompt_lbl)
         self.date_edit = QDateEdit()
         self.date_edit.setCalendarPopup(True)
         self.date_edit.setDisplayFormat('dd/MM/yyyy')
@@ -174,8 +184,11 @@ class PauseDialog(QDialog):
             self._now_local,
             self._post_time,
             pause_until_day=self.selected_iso_day(),
+            timezone_name=self._timezone_name,
         )
-        self.preview_lbl.setText(f'Próximo disparo previsto: {next_dt.strftime("%d/%m/%Y às %H:%M")} (Brasília)')
+        self.preview_lbl.setText(
+            f'Próximo disparo previsto: {next_dt.strftime("%d/%m/%Y às %H:%M")} ({self._timezone_label})'
+        )
 
 
 class ResolveAttemptDialog(QDialog):
