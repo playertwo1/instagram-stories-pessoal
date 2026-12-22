@@ -2,14 +2,22 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import secrets
 import shutil
 import sqlite3
+import stat
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from .config import RuntimeConfig, current_profile_name, get_runtime_config, now_utc
+
+SCHEMA_VERSION = 1
+_SCHEMA_CACHE_MAX = 256
+_SCHEMA_CACHE_LOCK = threading.Lock()
+_SCHEMA_READY_CACHE: dict[str, tuple[int, int, int]] = {}
 
 # Predicado único reutilizado por claim_one(), dashboard e publish_confirmed().
 ALREADY_POSTED_FOR_DAY_SQL = (
@@ -90,14 +98,53 @@ def copy_and_sha256(src: Path, dst: Path, *, chunk_size: int = 1024 * 1024) -> s
     return digest.hexdigest()
 
 
-def database(path: Path | None = None, *, config: RuntimeConfig | None = None) -> sqlite3.Connection:
-    cfg = config or get_runtime_config()
-    db_file = path or cfg.db_path
-    db_file.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_file), timeout=30)
-    conn.row_factory = sqlite3.Row
-    conn.execute('PRAGMA foreign_keys = ON')
-    conn.execute('PRAGMA busy_timeout = 30000')
+def clear_schema_cache() -> None:
+    """Limpa o cache em memória de esquemas SQLite inicializados."""
+    with _SCHEMA_CACHE_LOCK:
+        _SCHEMA_READY_CACHE.clear()
+
+
+def _is_special_sqlite_path(db_target: Path | str) -> bool:
+    raw = str(db_target)
+    return raw == '' or raw == ':memory:' or raw.startswith('file:')
+
+
+def _db_file_identity(db_file: Path | str) -> tuple[str, tuple[int, int, int]] | None:
+    if _is_special_sqlite_path(db_file):
+        return None
+    path_obj = Path(db_file)
+    try:
+        st = os.stat(path_obj)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    try:
+        resolved = str(path_obj.resolve())
+    except OSError:
+        resolved = str(path_obj)
+    return (resolved, (st.st_dev, st.st_ino, st.st_mtime_ns))
+
+
+def _is_schema_cached(identity: tuple[str, tuple[int, int, int]] | None) -> bool:
+    if identity is None:
+        return False
+    resolved, stat_key = identity
+    with _SCHEMA_CACHE_LOCK:
+        return _SCHEMA_READY_CACHE.get(resolved) == stat_key
+
+
+def _record_schema_cached(identity: tuple[str, tuple[int, int, int]] | None) -> None:
+    if identity is None:
+        return
+    resolved, stat_key = identity
+    with _SCHEMA_CACHE_LOCK:
+        if resolved not in _SCHEMA_READY_CACHE and len(_SCHEMA_READY_CACHE) >= _SCHEMA_CACHE_MAX:
+            _SCHEMA_READY_CACHE.pop(next(iter(_SCHEMA_READY_CACHE)))
+        _SCHEMA_READY_CACHE[resolved] = stat_key
+
+
+def _apply_schema_and_migrations(conn: sqlite3.Connection) -> None:
     conn.executescript('''
         CREATE TABLE IF NOT EXISTS videos (
             id INTEGER PRIMARY KEY,
@@ -215,8 +262,36 @@ def database(path: Path | None = None, *, config: RuntimeConfig | None = None) -
     )
     for index_ddl in secondary_indexes:
         conn.execute(index_ddl)
+    conn.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
     conn.commit()
-    return conn
+
+
+def database(path: Path | None = None, *, config: RuntimeConfig | None = None) -> sqlite3.Connection:
+    cfg = config or get_runtime_config()
+    db_file: Path | str = path if path is not None else cfg.db_path
+    is_special = _is_special_sqlite_path(db_file)
+    if not is_special:
+        Path(db_file).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_file), timeout=30)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute('PRAGMA foreign_keys = ON')
+        conn.execute('PRAGMA busy_timeout = 30000')
+        identity = None if is_special else _db_file_identity(db_file)
+        if _is_schema_cached(identity):
+            return conn
+        row = conn.execute('PRAGMA user_version').fetchone()
+        current_version = int(row[0]) if row is not None else 0
+        if current_version >= SCHEMA_VERSION:
+            _record_schema_cached(identity)
+            return conn
+        _apply_schema_and_migrations(conn)
+        if not is_special:
+            _record_schema_cached(_db_file_identity(db_file))
+        return conn
+    except Exception:
+        conn.close()
+        raise
 
 
 def current_cycle(conn: sqlite3.Connection) -> int | None:
