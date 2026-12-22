@@ -248,6 +248,146 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
             self.assertTrue(cached_r['exists'])
             self.assertEqual(mock_run.call_count, calls_before_no_sub)
 
+    def test_schedule_status_branches_and_tray_unknown_provider_share_13_key_schema(self) -> None:
+        expected_keys = {
+            'supported',
+            'task_name',
+            'exists',
+            'enabled',
+            'state',
+            'last_run_at',
+            'next_run_at',
+            'last_result',
+            'timezone_mismatch',
+            'system_timezone',
+            'expected_timezone',
+            'stale',
+            'error',
+        }
+        ps_ok = '{"exists":true,"state":"Ready","enabled":true,"lastRun":"2026-12-02T09:00:00-03:00","nextRun":null,"lastResult":0}'
+
+        # 1. Non-Windows branch (unavailable)
+        with patch.object(scheduler_info, '_is_windows', return_value=False):
+            unavailable = inspect_windows_task('StoriesTask', 'America/Sao_Paulo', use_cache=False)
+        self.assertEqual(set(unavailable.keys()), expected_keys)
+        self.assertFalse(unavailable['supported'])
+        self.assertEqual(unavailable['state'], 'unavailable')
+        self.assertFalse(unavailable['stale'])
+        self.assertEqual(unavailable['expected_timezone'], 'America/Sao_Paulo')
+
+        # 2. Windows allow_subprocess=False without cache (unknown)
+        with patch.object(scheduler_info, '_is_windows', return_value=True):
+            unknown = inspect_windows_task('StoriesTask', 'America/Sao_Paulo', use_cache=False, allow_subprocess=False)
+        self.assertEqual(set(unknown.keys()), expected_keys)
+        self.assertTrue(unknown['supported'])
+        self.assertEqual(unknown['state'], 'unknown')
+        self.assertTrue(unknown['stale'])
+        self.assertEqual(unknown['expected_timezone'], 'America/Sao_Paulo')
+
+        # 3. Non-zero returncode branch (error)
+        with (
+            patch.object(scheduler_info, '_is_windows', return_value=True),
+            patch.object(
+                scheduler_info.subprocess,
+                'run',
+                return_value=subprocess.CompletedProcess(['powershell.exe'], 1, '', ''),
+            ),
+        ):
+            rc_err = inspect_windows_task('StoriesTask', 'America/Sao_Paulo', use_cache=False)
+        self.assertEqual(set(rc_err.keys()), expected_keys)
+        self.assertEqual(rc_err['state'], 'error')
+        self.assertTrue(rc_err['stale'])
+        self.assertEqual(rc_err['error'], 'Não foi possível consultar o Agendador.')
+
+        # 4. Parsed success branch (Ready)
+        with (
+            patch.object(scheduler_info, '_is_windows', return_value=True),
+            patch.object(
+                scheduler_info.subprocess,
+                'run',
+                return_value=subprocess.CompletedProcess(['powershell.exe'], 0, ps_ok, ''),
+            ),
+        ):
+            ready = inspect_windows_task('StoriesTask', 'America/Sao_Paulo', use_cache=False)
+        self.assertEqual(set(ready.keys()), expected_keys)
+        self.assertTrue(ready['exists'])
+        self.assertTrue(ready['enabled'])
+        self.assertEqual(ready['state'], 'Ready')
+        self.assertEqual(ready['last_run_at'], '2026-12-02T09:00:00-03:00')
+        self.assertFalse(ready['stale'])
+
+        # 5. Exception branch (error)
+        with (
+            patch.object(scheduler_info, '_is_windows', return_value=True),
+            patch.object(scheduler_info.subprocess, 'run', side_effect=OSError('ps boom')),
+        ):
+            exc_err = inspect_windows_task('StoriesTask', 'America/Sao_Paulo', use_cache=False)
+        self.assertEqual(set(exc_err.keys()), expected_keys)
+        self.assertEqual(exc_err['state'], 'error')
+        self.assertTrue(exc_err['stale'])
+        self.assertIn('ps boom', exc_err['error'])
+
+        # 6. AppBackend._tray_schedule_inspector unknown provider (lightweight, no _inspect_timezone call)
+        backend = self._make_backend(schedule_inspector=lambda: dict(ready))
+        provider = backend._tray_schedule_inspector()
+        self.assertIsNotNone(provider)
+        assert provider is not None
+        with patch.object(
+            scheduler_info,
+            '_inspect_timezone',
+            side_effect=AssertionError('_inspect_timezone must not be called by _tray_schedule_inspector'),
+        ):
+            tray_unknown = provider()
+        self.assertEqual(set(tray_unknown.keys()), expected_keys)
+        self.assertEqual(tray_unknown['supported'], os.name == 'nt')
+        self.assertEqual(tray_unknown['task_name'], scheduler_info.TASK_NAME)
+        self.assertEqual(tray_unknown['state'], 'unknown')
+        self.assertTrue(tray_unknown['stale'])
+        self.assertIsNone(tray_unknown['system_timezone'])
+        self.assertIsNone(tray_unknown['expected_timezone'])
+
+    def test_powershell_mutations_invalidate_cache_on_error_and_exception(self) -> None:
+        ps_stdout = '{"exists":true,"state":"Ready","enabled":true,"lastRun":null,"nextRun":null,"lastResult":0}'
+        with (
+            patch.object(scheduler_info, '_is_windows', return_value=True),
+            patch.object(
+                scheduler_info.subprocess,
+                'run',
+                return_value=subprocess.CompletedProcess(['powershell.exe'], 0, ps_stdout, ''),
+            ) as mock_run,
+        ):
+            inspect_windows_task('StoriesTask', 'America/Sao_Paulo')
+            self.assertEqual(mock_run.call_count, 1)
+
+            # update_task_time non-zero exit still invalidates cache
+            mock_run.return_value = subprocess.CompletedProcess(['powershell.exe'], 1, '', '')
+            ok, msg = update_task_time('10:30', task_name='StoriesTask')
+            self.assertFalse(ok)
+            self.assertEqual(msg, 'O Agendador recusou a alteração.')
+            mock_run.return_value = subprocess.CompletedProcess(['powershell.exe'], 0, ps_stdout, '')
+            inspect_windows_task('StoriesTask', 'America/Sao_Paulo')
+            self.assertEqual(mock_run.call_count, 3)
+
+            # update_task_time OSError still invalidates cache
+            mock_run.side_effect = OSError('acesso negado')
+            ok, msg = update_task_time('10:30', task_name='StoriesTask')
+            self.assertFalse(ok)
+            self.assertIn('acesso negado', msg)
+            mock_run.side_effect = None
+            mock_run.return_value = subprocess.CompletedProcess(['powershell.exe'], 0, ps_stdout, '')
+            inspect_windows_task('StoriesTask', 'America/Sao_Paulo')
+            self.assertEqual(mock_run.call_count, 5)
+
+            # register_windows_task exception still invalidates cache
+            def failing_runner(*_a, **_k):
+                raise RuntimeError('falha inesperada')
+
+            ok_reg, msg_reg = register_windows_task('11:00', self.base, task_name='StoriesTask', runner=failing_runner)
+            self.assertFalse(ok_reg)
+            self.assertIn('falha inesperada', msg_reg)
+            inspect_windows_task('StoriesTask', 'America/Sao_Paulo')
+            self.assertEqual(mock_run.call_count, 6)
+
     # ---- Requirement 4: Single directory scan of vdir per snapshot ----
 
     def test_dashboard_snapshot_scans_vdir_once(self) -> None:

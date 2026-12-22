@@ -136,6 +136,93 @@ class RegisterWindowsTaskTests(unittest.TestCase):
         self.assertIn('-RunLevel Limited', ps_cmd)
         self.assertIn("-At '09:30'", ps_cmd)
 
+    def test_register_windows_task_error_messages_and_exception_handling(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            with patch.object(scheduler_info, '_is_windows', return_value=False):
+                ok, msg = scheduler_info.register_windows_task('09:00', root)
+            self.assertEqual((ok, msg), (False, 'O agendamento automático só existe no Windows.'))
+
+            with patch.object(scheduler_info, '_is_windows', return_value=True):
+                ok, msg = scheduler_info.register_windows_task('bad', root)
+            self.assertEqual((ok, msg), (False, 'Horário inválido. Use o formato HH:MM.'))
+
+            with patch.object(scheduler_info, '_is_windows', return_value=True):
+                ok, msg = scheduler_info.register_windows_task(
+                    '09:30',
+                    root,
+                    runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, '', ''),
+                )
+            self.assertEqual((ok, msg), (False, 'Não foi possível registrar a tarefa no Agendador do Windows.'))
+
+            def boom(*_a, **_kw):
+                raise RuntimeError('erro genérico')
+
+            with patch.object(scheduler_info, '_is_windows', return_value=True):
+                ok, msg = scheduler_info.register_windows_task('09:30', root, runner=boom)
+            self.assertFalse(ok)
+            self.assertIn('erro genérico', msg)
+
+            # Without explicit runner, patched scheduler_info.subprocess.run is resolved at call time
+            with (
+                patch.object(scheduler_info, '_is_windows', return_value=True),
+                patch.object(
+                    scheduler_info.subprocess,
+                    'run',
+                    return_value=subprocess.CompletedProcess(['powershell.exe'], 0, '', ''),
+                ) as mock_run,
+            ):
+                ok, msg = scheduler_info.register_windows_task('08:15', root)
+            self.assertEqual((ok, msg), (True, 'Agendamento diário ativado às 08:15.'))
+            self.assertEqual(mock_run.call_count, 1)
+
+    def test_update_task_time_portuguese_messages_and_exception_semantics(self) -> None:
+        with patch.object(scheduler_info, '_is_windows', return_value=False):
+            ok, msg = scheduler_info.update_task_time('09:00')
+        self.assertEqual((ok, msg), (False, 'Só existe no Windows.'))
+
+        with patch.object(scheduler_info, '_is_windows', return_value=True):
+            ok, msg = scheduler_info.update_task_time('99:00')
+        self.assertEqual((ok, msg), (False, 'Horário inválido.'))
+
+        with (
+            patch.object(scheduler_info, '_is_windows', return_value=True),
+            patch.object(
+                scheduler_info.subprocess,
+                'run',
+                return_value=subprocess.CompletedProcess(['powershell.exe'], 1, '', ''),
+            ),
+        ):
+            ok, msg = scheduler_info.update_task_time('10:15')
+        self.assertEqual((ok, msg), (False, 'O Agendador recusou a alteração.'))
+
+        with (
+            patch.object(scheduler_info, '_is_windows', return_value=True),
+            patch.object(
+                scheduler_info.subprocess,
+                'run',
+                return_value=subprocess.CompletedProcess(['powershell.exe'], 0, '', ''),
+            ),
+        ):
+            ok, msg = scheduler_info.update_task_time('10:15')
+        self.assertEqual((ok, msg), (True, 'Tarefa agendada passou a rodar às 10:15.'))
+
+        with (
+            patch.object(scheduler_info, '_is_windows', return_value=True),
+            patch.object(scheduler_info.subprocess, 'run', side_effect=subprocess.TimeoutExpired(['powershell.exe'], 30)),
+        ):
+            ok, msg = scheduler_info.update_task_time('10:15')
+        self.assertFalse(ok)
+        self.assertIn('timed out', msg)
+
+        # update_task_time only catches (OSError, subprocess.SubprocessError), not generic RuntimeError
+        with (
+            patch.object(scheduler_info, '_is_windows', return_value=True),
+            patch.object(scheduler_info.subprocess, 'run', side_effect=RuntimeError('unexpected')),
+            self.assertRaises(RuntimeError),
+        ):
+            scheduler_info.update_task_time('10:15')
+
 
 class SetupChecklistAndUiFlowTests(unittest.TestCase):
     @classmethod
