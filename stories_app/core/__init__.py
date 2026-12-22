@@ -34,6 +34,7 @@ from .media import (
     video_display_dimensions,
 )
 from .publish import (
+    MANUAL_POSTED_STORY_PK,
     RESOLUTION_NOTE_NOT_POSTED,
     RESOLUTION_NOTE_POSTED,
     PublishResult,
@@ -75,6 +76,7 @@ from .sync import (
 __all__ = [
     'ALREADY_POSTED_FOR_DAY_ALIASED_SQL',
     'ALREADY_POSTED_FOR_DAY_SQL',
+    'MANUAL_POSTED_STORY_PK',
     'MEDIA_ASPECT_TOLERANCE',
     'MEDIA_MAX_DURATION_SECONDS',
     'MEDIA_MAX_SIZE_BYTES',

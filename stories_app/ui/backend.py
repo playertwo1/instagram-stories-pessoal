@@ -27,7 +27,12 @@ from stories_app.engine import (
 )
 from stories_app.framing import FramedCopyResult
 from stories_app.health import HealthService
-from stories_app.scheduler_info import inspect_windows_task, set_start_with_windows
+from stories_app.scheduler_info import (
+    TASK_NAME,
+    build_schedule_status,
+    inspect_windows_task,
+    set_start_with_windows,
+)
 
 
 class AppBackend:
@@ -109,19 +114,12 @@ class AppBackend:
             return _cached_provider
         if self.schedule_inspector is not None:
             def _unknown_provider() -> dict:
-                return {
-                    'supported': os.name == 'nt',
-                    'task_name': 'InstagramStoriesPessoal',
-                    'exists': False,
-                    'enabled': False,
-                    'state': 'unknown',
-                    'last_run_at': None,
-                    'next_run_at': None,
-                    'last_result': None,
-                    'timezone_mismatch': False,
-                    'stale': True,
-                    'error': None,
-                }
+                return build_schedule_status(
+                    supported=os.name == 'nt',
+                    task_name=TASK_NAME,
+                    state='unknown',
+                    stale=True,
+                )
 
             return _unknown_provider
         return None

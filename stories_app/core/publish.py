@@ -23,6 +23,7 @@ from .media import (
 )
 from .queries import copy_and_sha256, find_resolvable_attempt, mark_result, sha256_file
 
+MANUAL_POSTED_STORY_PK = 'confirmado-manualmente'
 RESOLUTION_NOTE_POSTED = 'Confirmado manualmente após verificação no aplicativo'
 RESOLUTION_NOTE_NOT_POSTED = 'Confirmado manualmente como não publicado'
 
@@ -271,7 +272,7 @@ def resolve_uncertain_attempt(
             conn,
             resolved_id,
             'posted',
-            story_pk='confirmado-manualmente',
+            story_pk=MANUAL_POSTED_STORY_PK,
             observed_local_day=observed_local_day,
             finished_at=res_utc,
             resolved_at=res_utc,

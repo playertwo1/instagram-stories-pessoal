@@ -136,6 +136,93 @@ class RegisterWindowsTaskTests(unittest.TestCase):
         self.assertIn('-RunLevel Limited', ps_cmd)
         self.assertIn("-At '09:30'", ps_cmd)
 
+    def test_register_windows_task_error_messages_and_exception_handling(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            with patch.object(scheduler_info, '_is_windows', return_value=False):
+                ok, msg = scheduler_info.register_windows_task('09:00', root)
+            self.assertEqual((ok, msg), (False, 'O agendamento automático só existe no Windows.'))
+
+            with patch.object(scheduler_info, '_is_windows', return_value=True):
+                ok, msg = scheduler_info.register_windows_task('bad', root)
+            self.assertEqual((ok, msg), (False, 'Horário inválido. Use o formato HH:MM.'))
+
+            with patch.object(scheduler_info, '_is_windows', return_value=True):
+                ok, msg = scheduler_info.register_windows_task(
+                    '09:30',
+                    root,
+                    runner=lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, '', ''),
+                )
+            self.assertEqual((ok, msg), (False, 'Não foi possível registrar a tarefa no Agendador do Windows.'))
+
+            def boom(*_a, **_kw):
+                raise RuntimeError('erro genérico')
+
+            with patch.object(scheduler_info, '_is_windows', return_value=True):
+                ok, msg = scheduler_info.register_windows_task('09:30', root, runner=boom)
+            self.assertFalse(ok)
+            self.assertIn('erro genérico', msg)
+
+            # Without explicit runner, patched scheduler_info.subprocess.run is resolved at call time
+            with (
+                patch.object(scheduler_info, '_is_windows', return_value=True),
+                patch.object(
+                    scheduler_info.subprocess,
+                    'run',
+                    return_value=subprocess.CompletedProcess(['powershell.exe'], 0, '', ''),
+                ) as mock_run,
+            ):
+                ok, msg = scheduler_info.register_windows_task('08:15', root)
+            self.assertEqual((ok, msg), (True, 'Agendamento diário ativado às 08:15.'))
+            self.assertEqual(mock_run.call_count, 1)
+
+    def test_update_task_time_portuguese_messages_and_exception_semantics(self) -> None:
+        with patch.object(scheduler_info, '_is_windows', return_value=False):
+            ok, msg = scheduler_info.update_task_time('09:00')
+        self.assertEqual((ok, msg), (False, 'Só existe no Windows.'))
+
+        with patch.object(scheduler_info, '_is_windows', return_value=True):
+            ok, msg = scheduler_info.update_task_time('99:00')
+        self.assertEqual((ok, msg), (False, 'Horário inválido.'))
+
+        with (
+            patch.object(scheduler_info, '_is_windows', return_value=True),
+            patch.object(
+                scheduler_info.subprocess,
+                'run',
+                return_value=subprocess.CompletedProcess(['powershell.exe'], 1, '', ''),
+            ),
+        ):
+            ok, msg = scheduler_info.update_task_time('10:15')
+        self.assertEqual((ok, msg), (False, 'O Agendador recusou a alteração.'))
+
+        with (
+            patch.object(scheduler_info, '_is_windows', return_value=True),
+            patch.object(
+                scheduler_info.subprocess,
+                'run',
+                return_value=subprocess.CompletedProcess(['powershell.exe'], 0, '', ''),
+            ),
+        ):
+            ok, msg = scheduler_info.update_task_time('10:15')
+        self.assertEqual((ok, msg), (True, 'Tarefa agendada passou a rodar às 10:15.'))
+
+        with (
+            patch.object(scheduler_info, '_is_windows', return_value=True),
+            patch.object(scheduler_info.subprocess, 'run', side_effect=subprocess.TimeoutExpired(['powershell.exe'], 30)),
+        ):
+            ok, msg = scheduler_info.update_task_time('10:15')
+        self.assertFalse(ok)
+        self.assertIn('timed out', msg)
+
+        # update_task_time only catches (OSError, subprocess.SubprocessError), not generic RuntimeError
+        with (
+            patch.object(scheduler_info, '_is_windows', return_value=True),
+            patch.object(scheduler_info.subprocess, 'run', side_effect=RuntimeError('unexpected')),
+            self.assertRaises(RuntimeError),
+        ):
+            scheduler_info.update_task_time('10:15')
+
 
 class SetupChecklistAndUiFlowTests(unittest.TestCase):
     @classmethod
@@ -314,10 +401,25 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
                 self.assertFalse(win.footer.btn_register_task.isVisible())
                 self.assertNotIn('leitura apenas', win.footer.lbl_schedule.text())
 
-                # EmptyStateCard continua acessível com "Abrir pasta de vídeos" clicável em modo não-demo
+                # EmptyStateCard ocupa a página vazia dedicada sem exibir prévia nem duplicar "Atualizar fila"
+                self.assertIs(win.next_tab.content_stack.currentWidget(), win.next_tab.empty_page)
+                self.assertFalse(win.next_tab.left_card.isVisible())
+                self.assertFalse(win.next_tab.media_box.isVisible())
+                self.assertFalse(win.next_tab.btn_watch.isVisible())
+                self.assertFalse(win.next_tab.btn_frame.isVisible())
+                self.assertFalse(win.next_tab.btn_publish.isVisible())
+                self.assertFalse(win.next_tab.lbl_confirm_hint.isVisible())
                 self.assertTrue(win.next_tab.next_empty_card.isVisible())
                 empty_btns = {b.text(): b for b in win.next_tab.next_empty_card.buttons}
+                self.assertIn('Atualizar fila', empty_btns)
+                self.assertFalse(empty_btns['Atualizar fila'].isVisible())
                 self.assertIn('Abrir pasta de vídeos', empty_btns)
+                self.assertTrue(empty_btns['Abrir pasta de vídeos'].isVisible())
+                visible_next_sync_btns = [
+                    b for b in win.next_tab.findChildren(QPushButton)
+                    if b.text() == 'Atualizar fila' and b.isVisible()
+                ]
+                self.assertEqual(len(visible_next_sync_btns), 1)
                 empty_btns['Abrir pasta de vídeos'].click()
                 self.assertEqual(opened_folders, [vdir])
 
@@ -361,7 +463,14 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
                 conn.close()
                 win.refresh_snapshot()
                 self._pump_until(lambda: win.next_tab.lbl_next_title.text() == 'video_boas_vindas.mp4')
+                self.assertIs(win.next_tab.content_stack.currentWidget(), win.next_tab.preview_page)
                 self.assertFalse(win.next_tab.next_empty_card.isVisible())
+                self.assertTrue(win.next_tab.left_card.isVisible())
+                self.assertTrue(win.next_tab.media_box.isVisible())
+                self.assertTrue(win.next_tab.btn_watch.isVisible())
+                self.assertTrue(win.next_tab.btn_frame.isVisible())
+                self.assertTrue(win.next_tab.btn_publish.isVisible())
+                self.assertTrue(win.next_tab.lbl_confirm_hint.isVisible())
                 self.assertTrue(win.next_tab.btn_watch.isEnabled())
                 self.assertTrue(win.next_tab.btn_frame.isEnabled())
                 self.assertTrue(win.next_tab.btn_publish.isEnabled())
@@ -539,6 +648,93 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
             self.assertTrue(win.next_tab.onboarding.setup_card.isVisible())
             self.assertTrue(win.banners.banner.isVisible())
             self.assertEqual(win.banners.btn_banner_action.text(), 'Registrar verificação →')
+            win.close()
+
+    def test_empty_card_sync_button_reevaluates_on_onboarding_toggle_and_post_setup(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            vdir = tmp / 'videos'
+            vdir.mkdir()
+            state_dir = tmp / 'state'
+            state_dir.mkdir()
+            db_path = state_dir / 'stories.sqlite3'
+            stories.database(db_path).close()
+            session_path = state_dir / 'session.json'
+            session_path.write_text('{"session": true}', encoding='utf-8')
+            env_path = tmp / '.env'
+            env_path.write_text('IG_USERNAME=conta_ok\nDRIVE_ENABLE=false\n', encoding='utf-8')
+            vault: dict[tuple[str, str], str] = {('instagram_stories_pessoal', 'conta_ok'): 'segredo'}
+
+            def schedule_inspector() -> dict:
+                return {'supported': True, 'exists': False, 'enabled': False, 'task_name': 'StoriesPessoalDaily'}
+
+            svc = health.HealthService(
+                env_path=env_path,
+                video_dir=vdir,
+                state_dir=state_dir,
+                session_path=session_path,
+                db_path=db_path,
+                which=lambda t: f'/bin/{t}',
+                password_get=lambda s, u: vault.get((s, u)),
+                password_set=lambda s, u, p: vault.__setitem__((s, u), p),
+                schedule_inspector=schedule_inspector,
+                enable_active=True,
+                app_root=tmp,
+            )
+            backend = AppBackend(
+                db_path=db_path,
+                video_dir=vdir,
+                work_dir=tmp / 'work',
+                thumb_dir=tmp / 'thumbs',
+                lock_path=state_dir / 'process.lock',
+                session_path=session_path,
+                clock=Clock(lambda: datetime(2026, 12, 2, 10, 0, tzinfo=TZ)),
+                drive_sync_fn=lambda: None,
+                schedule_inspector=schedule_inspector,
+                health_service=svc,
+                is_demo=False,
+            )
+
+            win = MainWindow(backend, tray_available=True)
+            self.addCleanup(win.shutdown_workers)
+            win.show()
+            self._pump_until(lambda: bool(win.snapshot))
+
+            # Sem vídeos: passo 3 ('videos') visível suprime "Atualizar fila" no cartão vazio
+            self.assertTrue(win.next_tab.onboarding.step_visible('videos'))
+            btn_sync, btn_folder = win.next_tab.next_empty_card.buttons
+            self.assertFalse(btn_sync.isVisible())
+            self.assertTrue(btn_folder.isVisible())
+
+            # Com conta, sessão e vídeo no cache (mp4_count=1) mas sem candidato na rodada,
+            # passo 3 conclui e apenas o passo 4 opcional fica pendente -> faixa recolhível
+            snap_no_cycle = dict(win.snapshot)
+            snap_no_cycle['next_candidate'] = None
+            snap_no_cycle['session_ready'] = True
+            snap_no_cycle['setup_state'] = dict(
+                snap_no_cycle.get('setup_state') or {},
+                username='conta_ok',
+                user_valid=True,
+                has_password=True,
+                mp4_count=1,
+            )
+            win._update_next_tab(snap_no_cycle)
+
+            self.assertFalse(win.next_tab.onboarding.step_visible('videos'))
+            self.assertTrue(win.next_tab.onboarding.collapsible)
+            self.assertTrue(btn_sync.isVisible())
+            self.assertEqual(btn_sync.objectName(), '')  # passo 4 ainda é o PrimaryButton enquanto expandido
+
+            # Ao recolher a faixa de onboarding, "Atualizar fila" passa a ser PrimaryButton
+            win.next_tab.onboarding.toggle()
+            self.assertTrue(btn_sync.isVisible())
+            self.assertEqual(btn_sync.objectName(), 'PrimaryButton')
+            self.assertTrue(btn_folder.isVisible())
+
+            # Ao expandir novamente, "Atualizar fila" volta a ser secundário
+            win.next_tab.onboarding.toggle()
+            self.assertTrue(btn_sync.isVisible())
+            self.assertEqual(btn_sync.objectName(), '')
             win.close()
 
 

@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import stories
-from stories_app import engine, framing
+from stories_app import framing
 from stories_app.core import media as core_media
 from stories_app.core import publish as core_publish
 from stories_app.core import queries as core_queries
@@ -27,6 +27,7 @@ from stories_app.core.publish import execute_staged_publish
 from stories_app.core.queries import copy_and_sha256, database, sha256_file
 from stories_app.core.sync import sync_files
 from stories_app.engine import Clock, get_dashboard_snapshot, publish_confirmed
+from stories_app.engine import operations as engine_operations
 
 TZ = ZoneInfo('America/Sao_Paulo')
 
@@ -136,9 +137,9 @@ class StreamStagingAndProbeCacheTests(unittest.TestCase):
 
         uploaded_paths: list[Path] = []
         with (
-            patch.object(engine, 'sha256_file', wraps=sha256_file) as spy_eng_sha,
+            patch.object(engine_operations, 'sha256_file', wraps=sha256_file) as spy_eng_sha,
             patch.object(core_publish, 'sha256_file', wraps=sha256_file) as spy_pub_sha,
-            patch.object(engine, 'copy_and_sha256', wraps=copy_and_sha256) as spy_eng_copy,
+            patch.object(engine_operations, 'copy_and_sha256', wraps=copy_and_sha256) as spy_eng_copy,
             patch.object(core_publish, 'copy_and_sha256', wraps=copy_and_sha256) as spy_pub_copy,
             patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
         ):
@@ -180,7 +181,7 @@ class StreamStagingAndProbeCacheTests(unittest.TestCase):
         identity = dict(snap['next_candidate']['identity'])
 
         # 1. Claim rejection (claim_one returns None) cleans up temp staging file
-        with patch.object(engine, 'claim_one', return_value=None):
+        with patch.object(engine_operations, 'claim_one', return_value=None):
             res_none = publish_confirmed(
                 self.conn,
                 identity,
@@ -197,7 +198,7 @@ class StreamStagingAndProbeCacheTests(unittest.TestCase):
 
         # 2. Claim exception cleans up temp staging file
         with (
-            patch.object(engine, 'claim_one', side_effect=RuntimeError('db busy')),
+            patch.object(engine_operations, 'claim_one', side_effect=RuntimeError('db busy')),
             self.assertRaises(RuntimeError),
         ):
             publish_confirmed(
@@ -255,9 +256,9 @@ class StreamStagingAndProbeCacheTests(unittest.TestCase):
         with (
             patch.object(core_media.subprocess, 'run', side_effect=tracking_run),
             patch.object(framing, 'sha256_file', wraps=sha256_file) as spy_framing_sha,
-            patch.object(engine, 'sha256_file', wraps=sha256_file) as spy_eng_sha,
+            patch.object(engine_operations, 'sha256_file', wraps=sha256_file) as spy_eng_sha,
             patch.object(core_publish, 'sha256_file', wraps=sha256_file) as spy_pub_sha,
-            patch.object(engine, 'copy_and_sha256', wraps=copy_and_sha256) as spy_eng_copy,
+            patch.object(engine_operations, 'copy_and_sha256', wraps=copy_and_sha256) as spy_eng_copy,
             patch.object(core_publish, 'copy_and_sha256', wraps=copy_and_sha256) as spy_pub_copy,
             patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
         ):
@@ -326,7 +327,7 @@ class StreamStagingAndProbeCacheTests(unittest.TestCase):
         with self.conn:
             self.conn.execute('UPDATE videos SET file_size=NULL, mtime_ns=NULL')
         with (
-            patch.object(engine, 'sha256_file', wraps=sha256_file) as spy_eng_sha,
+            patch.object(engine_operations, 'sha256_file', wraps=sha256_file) as spy_eng_sha,
             patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
         ):
             res_ok = publish_confirmed(
