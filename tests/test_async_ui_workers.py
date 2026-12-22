@@ -832,6 +832,94 @@ class AsyncUiWorkersTests(unittest.TestCase):
         self.assertFalse(cfg.lbl_feedback.isVisible())
         cfg.close()
 
+    def test_config_tab_keeps_schedule_sync_when_password_save_fails(self) -> None:
+        svc = _make_health_service(self.base)
+        svc.save({
+            'IG_USERNAME': 'conta_demo',
+            'POST_TIME': '09:00',
+            'TIMEZONE': 'America/Sao_Paulo',
+            'DRIVE_ENABLED': 'false',
+            'DRIVE_REMOTE': '',
+        })
+        task_calls: list[str] = []
+        busy_on_saved: list[bool] = []
+        events: list[str] = []
+
+        def ok_task_time(hhmm: str) -> tuple[bool, str]:
+            task_calls.append(hhmm)
+            return True, f'Tarefa agendada passou a rodar às {hhmm}.'
+
+        cfg = ConfigTab(svc, task_time_fn=ok_task_time)
+        self.addCleanup(cfg.wait)
+        cfg.saved.connect(lambda: (busy_on_saved.append(cfg.controller.is_busy), events.append('saved')))
+        cfg.show()
+        self._pump_until(lambda: cfg.ed_user.text() == 'conta_demo')
+
+        with patch.object(svc, 'save_password', side_effect=RuntimeError('keyring bloqueado')):
+            # 1. Password fails, POST_TIME changes, task_time_fn succeeds
+            cfg.ed_time.setText('10:30')
+            cfg.ed_pwd.setText('nova-senha')
+            cfg._save()
+            self._pump_until(lambda: len(busy_on_saved) == 1 and not cfg._saving)
+            self.assertEqual(task_calls, ['10:30'])
+            self.assertEqual(busy_on_saved, [False])
+            self.assertTrue(cfg.lbl_pwd_error.isVisible())
+            self.assertIn('keyring bloqueado', cfg.lbl_pwd_error.text())
+            self.assertTrue(cfg.lbl_feedback.isVisible())
+            self.assertIn('10:30', cfg.lbl_feedback.text())
+            self.assertNotIn('Configuração e senha salvas', cfg.lbl_feedback.text())
+
+            # 2. Password fails and task_time_fn returns (False, detail)
+            def fail_task_time(hhmm: str) -> tuple[bool, str]:
+                task_calls.append(hhmm)
+                return False, 'acesso negado'
+
+            cfg.task_time_fn = fail_task_time
+            events.clear()
+            warnings: list[str] = []
+            cfg.ed_time.setText('11:15')
+            cfg.ed_pwd.setText('outra-senha')
+            with patch.object(
+                QMessageBox,
+                'warning',
+                side_effect=lambda *args: (events.append('warning'), warnings.append(str(args[2]))),
+            ):
+                cfg._save()
+                self._pump_until(lambda: len(warnings) == 1 and not cfg._saving)
+            self.assertEqual(task_calls, ['10:30', '11:15'])
+            self.assertEqual(busy_on_saved, [False, False])
+            self.assertEqual(events, ['saved', 'warning'])
+            self.assertTrue(cfg.lbl_pwd_error.isVisible())
+            self.assertIn('keyring bloqueado', cfg.lbl_pwd_error.text())
+            self.assertTrue(cfg.lbl_error.isVisible())
+            self.assertIn('acesso negado', cfg.lbl_error.text())
+
+            # 3. Password fails and task_time_fn raises exception
+            def raise_task_time(hhmm: str) -> tuple[bool, str]:
+                task_calls.append(hhmm)
+                raise RuntimeError('schtasks erro')
+
+            cfg.task_time_fn = raise_task_time
+            events.clear()
+            cfg.ed_time.setText('12:00')
+            cfg.ed_pwd.setText('terceira-senha')
+            with patch.object(
+                QMessageBox,
+                'warning',
+                side_effect=lambda *args: (events.append('warning'), warnings.append(str(args[2]))),
+            ):
+                cfg._save()
+                self._pump_until(lambda: len(warnings) == 2 and not cfg._saving)
+            self.assertEqual(task_calls, ['10:30', '11:15', '12:00'])
+            self.assertEqual(busy_on_saved, [False, False, False])
+            self.assertEqual(events, ['saved', 'warning'])
+            self.assertTrue(cfg.lbl_pwd_error.isVisible())
+            self.assertIn('keyring bloqueado', cfg.lbl_pwd_error.text())
+            self.assertTrue(cfg.lbl_error.isVisible())
+            self.assertIn('schtasks erro', cfg.lbl_error.text())
+
+        cfg.close()
+
     def test_framing_dialog_render_locks_primary_button_and_cancel_failure_states(self) -> None:
         opened: list[Path] = []
         dlg = FramingDialog(
