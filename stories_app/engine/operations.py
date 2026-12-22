@@ -1,7 +1,9 @@
 """Orquestração de sincronização, publicação confirmada e resolução de tentativas."""
 from __future__ import annotations
 
+import secrets
 import sqlite3
+import stat
 from collections.abc import Callable
 from pathlib import Path
 
@@ -17,6 +19,7 @@ from ..core.publish import (
 )
 from ..core.queries import (
     claim_one,
+    copy_and_sha256,
     current_cycle,
     find_posted_for_day,
     find_stuck_attempt,
@@ -131,32 +134,47 @@ def _resolve_upload_source(
     candidate_identity: dict,
     item: sqlite3.Row,
     video_dir: Path,
+    work_dir: Path,
     probe_fn: Callable[[Path], dict],
-) -> tuple[tuple[Path, str, str | None, str | None, dict | None] | None, dict | None]:
-    """Verifica existência, SHA-256 do original e (se houver) integridade e mídia da cópia enquadrada."""
+) -> tuple[tuple[Path, str, str | None, str | None, dict | None, Path] | None, dict | None]:
+    """Verifica existência, integridade e faz staging pré-claim em passagem única."""
     source = video_dir / item['filename']
-    if not source.is_file():
+    try:
+        src_stat = source.stat()
+    except OSError:
+        src_stat = None
+    if src_stat is None or not stat.S_ISREG(src_stat.st_mode):
         return None, {
             'ok': False,
             'code': 'source_missing',
             'message': 'O arquivo original não está mais no cache local. Atualize a fila.',
         }
-    actual_orig_sha = sha256_file(source)
-    if actual_orig_sha != candidate_identity.get('original_sha256'):
-        return None, {
-            'ok': False,
-            'code': 'source_modified',
-            'message': 'O arquivo foi modificado após a prévia. Atualize e confirme novamente.',
-        }
 
     framed_copy_path_raw = candidate_identity.get('framed_copy_path')
     framed_copy_sha = candidate_identity.get('framed_copy_sha256')
     framing_mode = candidate_identity.get('framing_mode')
-    upload_source = source
-    expected_upload_sha = actual_orig_sha
-    pre_probed_data: dict | None = None
+    expected_orig_sha = candidate_identity.get('original_sha256')
 
     if framed_copy_path_raw or framed_copy_sha or framing_mode:
+        item_keys = set(item.keys())
+        db_size = item['file_size'] if 'file_size' in item_keys else None
+        db_mtime = item['mtime_ns'] if 'mtime_ns' in item_keys else None
+        if (
+            db_size is not None
+            and db_mtime is not None
+            and src_stat.st_size == db_size
+            and src_stat.st_mtime_ns == db_mtime
+        ):
+            actual_orig_sha = item['sha256']
+        else:
+            actual_orig_sha = sha256_file(source)
+        if actual_orig_sha != expected_orig_sha:
+            return None, {
+                'ok': False,
+                'code': 'source_modified',
+                'message': 'O arquivo foi modificado após a prévia. Atualize e confirme novamente.',
+            }
+
         if not framed_copy_path_raw or not framed_copy_sha or framing_mode not in ('fit', 'fill'):
             return None, {
                 'ok': False,
@@ -170,24 +188,48 @@ def _resolve_upload_source(
                 'code': 'framed_copy_missing',
                 'message': 'A cópia enquadrada não existe mais. Gere a cópia novamente antes de enviar.',
             }
-        if sha256_file(framed_path) != framed_copy_sha:
-            return None, {
-                'ok': False,
-                'code': 'framed_copy_modified',
-                'message': 'A cópia enquadrada foi alterada após a geração. Gere e confirme novamente.',
-            }
-        framed_probe_data, framed_issues = _core_media_probe_and_validate(framed_path, probe_fn=probe_fn)
-        if framed_issues:
-            return None, {
-                'ok': False,
-                'code': 'framed_copy_invalid',
-                'message': 'Cópia enquadrada inválida: ' + '; '.join(framed_issues),
-            }
-        upload_source = framed_path
-        expected_upload_sha = framed_copy_sha
-        pre_probed_data = framed_probe_data
 
-    return (upload_source, expected_upload_sha, framed_copy_sha, framing_mode, pre_probed_data), None
+        work_dir.mkdir(parents=True, exist_ok=True)
+        temp_staged = work_dir / f'.staging_{secrets.token_hex(8)}.mp4'
+        try:
+            actual_framed_sha = copy_and_sha256(framed_path, temp_staged)
+            if actual_framed_sha != framed_copy_sha:
+                temp_staged.unlink(missing_ok=True)
+                return None, {
+                    'ok': False,
+                    'code': 'framed_copy_modified',
+                    'message': 'A cópia enquadrada foi alterada após a geração. Gere e confirme novamente.',
+                }
+            framed_probe_data, framed_issues = _core_media_probe_and_validate(framed_path, probe_fn=probe_fn)
+            if framed_issues:
+                temp_staged.unlink(missing_ok=True)
+                return None, {
+                    'ok': False,
+                    'code': 'framed_copy_invalid',
+                    'message': 'Cópia enquadrada inválida: ' + '; '.join(framed_issues),
+                }
+        except Exception:
+            temp_staged.unlink(missing_ok=True)
+            raise
+
+        return (framed_path, framed_copy_sha, framed_copy_sha, framing_mode, framed_probe_data, temp_staged), None
+
+    work_dir.mkdir(parents=True, exist_ok=True)
+    temp_staged = work_dir / f'.staging_{secrets.token_hex(8)}.mp4'
+    try:
+        actual_orig_sha = copy_and_sha256(source, temp_staged)
+        if actual_orig_sha != expected_orig_sha:
+            temp_staged.unlink(missing_ok=True)
+            return None, {
+                'ok': False,
+                'code': 'source_modified',
+                'message': 'O arquivo foi modificado após a prévia. Atualize e confirme novamente.',
+            }
+    except Exception:
+        temp_staged.unlink(missing_ok=True)
+        raise
+
+    return (source, actual_orig_sha, None, None, None, temp_staged), None
 
 
 def _publish_result_to_contract(result: PublishResult) -> dict:
@@ -277,26 +319,34 @@ def publish_confirmed(
             return pre_err
         assert item is not None
 
-        resolved_source, src_err = _resolve_upload_source(candidate_identity, item, vdir, probe_fn)
+        resolved_source, src_err = _resolve_upload_source(candidate_identity, item, vdir, wdir, probe_fn)
         if src_err is not None:
             return src_err
         assert resolved_source is not None
-        upload_source, expected_upload_sha, framed_copy_sha, framing_mode, pre_probed_data = resolved_source
+        upload_source, expected_upload_sha, framed_copy_sha, framing_mode, pre_probed_data, temp_staged = resolved_source
 
-        claim = claim_one(
-            conn,
-            today,
-            scheduled=False,
-            origin='manual',
-            started_at=clk.utc_now_iso(),
-            profile=account,
-            allow_during_pause=allow_during_pause,
-            framed_copy_sha256=framed_copy_sha,
-            framing_mode=framing_mode,
-        )
-        if claim is None:
-            return {'ok': False, 'code': 'not_eligible', 'message': 'Nenhum vídeo elegível para publicar hoje.'}
-        attempt_id, _ = claim
+        try:
+            claim = claim_one(
+                conn,
+                today,
+                scheduled=False,
+                origin='manual',
+                started_at=clk.utc_now_iso(),
+                profile=account,
+                allow_during_pause=allow_during_pause,
+                framed_copy_sha256=framed_copy_sha,
+                framing_mode=framing_mode,
+            )
+            if claim is None:
+                temp_staged.unlink(missing_ok=True)
+                return {'ok': False, 'code': 'not_eligible', 'message': 'Nenhum vídeo elegível para publicar hoje.'}
+            attempt_id, _ = claim
+            staged_path = wdir / f'{attempt_id}.mp4'
+            temp_staged.replace(staged_path)
+        except Exception:
+            temp_staged.unlink(missing_ok=True)
+            raise
+
         thumb_out = (thumb_dir / f'{attempt_id}.jpg') if thumb_dir else None
         result = execute_staged_publish(
             conn,
@@ -312,6 +362,7 @@ def publish_confirmed(
             local_now_fn=clk.local_now,
             probe_fn=probe_fn,
             pre_probed_data=pre_probed_data,
+            pre_staged_path=staged_path,
             thumbnail_fn=_resolve_make_thumbnail_fn(cfg),
             uploader=uploader,
             cl_factory=cl_factory,

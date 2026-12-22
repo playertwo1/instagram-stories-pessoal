@@ -67,7 +67,9 @@ def _resolve_local_now_fn(config: RuntimeConfig | None = None) -> Callable[[], d
 def _resolve_media_probe_fn() -> Callable[[Path], dict]:
     stories_mod = _loaded_stories_module()
     if stories_mod is not None:
-        return stories_mod.media_probe
+        default_probe = getattr(stories_mod, '_DEFAULT_MEDIA_PROBE', None)
+        if stories_mod.media_probe is not default_probe:
+            return stories_mod.media_probe
     return _core_media_probe
 
 
