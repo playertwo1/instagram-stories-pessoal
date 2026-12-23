@@ -45,12 +45,41 @@ $env:QT_QPA_PLATFORM = "offscreen"
 
 `scripts/build_release.ps1` requires `.venv\Scripts\python.exe` with `requirements.txt`, `requirements-ui.txt`, and `requirements-build.txt` installed.
 
-```powershell
-pwsh -File scripts/build_release.ps1 -SkipTests
-```
+When `-Version` is omitted, the script derives the version dynamically from Git metadata (`git describe --tags --exact-match`, falling back to `git describe --tags --always --dirty`, and finally `dev` if Git metadata is unavailable). Only alphanumeric characters, `.`, `_`, and `-` (without `..`) are accepted.
+
+- **Build using automatic Git-derived version:**
+  ```powershell
+  pwsh -File scripts/build_release.ps1 -SkipTests
+  ```
+
+- **Build with an explicit release version:**
+  ```powershell
+  pwsh -File scripts/build_release.ps1 -Version v2.2.0 -SkipTests
+  ```
 
 This generates and packages the following artifacts in `release_dist\`:
 - `release_dist\StoriesPessoal.exe`
 - `release_dist\StoriesPessoal-CLI.exe`
 - `release_dist\StoriesPessoal-<Version>-Windows-x64.zip`
 - `release_dist\SHA256SUMS.txt`
+
+#### Verifying Release Artifacts Locally
+
+Verify local SHA-256 checksums against `release_dist\SHA256SUMS.txt`:
+
+```powershell
+Get-Content release_dist\SHA256SUMS.txt | ForEach-Object {
+  $expected, $name = $_ -split '\s+', 2
+  $actual = (Get-FileHash (Join-Path 'release_dist' $name) -Algorithm SHA256).Hash.ToLower()
+  if ($actual -ne $expected) { throw "Checksum mismatch for $name" }
+  Write-Host "OK: $name"
+}
+```
+
+For assets downloaded from an official GitHub Release published by `.github/workflows/release.yml`, verify the SLSA build provenance attestation with GitHub CLI:
+
+```bash
+gh attestation verify StoriesPessoal.exe --repo playertwo1/instagram-stories-pessoal
+gh attestation verify StoriesPessoal-CLI.exe --repo playertwo1/instagram-stories-pessoal
+gh attestation verify StoriesPessoal-<Version>-Windows-x64.zip --repo playertwo1/instagram-stories-pessoal
+```
