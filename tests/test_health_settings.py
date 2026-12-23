@@ -440,7 +440,7 @@ class SettingsUiTests(unittest.TestCase):
                 self.app.processEvents()
             self.assertEqual(svc.settings()['POST_TIME'], '07:45')
             cfg.ed_pwd.setText('senha-ficticia')
-            cfg._save_password()
+            cfg._save()
             cfg.wait()
             self.app.processEvents()
             self.assertTrue(svc.has_password())
@@ -592,3 +592,75 @@ class ScheduledResultNotificationTests(unittest.TestCase):
         self.assertEqual(t.pending_notification(snap)['kind'], 'empty_queue')
         self.assertEqual(t.pending_notification(snap)['kind'], 'scheduled_posted')
         self.assertIsNone(t.pending_notification(snap))
+
+
+class ParallelDiagnosticsTests(unittest.TestCase):
+    def test_password_missing_fix_references_unified_save_button(self):
+        with tempfile.TemporaryDirectory() as d:
+            svc = _svc(Path(d))
+            svc.save({'IG_USERNAME': 'conta_demo', 'DRIVE_ENABLED': 'false', 'DRIVE_REMOTE': '', 'POST_TIME': '09:00', 'TIMEZONE': 'America/Sao_Paulo'})
+            by_id = {c.id: c for c in svc.offline()}
+            self.assertEqual(by_id['password'].status, health.FAIL)
+            self.assertIn('Salvar configuração', by_id['password'].fix)
+            self.assertNotIn('Guardar senha no Windows', by_id['password'].fix)
+
+    def test_run_all_executes_checks_concurrently_and_preserves_order(self):
+        import threading
+        import time
+
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            vdir = tmp / 'cache'
+            vdir.mkdir(parents=True, exist_ok=True)
+            (vdir / 'a.mp4').write_bytes(b'00')
+            svc = _svc(tmp)
+            svc.save({'IG_USERNAME': 'conta_demo', 'DRIVE_ENABLED': 'true', 'DRIVE_REMOTE': 'gdrive:stories', 'POST_TIME': '09:00', 'TIMEZONE': 'America/Sao_Paulo'})
+            svc.save_password('segredo', username='conta_demo')
+
+            delay = 0.08
+            lock = threading.Lock()
+            active_now = 0
+            max_concurrent = 0
+
+            def _track_work(fn):
+                nonlocal active_now, max_concurrent
+                with lock:
+                    active_now += 1
+                    max_concurrent = max(max_concurrent, active_now)
+                try:
+                    time.sleep(delay)
+                    return fn()
+                finally:
+                    with lock:
+                        active_now -= 1
+
+            def fake_run(cmd, **_kw):
+                import subprocess
+                return _track_work(lambda: subprocess.CompletedProcess(cmd, 0, 'ok', ''))
+
+            def fake_sched():
+                return _track_work(lambda: {'supported': True, 'exists': True, 'enabled': True, 'last_result': 0})
+
+            def fake_db_check(db_path, *, deep=False):
+                return _track_work(lambda: health.CheckResult('db', 'Histórico local', health.OK, 'OK', ''))
+
+            svc.runner = fake_run
+            svc.schedule_inspector = fake_sched
+            with unittest.mock.patch.object(health, '_db_check', side_effect=fake_db_check):
+                t0 = time.perf_counter()
+                results = svc.run_all()
+                elapsed = time.perf_counter() - t0
+
+            ids = [c.id for c in results]
+            # Deterministic order: offline checks followed by active checks + deep db
+            self.assertEqual(
+                ids,
+                ['env', 'ig_username', 'post_time', 'timezone', 'drive_remote',
+                 'bin_ffmpeg', 'bin_ffprobe', 'bin_rclone', 'deps', 'dir_cache',
+                 'dir_state', 'password', 'session', 'db', 'media', 'schedule',
+                 'run_ffmpeg', 'run_ffprobe', 'probe_sample', 'drive_list', 'db'],
+            )
+            # Concurrent overlap across the independent I/O checks
+            self.assertGreaterEqual(max_concurrent, 3)
+            # 6+ delayed checks serially would take >= 6 * delay (0.48s); parallel completes much faster
+            self.assertLess(elapsed, delay * 5)

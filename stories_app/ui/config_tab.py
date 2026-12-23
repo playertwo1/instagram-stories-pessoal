@@ -29,6 +29,7 @@ from .workers import CallableWorker, WorkerPool
 
 class ConfigTab(QWidget):
     saved = Signal()
+    dirty_changed = Signal(bool)
 
     def __init__(
         self,
@@ -51,8 +52,12 @@ class ConfigTab(QWidget):
         self._session_saved_password_users: set[str] = set()
         self._request_seq: int = 0
         self._saving: bool = False
+        self._loading: bool = False
+        self._initial_load_done: bool = False
+        self._last_dirty: bool = False
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(8)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         body = QWidget()
@@ -60,18 +65,46 @@ class ConfigTab(QWidget):
         outer.setContentsMargins(4, 8, 4, 8)
         outer.setSpacing(8)
         scroll.setWidget(body)
-        root.addWidget(scroll)
+        root.addWidget(scroll, 1)
 
-        card = QFrame()
-        card.setObjectName('Card')
-        form = QFormLayout(card)
-        form.setContentsMargins(18, 16, 18, 16)
-        form.setSpacing(12)
-        form.setVerticalSpacing(14)
+        account_card = QFrame()
+        account_card.setObjectName('Card')
+        account_form = QFormLayout(account_card)
+        account_form.setContentsMargins(18, 16, 18, 16)
+        account_form.setSpacing(12)
+        account_form.setVerticalSpacing(12)
 
         self.ed_user = QLineEdit()
         self.ed_user.setAccessibleName('Usuário do Instagram, sem arroba')
         self.ed_user.setPlaceholderText('seu_usuario (sem @)')
+        self.lbl_pwd = QLabel('')
+        self.lbl_pwd.setWordWrap(True)
+        self.ed_pwd = QLineEdit()
+        self.ed_pwd.setEchoMode(QLineEdit.EchoMode.Password)
+        self.ed_pwd.setAccessibleName('Senha do Instagram')
+        self.ed_pwd.setPlaceholderText('Digite para guardar ou trocar junto com a configuração')
+        self.lbl_pwd_error = QLabel('')
+        self.lbl_pwd_error.setWordWrap(True)
+        self.lbl_pwd_error.setStyleSheet(f'color: {PALETTE["danger"]}; font-weight: 600;')
+        self.lbl_pwd_error.setVisible(False)
+        note = QLabel('A senha vai direto para o Gerenciador de Credenciais do Windows. '
+                      'Ela não é salva nos arquivos de configuração nem aparece depois.')
+        note.setObjectName('Muted')
+        note.setWordWrap(True)
+
+        account_form.addRow('Usuário do Instagram', self.ed_user)
+        account_form.addRow('Senha', self.lbl_pwd)
+        account_form.addRow('', self.ed_pwd)
+        account_form.addRow('', self.lbl_pwd_error)
+        account_form.addRow('', note)
+
+        schedule_card = QFrame()
+        schedule_card.setObjectName('Card')
+        form = QFormLayout(schedule_card)
+        form.setContentsMargins(18, 16, 18, 16)
+        form.setSpacing(12)
+        form.setVerticalSpacing(14)
+
         self.chk_drive = QCheckBox('Sincronizar vídeos do Google Drive (somente leitura)')
         self.ed_remote = QLineEdit()
         self.ed_remote.setAccessibleName('Pasta sincronizada no Google Drive')
@@ -83,7 +116,6 @@ class ConfigTab(QWidget):
         self.cmb_tz.setAccessibleName('Fuso horário')
         self._populate_timezones()
 
-        form.addRow('Usuário do Instagram', self.ed_user)
         form.addRow('', self.chk_drive)
         form.addRow('Pasta no Drive', self.ed_remote)
         form.addRow('Horário diário', self.ed_time)
@@ -93,75 +125,50 @@ class ConfigTab(QWidget):
         self.lbl_error.setWordWrap(True)
         self.lbl_error.setStyleSheet(f'color: {PALETTE["danger"]}; font-weight: 600;')
         self.lbl_error.setVisible(False)
-        form.addRow('', self.lbl_error)
 
         self.lbl_feedback = QLabel('')
         self.lbl_feedback.setWordWrap(True)
         self.lbl_feedback.setStyleSheet(f'color: {PALETTE["success"]}; font-weight: 600;')
         self.lbl_feedback.setVisible(False)
-        form.addRow('', self.lbl_feedback)
-
-        row = QHBoxLayout()
-        self.btn_save = QPushButton('Salvar configuração')
-        self.btn_save.setObjectName('PrimaryButton')
-        self.btn_revert = QPushButton('Descartar alterações')
-        row.addWidget(self.btn_save)
-        row.addWidget(self.btn_revert)
-        row.addStretch(1)
-        form.addRow('', row)
 
         self.progress_bar = AsyncProgressBar()
         self.save_progress_box = self.progress_bar
         self.lbl_save_status = self.progress_bar.lbl_status
         self.save_progress = self.progress_bar.progress
-        form.addRow('', self.progress_bar)
 
-        pwd_card = QFrame()
-        pwd_card.setObjectName('Card')
-        pwd = QFormLayout(pwd_card)
-        pwd.setContentsMargins(18, 16, 18, 16)
-        pwd.setVerticalSpacing(12)
-        self.lbl_pwd = QLabel('')
-        self.lbl_pwd.setWordWrap(True)
-        self.ed_pwd = QLineEdit()
-        self.ed_pwd.setEchoMode(QLineEdit.EchoMode.Password)
-        self.ed_pwd.setAccessibleName('Senha do Instagram')
-        self.ed_pwd.setPlaceholderText('Digite para guardar ou trocar (pode salvar junto acima)')
-        self.btn_pwd = QPushButton('Guardar senha no Windows')
-        self.lbl_pwd_error = QLabel('')
-        self.lbl_pwd_error.setWordWrap(True)
-        self.lbl_pwd_error.setStyleSheet(f'color: {PALETTE["danger"]}; font-weight: 600;')
-        self.lbl_pwd_error.setVisible(False)
-        self.lbl_pwd_feedback = QLabel('')
-        self.lbl_pwd_feedback.setWordWrap(True)
-        self.lbl_pwd_feedback.setStyleSheet(f'color: {PALETTE["success"]}; font-weight: 600;')
-        self.lbl_pwd_feedback.setVisible(False)
-        pwd.addRow('Senha', self.lbl_pwd)
-        pwd.addRow('', self.ed_pwd)
-        pwd.addRow('', self.btn_pwd)
-        pwd.addRow('', self.lbl_pwd_error)
-        pwd.addRow('', self.lbl_pwd_feedback)
-        note = QLabel('A senha vai direto para o Gerenciador de Credenciais do Windows. '
-                      'Ela não é salva nos arquivos de configuração nem aparece depois.')
-        note.setObjectName('Muted')
-        note.setWordWrap(True)
-        pwd.addRow('', note)
-
-        outer.addWidget(self._group_title('Instagram e envio'))
-        outer.addWidget(card)
-        outer.addWidget(self._group_title('Senha'))
-        outer.addWidget(pwd_card)
+        outer.addWidget(self._group_title('Conta do Instagram'))
+        outer.addWidget(account_card)
+        outer.addWidget(self._group_title('Envio e agendamento'))
+        outer.addWidget(schedule_card)
+        outer.addWidget(self.lbl_error)
+        outer.addWidget(self.lbl_feedback)
+        outer.addWidget(self.progress_bar)
         outer.addStretch(1)
+
+        action_bar = QFrame()
+        action_bar.setObjectName('Card')
+        bar_lay = QHBoxLayout(action_bar)
+        bar_lay.setContentsMargins(16, 10, 16, 10)
+        bar_lay.setSpacing(10)
+        self.lbl_dirty_status = QLabel('')
+        self.lbl_dirty_status.setObjectName('Muted')
+        self.lbl_dirty_status.setWordWrap(True)
+        self.btn_revert = QPushButton('Descartar alterações')
+        self.btn_save = QPushButton('Salvar configuração')
+        self.btn_save.setObjectName('PrimaryButton')
+        bar_lay.addWidget(self.lbl_dirty_status, 1)
+        bar_lay.addWidget(self.btn_revert)
+        bar_lay.addWidget(self.btn_save)
+        root.addWidget(action_bar)
 
         for w in (self.ed_user, self.ed_remote, self.ed_time, self.cmb_tz, self.ed_pwd):
             w.setMinimumHeight(36)
-        for b in (self.btn_save, self.btn_revert, self.btn_pwd):
+        for b in (self.btn_save, self.btn_revert):
             b.setMinimumHeight(38)
 
         self._apply_loaded_settings(self._cached_settings)
         self.btn_save.clicked.connect(self.save)
         self.btn_revert.clicked.connect(self._revert)
-        self.btn_pwd.clicked.connect(self._save_password)
         self.ed_user.textChanged.connect(self._on_user_text_changed)
         self.chk_drive.toggled.connect(self._on_drive_toggled)
         self.ed_remote.textChanged.connect(self._on_form_changed)
@@ -244,8 +251,6 @@ class ConfigTab(QWidget):
         self.lbl_feedback.setVisible(False)
         self.lbl_pwd_error.setText('')
         self.lbl_pwd_error.setVisible(False)
-        self.lbl_pwd_feedback.setText('')
-        self.lbl_pwd_feedback.setVisible(False)
         self._initial_values = self._values()
         self._update_controls_state()
 
@@ -253,6 +258,10 @@ class ConfigTab(QWidget):
         if self._saving:
             return
         req_id = self._next_request_id()
+        if not self._initial_load_done:
+            self._loading = True
+            self.progress_bar.start('Carregando configuração…', cancellable=False)
+            self._update_controls_state()
 
         def _do_load() -> tuple[dict[str, str], bool]:
             s = self.service.settings()
@@ -266,7 +275,7 @@ class ConfigTab(QWidget):
         )
 
     def _revert(self) -> None:
-        if self._saving:
+        if self._saving or self._loading:
             return
         self.ed_pwd.clear()
         self._show_error('')
@@ -276,9 +285,16 @@ class ConfigTab(QWidget):
         self.load()
 
     def _on_load_done(self, req_id: int, result: object) -> None:
-        if req_id != self._request_seq:
+        was_initial = not self._initial_load_done
+        if was_initial:
+            self._initial_load_done = True
+            self._loading = False
+            self.progress_bar.stop()
+        if req_id != self._request_seq and not was_initial:
             return
         if not isinstance(result, tuple) or len(result) != 2:
+            if was_initial:
+                self._update_controls_state()
             return
         s, has_pwd = result
         self._cached_settings = dict(s)
@@ -293,7 +309,13 @@ class ConfigTab(QWidget):
         self._apply_loaded_settings(self._cached_settings)
 
     def _on_load_failed(self, req_id: int, detail: str) -> None:
-        if req_id != self._request_seq:
+        was_initial = not self._initial_load_done
+        if was_initial:
+            self._initial_load_done = True
+            self._loading = False
+            self.progress_bar.stop()
+            self._update_controls_state()
+        if req_id != self._request_seq and not was_initial:
             return
         self._show_error(f'Não foi possível carregar configuração: {detail}')
 
@@ -309,6 +331,9 @@ class ConfigTab(QWidget):
     def _is_dirty(self) -> bool:
         return self._values() != self._initial_values or bool(self.ed_pwd.text())
 
+    def has_unsaved_changes(self) -> bool:
+        return self._is_dirty()
+
     def _on_form_changed(self, *_args: object) -> None:
         self._mark_user_edited()
         self._update_controls_state()
@@ -317,17 +342,21 @@ class ConfigTab(QWidget):
         self._update_controls_state()
 
     def _update_controls_state(self) -> None:
-        busy = self.controller.is_busy
+        locked = self.controller.is_busy or self._loading
         dirty = self._is_dirty()
-        self.ed_user.setEnabled(not busy)
-        self.chk_drive.setEnabled(not busy)
-        self.ed_remote.setEnabled((not busy) and self.chk_drive.isChecked())
-        self.ed_time.setEnabled(not busy)
-        self.cmb_tz.setEnabled(not busy)
-        self.ed_pwd.setEnabled(not busy)
-        self.btn_save.setEnabled((not busy) and dirty)
-        self.btn_revert.setEnabled((not busy) and dirty)
+        self.ed_user.setEnabled(not locked)
+        self.chk_drive.setEnabled(not locked)
+        self.ed_remote.setEnabled((not locked) and self.chk_drive.isChecked())
+        self.ed_time.setEnabled(not locked)
+        self.cmb_tz.setEnabled(not locked)
+        self.ed_pwd.setEnabled(not locked)
+        self.btn_save.setEnabled((not locked) and dirty)
+        self.btn_revert.setEnabled((not locked) and dirty)
+        self.lbl_dirty_status.setText('Você tem alterações não salvas' if dirty else '')
         self._refresh_password_label()
+        if dirty != self._last_dirty:
+            self._last_dirty = dirty
+            self.dirty_changed.emit(dirty)
 
     def _show_error(self, message: str) -> None:
         self.lbl_error.setText(message)
@@ -342,14 +371,11 @@ class ConfigTab(QWidget):
         self.lbl_feedback.setVisible(bool(message))
 
     def _refresh_password_label(self) -> None:
-        busy = self.controller.is_busy
+        locked = self.controller.is_busy or self._loading
         saved_user = self._cached_settings.get('IG_USERNAME', '')
         typed_user = self.ed_user.text().strip().lstrip('@')
         effective_user = typed_user or saved_user
-        self.ed_pwd.setEnabled(not busy)
-        self.btn_pwd.setEnabled(
-            (not busy) and bool(effective_user) and (not self._saving) and bool(self.ed_pwd.text())
-        )
+        self.ed_pwd.setEnabled(not locked)
         if not effective_user:
             self.lbl_pwd.setText('Informe o usuário e a senha para salvar tudo junto.')
             return
@@ -358,7 +384,7 @@ class ConfigTab(QWidget):
         elif effective_user in self._session_saved_password_users:
             self.lbl_pwd.setText(
                 f'Guardada no cofre do Windows para @{effective_user}. '
-                'Salve a configuração acima para usar este usuário.'
+                'Clique em Salvar configuração para usar este usuário.'
             )
         else:
             self.lbl_pwd.setText('Ainda não guardada no cofre do Windows.')
@@ -378,7 +404,7 @@ class ConfigTab(QWidget):
         self._save()
 
     def _save(self) -> None:
-        if self._saving or self.controller.is_busy:
+        if self._saving or self._loading or self.controller.is_busy:
             return
         from ..settings_store import normalize, validate
 
@@ -541,63 +567,3 @@ class ConfigTab(QWidget):
 
     def wait(self) -> None:
         self._worker_pool.wait_all()
-
-    def _save_password(self) -> None:
-        if self._saving or self.controller.is_busy:
-            return
-        password = self.ed_pwd.text()
-        if not password:
-            return
-        self._show_feedback('')
-        self._show_error('')
-        self._show_pwd_error('')
-        self.lbl_pwd_feedback.setText('')
-        self.lbl_pwd_feedback.setVisible(False)
-        typed_user = self.ed_user.text().strip().lstrip('@')
-        cached_user = self._cached_settings.get('IG_USERNAME', '')
-        req_id = self._next_request_id()
-        self._set_saving(True, 'Guardando senha no cofre do Windows…')
-
-        def _do_save_password() -> dict[str, object]:
-            saved_user = cached_user or self.service.settings()['IG_USERNAME']
-            target_user = typed_user or saved_user
-            had_password = self.service.has_password(username=target_user)
-            self.service.save_password(password, username=target_user)
-            return {
-                'saved_user': saved_user,
-                'target_user': target_user,
-                'had_password': had_password,
-            }
-
-        self._start_worker(
-            _do_save_password,
-            functools.partial(self._on_save_password_done, req_id),
-            functools.partial(self._on_save_password_failed, req_id),
-        )
-
-    def _on_save_password_done(self, _req_id: int, result: object) -> None:
-        if not isinstance(result, dict):
-            self._set_saving(False)
-            return
-        saved_user = str(result.get('saved_user') or '')
-        target_user = str(result.get('target_user') or '')
-        had_password = bool(result.get('had_password'))
-        if saved_user and not self._cached_settings.get('IG_USERNAME'):
-            self._cached_settings['IG_USERNAME'] = saved_user
-        if target_user:
-            self._session_saved_password_users.add(target_user)
-        if saved_user and target_user == saved_user:
-            self._cached_has_password = True
-        self.ed_pwd.clear()
-        self._set_saving(False)
-        pwd_msg = 'Senha atualizada no cofre do Windows.' if had_password else 'Senha guardada no cofre do Windows.'
-        self.controller.notify_feedback(pwd_msg)
-        if not self._has_shared_controller:
-            self.lbl_pwd_feedback.setText(pwd_msg)
-            self.lbl_pwd_feedback.setVisible(True)
-        self.saved.emit()
-
-    def _on_save_password_failed(self, _req_id: int, detail: str) -> None:
-        self._set_saving(False)
-        self.lbl_pwd_feedback.setVisible(False)
-        self._show_pwd_error(f'Não foi possível guardar a senha: {detail}')

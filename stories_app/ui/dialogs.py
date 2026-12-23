@@ -5,7 +5,7 @@ import threading
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
 
-from PySide6.QtCore import QDate, QObject, Qt, QThread, Signal
+from PySide6.QtCore import QDate, QLocale, QObject, Qt, QThread, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -143,23 +143,26 @@ class PauseDialog(QDialog):
         layout.addWidget(title)
 
         self.prompt_lbl = QLabel(f'Voltar a publicar a partir de (início do dia em {self._timezone_label}):')
-        layout.addWidget(self.prompt_lbl)
         self.date_edit = QDateEdit()
         self.date_edit.setCalendarPopup(True)
         self.date_edit.setDisplayFormat('dd/MM/yyyy')
+        self.date_edit.setLocale(QLocale(QLocale.Language.Portuguese, QLocale.Country.Brazil))
+        self.date_edit.setAccessibleName('Voltar a publicar a partir da data, formato dd/MM/aaaa')
+        self.prompt_lbl.setBuddy(self.date_edit)
         tomorrow = now_local.date() + timedelta(days=1)
-        self.date_edit.setMinimumDate(QDate(tomorrow.year, tomorrow.month, tomorrow.day))
-        self.date_edit.setDate(QDate(tomorrow.year, tomorrow.month, tomorrow.day))
-        layout.addWidget(self.date_edit)
+        q_tomorrow = QDate(tomorrow.year, tomorrow.month, tomorrow.day)
+        self.date_edit.setMinimumDate(q_tomorrow)
+        self.date_edit.setDate(q_tomorrow)
 
         self.preview_lbl = QLabel('')
         self.preview_lbl.setObjectName('Muted')
-        layout.addWidget(self.preview_lbl)
-
         keep_lbl = QLabel('A fila mantém a mesma ordem; dias pulados não serão repostos em lote.')
         keep_lbl.setStyleSheet(f'color: {PALETTE["success"]};')
-        keep_lbl.setWordWrap(True)
-        layout.addWidget(keep_lbl)
+        for lbl in (self.prompt_lbl, self.preview_lbl, keep_lbl):
+            lbl.setWordWrap(True)
+            lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        for widget in (self.prompt_lbl, self.date_edit, self.preview_lbl, keep_lbl):
+            layout.addWidget(widget)
 
         btns = QHBoxLayout()
         btns.addStretch(1)
@@ -205,12 +208,13 @@ class ResolveAttemptDialog(QDialog):
         badge = make_badge('NÃO FOI POSSÍVEL CONFIRMAR', PALETTE['attention'], PALETTE['attention_bg'])
         layout.addWidget(badge, 0, Qt.AlignmentFlag.AlignLeft)
 
-        info = QLabel(
+        self.info_lbl = QLabel(
             f'{attempt["filename"]}\n'
             f'Data: {attempt.get("local_day", "")} {attempt.get("started_hhmm") or ""} · Origem: {attempt.get("origin_label", "Legado")}'
         )
-        info.setWordWrap(True)
-        layout.addWidget(info)
+        self.info_lbl.setWordWrap(True)
+        self.info_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        layout.addWidget(self.info_lbl)
 
         guide = QLabel(
             'Confira na conta correta no aplicativo oficial do Instagram se este Story apareceu.\n'
@@ -218,21 +222,24 @@ class ResolveAttemptDialog(QDialog):
         )
         guide.setObjectName('Muted')
         guide.setWordWrap(True)
+        guide.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         layout.addWidget(guide)
 
-        btns = QHBoxLayout()
-        btn_yes = QPushButton('Confirmar que apareceu')
-        btn_yes.setObjectName('PrimaryButton')
-        btn_no = QPushButton('Confirmar que NÃO apareceu')
-        btn_close = QPushButton('Fechar sem resolver')
-        btns.addWidget(btn_yes)
-        btns.addWidget(btn_no)
-        btns.addWidget(btn_close)
+        btns = QVBoxLayout()
+        btns.setSpacing(8)
+        self.btn_yes = QPushButton('Confirmar que apareceu')
+        self.btn_yes.setObjectName('PrimaryButton')
+        self.btn_no = QPushButton('Confirmar que NÃO apareceu')
+        divider = QFrame()
+        divider.setObjectName('Hairline')
+        self.btn_close = QPushButton('Fechar sem resolver')
+        for b in (self.btn_yes, self.btn_no, divider, self.btn_close):
+            btns.addWidget(b)
         layout.addLayout(btns)
 
-        btn_yes.clicked.connect(lambda: self._finish('posted'))
-        btn_no.clicked.connect(lambda: self._finish('not-posted'))
-        btn_close.clicked.connect(self.reject)
+        self.btn_yes.clicked.connect(lambda: self._finish('posted'))
+        self.btn_no.clicked.connect(lambda: self._finish('not-posted'))
+        self.btn_close.clicked.connect(self.reject)
 
     def _finish(self, res: str) -> None:
         self.chosen_resolution = res

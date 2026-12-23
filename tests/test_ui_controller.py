@@ -215,7 +215,6 @@ class UiControllerTests(unittest.TestCase):
                 win.config_tab.ed_pwd,
                 win.config_tab.btn_save,
                 win.config_tab.btn_revert,
-                win.config_tab.btn_pwd,
                 win.diag_tab.btn_run,
                 win.diag_tab.btn_login,
             ):
@@ -232,14 +231,14 @@ class UiControllerTests(unittest.TestCase):
             # 2) Job iniciado na DiagnosticsTab bloqueia MainWindow, bandeja e ConfigTab
             diag_entered = threading.Event()
             diag_release = threading.Event()
-            orig_active = win.diag_tab.service.active
+            orig_run_all = win.diag_tab.service.run_all
 
-            def gated_active():
+            def gated_run_all():
                 diag_entered.set()
                 diag_release.wait(timeout=5)
-                return orig_active()
+                return orig_run_all()
 
-            with patch.object(win.diag_tab.service, 'active', side_effect=gated_active):
+            with patch.object(win.diag_tab.service, 'run_all', side_effect=gated_run_all):
                 win.diag_tab.run_all()
                 self.assertTrue(diag_entered.wait(timeout=3))
                 self.app.processEvents()
@@ -392,10 +391,9 @@ class UiControllerTests(unittest.TestCase):
             self.assertFalse(win.config_tab.lbl_feedback.isVisible())
 
             win.config_tab.ed_pwd.setText('nova-senha')
-            win.config_tab._save_password()
+            win.config_tab._save()
             self._pump_until(lambda: not win._busy)
             self.assertTrue(win.banners.feedback_banner.isVisible())
-            self.assertFalse(win.config_tab.lbl_pwd_feedback.isVisible())
             self.assertFalse(win.config_tab.lbl_feedback.isVisible())
 
             info_mock.assert_not_called()
@@ -550,15 +548,15 @@ class UiControllerTests(unittest.TestCase):
             win.banners.feedback_banner.btn_dismiss.click()
             cfg.ed_user.setText('conta_pendente')
             cfg.ed_pwd.setText('senha-segura')
-            self.assertTrue(cfg.btn_pwd.isEnabled())
-            cfg._save_password()
+            self.assertTrue(cfg.btn_save.isEnabled())
+            cfg._save()
             self._pump_until(lambda: not win._busy and not cfg._saving)
             self.assertTrue(win.banners.feedback_banner.isVisible())
-            self.assertIn('cofre do Windows', win.banners.feedback_banner.lbl_message.text())
-            self.assertFalse(cfg.lbl_pwd_feedback.isVisible())
+            self.assertIn('senha salvas', win.banners.feedback_banner.lbl_message.text().lower())
+            self.assertFalse(cfg.lbl_feedback.isVisible())
             self.assertNotEqual(cfg.lbl_pwd.text(), 'Ainda não guardada no cofre do Windows.')
             self.assertIn('Guardada no cofre do Windows', cfg.lbl_pwd.text())
-            self.assertFalse(cfg.btn_pwd.isEnabled())
+            self.assertFalse(cfg.btn_save.isEnabled())
 
     def test_config_saved_releases_busy_lock_and_runs_offline_diagnostics(self) -> None:
         with (

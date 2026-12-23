@@ -5,14 +5,15 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, Qt, QThread, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
+from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
     QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QRadioButton,
@@ -23,109 +24,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from stories_app.framing import FramedCopyResult, compute_crop_rect, render_framed_copy
+from stories_app.framing import FramedCopyResult, render_framed_copy
+from stories_app.sanitizer import sanitize_text
+from stories_app.ui.framing_preview import FramingPreviewWidget as FramingPreviewWidget
 from stories_app.ui.theme import PALETTE
-
-
-class FramingPreviewWidget(QWidget):
-    """Canvas de prévia 9:16 que desenha Encaixar ou Preencher com limites de recorte."""
-
-    def __init__(self, pixmap: QPixmap | None, src_w: int, src_h: int, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._pixmap = pixmap
-        self._src_w = max(1, src_w)
-        self._src_h = max(1, src_h)
-        self._mode = 'fit'
-        self._offset = 0.0
-        self.setMinimumSize(216, 384)
-        self.setAccessibleName('Prévia de enquadramento 9 por 16')
-
-    def set_framing(self, mode: str, offset: float) -> None:
-        self._mode = mode
-        self._offset = max(-1.0, min(1.0, float(offset)))
-        self.update()
-
-    def set_pixmap(self, pixmap: QPixmap | None, src_w: int | None = None, src_h: int | None = None) -> None:
-        self._pixmap = pixmap
-        if src_w and src_h:
-            self._src_w = src_w
-            self._src_h = src_h
-        self.update()
-
-    def paintEvent(self, event) -> None:
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-
-        w, h = self.width(), self.height()
-        target_ratio = 9 / 16
-        src_ratio = self._src_w / self._src_h
-        margin = 56 if (self._mode == 'fill' and src_ratio > target_ratio and w >= 200) else 16
-        avail_w = max(72, w - margin)
-        avail_h = max(128, h - 16)
-        if avail_w / avail_h > target_ratio:
-            frame_h = avail_h
-            frame_w = int(frame_h * target_ratio)
-        else:
-            frame_w = avail_w
-            frame_h = int(frame_w / target_ratio)
-        fx = (w - frame_w) / 2
-        fy = (h - frame_h) / 2
-        frame_rect = QRectF(fx, fy, frame_w, frame_h)
-
-        p.fillRect(self.rect(), QColor(PALETTE['bg']))
-        p.setBrush(QColor(PALETTE['preview_canvas']))
-        p.setPen(QPen(QColor(PALETTE['border']), 2))
-        p.drawRoundedRect(frame_rect, 10, 10)
-
-        if self._pixmap and not self._pixmap.isNull():
-            if self._mode == 'fit':
-                p.save()
-                p.setClipRect(frame_rect.adjusted(2, 2, -2, -2))
-                if src_ratio > target_ratio:
-                    draw_w = float(frame_w)
-                    draw_h = draw_w / src_ratio
-                else:
-                    draw_h = float(frame_h)
-                    draw_w = draw_h * src_ratio
-                dx = fx + (frame_w - draw_w) / 2
-                dy = fy + (frame_h - draw_h) / 2
-                p.drawPixmap(QRectF(dx, dy, draw_w, draw_h), self._pixmap, QRectF(self._pixmap.rect()))
-                p.restore()
-            else:
-                info = compute_crop_rect(self._src_w, self._src_h, 'fill', self._offset)
-                if src_ratio > target_ratio:
-                    draw_h = float(frame_h)
-                    draw_w = draw_h * src_ratio
-                    dx = fx - info['crop_x'] * draw_w
-                    dy = fy
-                else:
-                    draw_w = float(frame_w)
-                    draw_h = draw_w / src_ratio
-                    dx = fx
-                    dy = fy - info['crop_y'] * draw_h
-                full_rect = QRectF(dx, dy, draw_w, draw_h)
-                # Desenha a área que será cortada fora do quadro 9:16 com opacidade reduzida.
-                p.save()
-                p.setClipRect(self.rect().adjusted(4, 4, -4, -4))
-                p.setOpacity(0.28)
-                p.drawPixmap(full_rect, self._pixmap, QRectF(self._pixmap.rect()))
-                p.restore()
-                # Desenha o recorte ativo 9:16 dentro dos limites do Story.
-                p.save()
-                p.setClipRect(frame_rect.adjusted(2, 2, -2, -2))
-                p.drawPixmap(full_rect, self._pixmap, QRectF(self._pixmap.rect()))
-                p.restore()
-        else:
-            p.setPen(QColor(PALETTE['text_secondary']))
-            p.drawText(frame_rect, Qt.AlignmentFlag.AlignCenter, 'Prévia local\n9:16')
-
-        # Moldura destacando o limite 9:16 do Story
-        pen = QPen(QColor(PALETTE['primary']), 2, Qt.PenStyle.DashLine)
-        p.setPen(pen)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(frame_rect.adjusted(1, 1, -1, -1), 10, 10)
-        p.end()
 
 
 class _RenderWorker(QThread):
@@ -179,6 +81,9 @@ class FramingDialog(QDialog):
         *,
         out_dir: Path | None = None,
         open_video_fn: Callable[[Path], None] | None = None,
+        initial_copy: FramedCopyResult | None = None,
+        preview_error: str | None = None,
+        reload_preview_fn: Callable[[], tuple[QPixmap | None, str | None]] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -188,19 +93,35 @@ class FramingDialog(QDialog):
         self.original_sha256 = original_sha256
         self.out_dir = out_dir
         self.open_video_fn = open_video_fn
+        self._reload_preview_fn = reload_preview_fn
+        self._src_w = max(1, int(media_check.get('width') or 16))
+        self._src_h = max(1, int(media_check.get('height') or 9))
+        self._initial_copy = (
+            initial_copy
+            if (initial_copy is not None and initial_copy.original_sha256 == original_sha256)
+            else None
+        )
         self.result_copy: FramedCopyResult | None = None
+        self._unapplied_render = False
+        self._closing_confirmed = False
         self._cancel_event: threading.Event | None = None
         self._worker: _RenderWorker | None = None
 
         root = QHBoxLayout(self)
         root.setSpacing(18)
 
+        left_col = QVBoxLayout()
+        left_col.setSpacing(8)
         self.preview = FramingPreviewWidget(
-            thumb_pixmap,
-            int(media_check.get('width') or 16),
-            int(media_check.get('height') or 9),
+            thumb_pixmap, self._src_w, self._src_h, preview_error=preview_error,
         )
-        root.addWidget(self.preview, 0)
+        left_col.addWidget(self.preview, 1)
+        self.btn_reload_preview = QPushButton('Recarregar prévia')
+        self.btn_reload_preview.setAccessibleName('Recarregar prévia do vídeo no diálogo de enquadramento')
+        self.btn_reload_preview.setVisible((not self.preview.has_pixmap()) and self._reload_preview_fn is not None)
+        self.btn_reload_preview.clicked.connect(self._reload_preview)
+        left_col.addWidget(self.btn_reload_preview)
+        root.addLayout(left_col, 0)
 
         self.right_scroll = QScrollArea()
         self.right_scroll.setWidgetResizable(True)
@@ -223,7 +144,9 @@ class FramingDialog(QDialog):
         mode_col.setSpacing(6)
         self.rb_fit = QRadioButton('Encaixar (vídeo inteiro)')
         self.rb_fill = QRadioButton('Preencher (cortar bordas)')
-        self.rb_fit.setChecked(True)
+        init_mode = self._initial_copy.mode if self._initial_copy is not None else 'fit'
+        init_offset = int(round((self._initial_copy.offset if self._initial_copy is not None else 0.0) * 100))
+        (self.rb_fill if init_mode == 'fill' else self.rb_fit).setChecked(True)
         grp = QButtonGroup(self)
         grp.addButton(self.rb_fit)
         grp.addButton(self.rb_fill)
@@ -231,14 +154,14 @@ class FramingDialog(QDialog):
         mode_col.addWidget(self.rb_fill)
         right.addLayout(mode_col)
 
-        self.offset_label = QLabel('Posição do recorte: centralizado')
+        self.offset_label = QLabel('')
         self.offset_label.setObjectName('Muted')
         self.offset_label.setWordWrap(True)
         right.addWidget(self.offset_label)
 
         self.offset_slider = QSlider(Qt.Orientation.Horizontal)
         self.offset_slider.setRange(-100, 100)
-        self.offset_slider.setValue(0)
+        self.offset_slider.setValue(max(-100, min(100, init_offset)))
         self.offset_slider.setEnabled(False)
         self.offset_slider.setAccessibleName('Posição do recorte 9 por 16')
         right.addWidget(self.offset_slider)
@@ -293,12 +216,24 @@ class FramingDialog(QDialog):
         self.btn_preview_copy.clicked.connect(self._open_copy)
         self.btn_apply.clicked.connect(self.accept)
         self.btn_close.clicked.connect(self.reject)
+        self._on_controls_changed()
 
     def _current_mode(self) -> str:
         return 'fill' if self.rb_fill.isChecked() else 'fit'
 
     def _current_offset(self) -> float:
         return self.offset_slider.value() / 100.0
+
+    def _crop_axis_label(self) -> str:
+        return 'horizontal' if (self._src_w / self._src_h) > (9 / 16) else 'vertical'
+
+    def _reload_preview(self) -> None:
+        if self._reload_preview_fn is None:
+            return
+        pm, err = self._reload_preview_fn()
+        self.preview.set_preview(pm, err)
+        self.btn_reload_preview.setVisible(not self.preview.has_pixmap())
+        self._on_controls_changed()
 
     def _reset_status_style(self) -> None:
         self.status_label.setStyleSheet('')
@@ -313,22 +248,26 @@ class FramingDialog(QDialog):
     def _set_controls_locked(self, locked: bool) -> None:
         self.rb_fit.setEnabled(not locked)
         self.rb_fill.setEnabled(not locked)
-        self.offset_slider.setEnabled((not locked) and self._current_mode() == 'fill')
+        self.offset_slider.setEnabled((not locked) and self._current_mode() == 'fill' and self.preview.has_pixmap())
         self.btn_preview_copy.setEnabled(not locked)
 
     def _on_controls_changed(self) -> None:
         mode = self._current_mode()
         offset = self._current_offset()
-        self.offset_slider.setEnabled(mode == 'fill')
+        self.offset_slider.setEnabled(mode == 'fill' and self.preview.has_pixmap())
         if mode == 'fit':
             self.offset_label.setText('Encaixar mantém o vídeo inteiro com fundo discreto.')
         else:
-            self.offset_label.setText(f'Posição do recorte: {int(offset * 100):+d}%')
+            axis = self._crop_axis_label()
+            pct = int(round(offset * 100))
+            pos_txt = 'centralizado' if pct == 0 else f'{pct:+d}%'
+            self.offset_label.setText(f'Posição do recorte ({axis}): {pos_txt}')
         self.preview.set_framing(mode, offset)
         self._reset_status_style()
         # Qualquer troca de modo/posição invalida uma cópia gerada antes.
         if self.result_copy is not None:
             self.result_copy = None
+            self._unapplied_render = False
             self.btn_apply.setEnabled(False)
             self._set_primary_action(False)
             self.btn_preview_copy.setVisible(False)
@@ -384,6 +323,7 @@ class FramingDialog(QDialog):
     def _on_render_done(self, res: FramedCopyResult) -> None:
         self._finish_worker()
         self.result_copy = res
+        self._unapplied_render = True
         self.progress.setValue(100)
         self._set_controls_locked(False)
         self.btn_render.setEnabled(True)
@@ -401,6 +341,7 @@ class FramingDialog(QDialog):
     def _on_render_failed(self, message: str) -> None:
         self._finish_worker()
         self.result_copy = None
+        self._unapplied_render = False
         self.progress.setVisible(False)
         self.progress.setValue(0)
         self._set_controls_locked(False)
@@ -414,18 +355,54 @@ class FramingDialog(QDialog):
         self.status_label.setStyleSheet(f'color: {PALETTE["danger"]};')
 
     def _open_copy(self) -> None:
-        if self.result_copy and self.open_video_fn:
-            self.open_video_fn(self.result_copy.copy_path)
+        if not self.result_copy or not self.open_video_fn:
+            return
+        copy_path = self.result_copy.copy_path
+        if not copy_path.is_file():
+            msg = 'A cópia local 9:16 não foi encontrada no disco. Gere uma nova cópia.'
+            self.status_label.setText(msg)
+            self.status_label.setStyleSheet(f'color: {PALETTE["danger"]};')
+            QMessageBox.warning(self, 'Ver cópia', msg)
+            return
+        try:
+            self.open_video_fn(copy_path)
+        except Exception as exc:  # noqa: BLE001  # UI boundary: report playback launch failure
+            msg = f'Não foi possível abrir a cópia local: {sanitize_text(str(exc))}'
+            self.status_label.setText(msg)
+            self.status_label.setStyleSheet(f'color: {PALETTE["danger"]};')
+            QMessageBox.warning(self, 'Ver cópia', msg)
+
+    def _confirm_discard_unapplied(self) -> bool:
+        if not self._unapplied_render or self._closing_confirmed:
+            return True
+        ans = QMessageBox.question(
+            self,
+            'Descartar cópia local?',
+            'Você gerou uma cópia local 9:16 que ainda não foi aplicada na prévia. Deseja fechar e descartá-la?',
+        )
+        if ans == QMessageBox.StandardButton.Yes:
+            self._closing_confirmed = True
+            return True
+        return False
 
     def _stop_worker(self) -> None:
         if self._cancel_event is not None:
             self._cancel_event.set()
         self._finish_worker()
 
+    def accept(self) -> None:
+        self._closing_confirmed = True
+        super().accept()
+
     def reject(self) -> None:
+        if not self._confirm_discard_unapplied():
+            return
         self._stop_worker()
         super().reject()
 
     def closeEvent(self, event) -> None:
+        if not self._confirm_discard_unapplied():
+            event.ignore()
+            return
         self._stop_worker()
         super().closeEvent(event)

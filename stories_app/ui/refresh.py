@@ -12,6 +12,7 @@ if TYPE_CHECKING:
 
     from stories_app.ui.backend import AppBackend
     from stories_app.ui.history_tab import HistoryTab
+    from stories_app.ui.queue_tab import QueueTab
     from stories_app.ui.shell_widgets import HeaderBar, ShellBanners
     from stories_app.ui.workers import WorkerPool
 
@@ -25,6 +26,7 @@ class WindowRefreshMixin:
         header: HeaderBar
         banners: ShellBanners
         tabs: QTabWidget
+        queue_tab: QueueTab
         history_tab: HistoryTab
         _worker_pool: WorkerPool
         _shutting_down: bool
@@ -39,12 +41,15 @@ class WindowRefreshMixin:
         _history_worker: HistoryWorker | None
         _history_pending: bool
         _history_dirty: bool
+        _queue_dirty: bool
+        _queue_initialized: bool
 
         @property
         def _busy(self) -> bool: ...
 
         def isVisible(self) -> bool: ...
         def _update_tray_appearance(self, state: str, tooltip: str) -> None: ...
+        def _update_queue_tab(self, snap: dict) -> None: ...
         def _update_history_tab(self, snap: dict) -> None: ...
         def _apply_snapshot(
             self,
@@ -66,11 +71,20 @@ class WindowRefreshMixin:
         self._history_worker = None
         self._history_pending = False
         self._history_dirty = False
+        self._queue_dirty = False
+        self._queue_initialized = False
 
     def _is_history_tab_active(self) -> bool:
         return self.tabs.currentWidget() is self.history_tab
 
+    def _is_queue_tab_active(self) -> bool:
+        return self.tabs.currentWidget() is self.queue_tab
+
     def _on_tab_changed(self, _index: int = 0) -> None:
+        if self._queue_dirty and self._is_queue_tab_active() and self.snapshot:
+            self._queue_dirty = False
+            self._queue_initialized = True
+            self._update_queue_tab(self.snapshot)
         if self._history_dirty and self._is_history_tab_active():
             self._history_dirty = False
             self.refresh_history()

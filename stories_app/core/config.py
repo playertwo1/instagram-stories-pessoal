@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -32,23 +32,6 @@ class RuntimeConfig:
     post_time: str = DEFAULT_POST_TIME
     drive_enabled: bool = DEFAULT_DRIVE_ENABLED
     drive_remote: str = DEFAULT_DRIVE_REMOTE
-
-    @classmethod
-    def from_env(
-        cls,
-        root: Path | None = None,
-        *,
-        load_dotenv_file: bool = False,
-        env: Mapping[str, str] | None = None,
-    ) -> RuntimeConfig:
-        return build_runtime_config(root=root, load_dotenv_file=load_dotenv_file, env=env)
-
-    @classmethod
-    def from_stories_module(cls, stories_module) -> RuntimeConfig:
-        return runtime_config_from_stories(stories_module)
-
-    def with_settings(self, values: Mapping[str, str]) -> RuntimeConfig:
-        return runtime_config_from_settings(values, base=self)
 
 
 def default_root() -> Path:
@@ -108,22 +91,6 @@ def runtime_config_from_stories(stories_module) -> RuntimeConfig:
         post_time=str(getattr(stories_module, 'POST_TIME', DEFAULT_POST_TIME)),
         drive_enabled=bool(getattr(stories_module, 'DRIVE_ENABLED', DEFAULT_DRIVE_ENABLED)),
         drive_remote=str(getattr(stories_module, 'DRIVE_REMOTE', DEFAULT_DRIVE_REMOTE)),
-    )
-
-
-def runtime_config_from_settings(
-    values: Mapping[str, str],
-    *,
-    base: RuntimeConfig | None = None,
-) -> RuntimeConfig:
-    """Cria novo RuntimeConfig aplicando campos de configuração do .env sobre uma base."""
-    cfg = base or get_runtime_config()
-    return replace(
-        cfg,
-        drive_enabled=_parse_bool(values.get('DRIVE_ENABLED'), cfg.drive_enabled),
-        drive_remote=str(values.get('DRIVE_REMOTE', cfg.drive_remote)).strip(),
-        timezone=str(values.get('TIMEZONE', cfg.timezone)).strip() or cfg.timezone,
-        post_time=str(values.get('POST_TIME', cfg.post_time)).strip() or cfg.post_time,
     )
 
 

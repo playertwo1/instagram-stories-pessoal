@@ -402,6 +402,152 @@ class UiAccessibilityLayoutTests(unittest.TestCase):
         self.assertTrue(any('Usuário do Instagram' in n for n in names))
         self.assertTrue(any('Google Drive' in n for n in names))
 
+    def test_action_banner_dismiss_focus_ring_zero_shift(self) -> None:
+        from stories_app.ui.theme import PALETTE
+        from stories_app.ui.widgets import ActionBanner
+
+        banner = ActionBanner()
+        self.addCleanup(banner.close)
+        banner.show_message('Ação concluída.')
+        banner.show()
+        self.app.processEvents()
+
+        qss = banner.btn_dismiss.styleSheet()
+        self.assertIn(':focus', qss)
+        self.assertIn(PALETTE['primary'], qss)
+        self.assertIn('2px solid transparent', qss)
+
+        before = banner.btn_dismiss.geometry()
+        banner.btn_dismiss.setFocus()
+        self.app.processEvents()
+        after = banner.btn_dismiss.geometry()
+        self.assertEqual((before.width(), before.height()), (28, 28))
+        self.assertEqual(before, after)
+
+    def test_history_card_buttons_have_unique_attempt_specific_accessible_names(self) -> None:
+        from stories_app.ui.history_tab import HistoryTab
+
+        tab = HistoryTab()
+        self.addCleanup(tab.close)
+        snap = {
+            'history': {
+                'total': 3,
+                'page': 1,
+                'page_size': 10,
+                'items': [
+                    {
+                        'id': 11,
+                        'filename': 'repetido.mp4',
+                        'status': 'unknown',
+                        'status_label': 'Incerto',
+                        'origin_label': 'Agendada',
+                        'local_day': '2026-12-01',
+                        'observed_hhmm': '09:00',
+                    },
+                    {
+                        'id': 12,
+                        'filename': 'repetido.mp4',
+                        'status': 'claimed',
+                        'status_label': 'Incerto',
+                        'origin_label': 'Manual',
+                        'local_day': '2026-12-02',
+                        'observed_hhmm': '10:00',
+                    },
+                    {
+                        'id': 13,
+                        'filename': 'repetido.mp4',
+                        'status': 'failed',
+                        'status_label': 'Falhou',
+                        'origin_label': 'Agendada',
+                        'local_day': '2026-12-03',
+                        'observed_hhmm': '09:00',
+                        'can_retry_manual': True,
+                        'error_code': 'media_invalid',
+                        'error_message': 'Falha temporária',
+                    },
+                ],
+            }
+        }
+        tab.update_view(snap)
+        tab.show()
+        self.app.processEvents()
+
+        action_btns = [
+            b for b in tab.findChildren(QPushButton)
+            if b.text() in ('Registrar verificação →', 'Ir para Próximo (nova confirmação)')
+        ]
+        self.assertEqual(len(action_btns), 3)
+        names = [b.accessibleName() for b in action_btns]
+        self.assertTrue(all('repetido.mp4' in n for n in names), names)
+        self.assertEqual(len(names), len(set(names)), f'Duplicate accessibleName: {names}')
+        self.assertTrue(any('registro 11' in n for n in names))
+        self.assertTrue(any('registro 12' in n for n in names))
+        self.assertTrue(any('registro 13' in n for n in names))
+
+    def test_pause_dialog_locale_buddy_accessible_name_and_long_timezone_wrapping(self) -> None:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        from PySide6.QtCore import QLocale
+
+        from stories_app.ui.dialogs import PauseDialog
+
+        now = datetime(2026, 12, 1, 9, 0, tzinfo=ZoneInfo('America/Sao_Paulo'))
+        for tz in ('America/Noronha', 'America/Argentina/Buenos_Aires'):
+            with self.subTest(tz=tz):
+                dlg = PauseDialog(now, '09:00', timezone_name=tz)
+                self.addCleanup(dlg.close)
+                dlg.show()
+                self.app.processEvents()
+
+                self.assertEqual(dlg.date_edit.locale().language(), QLocale.Language.Portuguese)
+                self.assertEqual(dlg.date_edit.locale().territory(), QLocale.Country.Brazil)
+                self.assertTrue(dlg.date_edit.accessibleName())
+                self.assertIs(dlg.prompt_lbl.buddy(), dlg.date_edit)
+                self.assertTrue(dlg.prompt_lbl.wordWrap())
+                self.assertTrue(dlg.preview_lbl.wordWrap())
+                self.assertEqual(dlg.prompt_lbl.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Ignored)
+                self.assertEqual(dlg.preview_lbl.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Ignored)
+                self.assertLessEqual(dlg.sizeHint().width(), 400)
+
+    def test_history_filter_bar_two_row_fit_and_resolve_dialog_vertical_stack(self) -> None:
+        from PySide6.QtWidgets import QFrame
+
+        from stories_app.ui.dialogs import ResolveAttemptDialog
+
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', side_effect=lambda p, output_path=None: p),
+        ):
+            win = self._make_window()
+            win.resize(760, 600)
+            win.show_tab('history')
+            self.app.processEvents()
+
+            ht = win.history_tab
+            self.assertLessEqual(ht.filter_bar.sizeHint().width(), 740)
+            # Filter controls split across two vertical rows
+            self.assertGreater(ht.date_filter_edit.y(), ht.cmb_status.y())
+            self.assertLessEqual(ht.btn_clear_filters.geometry().right(), ht.filter_bar.width())
+
+        rdlg = ResolveAttemptDialog({
+            'id': 42,
+            'filename': self.long_filename,
+            'local_day': '2026-12-01',
+            'origin_label': 'Agendada',
+        })
+        self.addCleanup(rdlg.close)
+        rdlg.show()
+        self.app.processEvents()
+
+        hairlines = [f for f in rdlg.findChildren(QFrame) if f.objectName() == 'Hairline']
+        self.assertEqual(len(hairlines), 1)
+        self.assertLess(rdlg.btn_yes.y(), rdlg.btn_no.y())
+        self.assertLess(rdlg.btn_no.y(), hairlines[0].y())
+        self.assertLess(hairlines[0].y(), rdlg.btn_close.y())
+        self.assertLessEqual(rdlg.width(), 460)
+        self.assertEqual(rdlg.info_lbl.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Ignored)
+
 
 if __name__ == '__main__':
     unittest.main()

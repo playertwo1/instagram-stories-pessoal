@@ -505,20 +505,25 @@ class UiSmokeTests(unittest.TestCase):
         self.assertFalse(cfg.btn_save.isEnabled())
         self.assertIn('11:30', cfg.lbl_feedback.text())
 
-        # Guardar senha pela primeira vez e depois atualizar mostram confirmação explícita
+        # Guardar senha pela primeira vez e depois atualizar usam o botão unificado Salvar configuração
+        self.assertFalse(hasattr(cfg, 'btn_pwd'))
         cfg.ed_pwd.setText('senha-inicial')
-        cfg._save_password()
-        self._pump_until(lambda: not cfg._saving and cfg.lbl_pwd_feedback.isVisible())
+        self.assertTrue(cfg.btn_save.isEnabled())
+        cfg._save()
+        self._pump_until(lambda: not cfg._saving and cfg.lbl_feedback.isVisible())
         self.assertEqual(cfg.ed_pwd.text(), '')
-        self.assertTrue(cfg.lbl_pwd_feedback.isVisible())
-        self.assertIn('guardada', cfg.lbl_pwd_feedback.text().lower())
+        self.assertTrue(cfg.lbl_feedback.isVisible())
+        self.assertIn('senha', cfg.lbl_feedback.text().lower())
+        self.assertIn('Guardada no cofre do Windows', cfg.lbl_pwd.text())
 
         cfg.ed_pwd.setText('senha-nova')
-        cfg._save_password()
-        self._pump_until(lambda: not cfg._saving and 'atualizada' in cfg.lbl_pwd_feedback.text().lower())
+        self.assertTrue(cfg.btn_save.isEnabled())
+        cfg._save()
+        self._pump_until(lambda: not cfg._saving and cfg.ed_pwd.text() == '' and cfg.lbl_feedback.isVisible())
         self.assertEqual(cfg.ed_pwd.text(), '')
-        self.assertTrue(cfg.lbl_pwd_feedback.isVisible())
-        self.assertIn('atualizada', cfg.lbl_pwd_feedback.text().lower())
+        self.assertTrue(cfg.lbl_feedback.isVisible())
+        self.assertIn('senha', cfg.lbl_feedback.text().lower())
+        self.assertEqual(vault[('InstagramStoriesPessoal', 'conta_demo')], 'senha-nova')
         cfg.close()
 
     def test_diagnostics_progress_bar_and_cooperative_cancellation(self) -> None:

@@ -16,8 +16,6 @@ from pathlib import Path
 
 from .sanitizer import sanitize_text
 
-TOOLS = ('ffmpeg', 'ffprobe', 'rclone')
-
 
 @dataclass(frozen=True)
 class Package:

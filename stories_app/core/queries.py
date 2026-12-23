@@ -19,19 +19,6 @@ _SCHEMA_CACHE_MAX = 256
 _SCHEMA_CACHE_LOCK = threading.Lock()
 _SCHEMA_READY_CACHE: dict[str, tuple[int, int, int]] = {}
 
-# Predicado único reutilizado por claim_one(), dashboard e publish_confirmed().
-ALREADY_POSTED_FOR_DAY_SQL = (
-    "status = 'posted' "
-    "AND (observed_local_day = ? "
-    "OR (observed_local_day IS NULL AND (local_day = ? OR plausible_end_day = ?)))"
-)
-
-ALREADY_POSTED_FOR_DAY_ALIASED_SQL = (
-    "a.status = 'posted' "
-    "AND (a.observed_local_day = ? "
-    "OR (a.observed_local_day IS NULL AND (a.local_day = ? OR a.plausible_end_day = ?)))"
-)
-
 _POSTED_FOR_DAY_ID_SQL = (
     'SELECT id FROM ('
     "SELECT id FROM attempts WHERE status = 'posted' AND observed_local_day = ? "

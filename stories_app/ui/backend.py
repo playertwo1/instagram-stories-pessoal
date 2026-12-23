@@ -28,6 +28,7 @@ from stories_app.engine import (
 )
 from stories_app.framing import FramedCopyResult
 from stories_app.health import HealthService
+from stories_app.sanitizer import sanitize_text
 from stories_app.scheduler_info import (
     TASK_NAME,
     build_schedule_status,
@@ -77,6 +78,7 @@ class AppBackend:
         self._health_service = health_service
         self._cached_schedule: dict | None = None
         self._last_snapshot_fingerprint: tuple | None = None
+        self.last_framed_thumb_error: str | None = None
 
     @property
     def health_service(self) -> HealthService:
@@ -101,9 +103,15 @@ class AppBackend:
 
     def _default_open_video(self, path: Path) -> None:
         if os.name == 'nt':
-            os.startfile(str(path))  # type: ignore[attr-defined]
+            try:
+                os.startfile(str(path))  # type: ignore[attr-defined]
+            except OSError as exc:
+                raise RuntimeError(
+                    f'Não foi possível abrir o vídeo no player padrão: {sanitize_text(str(exc))}'
+                ) from exc
         else:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+                raise RuntimeError('Não foi possível abrir o vídeo no player padrão do sistema.')
 
     def _tray_schedule_inspector(self) -> Callable[[], dict] | None:
         cached = self._cached_schedule
@@ -215,16 +223,21 @@ class AppBackend:
             if isinstance(snap.get('schedule'), dict):
                 self._cached_schedule = dict(snap['schedule'])
             thumb_file: str | None = None
+            thumb_error: str | None = None
             cand = snap.get('next_candidate')
             if cand and cand.get('file_exists', Path(cand['path']).is_file()):
                 target_thumb: Path | None = self.thumb_dir / f'{cand["sha256"][:16]}.jpg'
                 if target_thumb is not None and not target_thumb.is_file():
                     try:
                         stories.make_thumbnail(Path(cand['path']), output_path=target_thumb)
-                    except (OSError, RuntimeError, subprocess.SubprocessError):
+                    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                        thumb_error = sanitize_text(str(exc)) or 'Não foi possível gerar a prévia local do vídeo.'
                         target_thumb = None
                 if target_thumb and target_thumb.is_file():
                     thumb_file = str(target_thumb)
+                elif thumb_error is None:
+                    thumb_error = 'Não foi possível gerar a prévia local do vídeo.'
+            snap['thumb_error'] = thumb_error
             notif = IncidentTracker(conn, clock=self.clock).pending_notification(snap)
             if not self.is_demo:
                 service = self.health_service
@@ -328,15 +341,27 @@ class AppBackend:
             conn.close()
 
     def load_framed_thumb(self, framed_copy: FramedCopyResult) -> str | None:
+        self.last_framed_thumb_error = None
         if not framed_copy.copy_path.is_file():
+            self.last_framed_thumb_error = 'A cópia local 9:16 não foi encontrada para gerar a prévia.'
             return None
         target_thumb = self.thumb_dir / f'framed_{framed_copy.copy_sha256[:16]}.jpg'
         if not target_thumb.is_file():
             try:
                 stories.make_thumbnail(framed_copy.copy_path, output_path=target_thumb)
-            except (OSError, RuntimeError, subprocess.SubprocessError):
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                self.last_framed_thumb_error = (
+                    sanitize_text(str(exc)) or 'Não foi possível gerar a prévia da cópia 9:16.'
+                )
                 return None
-        return str(target_thumb) if target_thumb.is_file() else None
+        if target_thumb.is_file():
+            return str(target_thumb)
+        self.last_framed_thumb_error = 'Não foi possível gerar a prévia da cópia 9:16.'
+        return None
+
+    def load_framed_thumb_result(self, framed_copy: FramedCopyResult) -> tuple[str | None, str | None]:
+        thumb_file = self.load_framed_thumb(framed_copy)
+        return thumb_file, self.last_framed_thumb_error
 
     def protected_framed_hashes(self) -> set[str]:
         conn = self._connect()

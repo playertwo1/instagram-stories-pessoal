@@ -215,8 +215,9 @@ class ActionBanner(QFrame):
         self.btn_dismiss.setFixedSize(28, 28)
         self.btn_dismiss.setStyleSheet(
             f'QPushButton {{ background: transparent; color: {PALETTE["text_secondary"]}; '
-            'border: none; padding: 0px; font-weight: 600; }'
+            'border: 2px solid transparent; border-radius: 6px; padding: 0px; font-weight: 600; }'
             f'QPushButton:hover {{ color: {PALETTE["text"]}; }}'
+            f'QPushButton:focus {{ border: 2px solid {PALETTE["primary"]}; }}'
         )
         self.btn_dismiss.setVisible(False)
 
@@ -346,9 +347,6 @@ class TechnicalDetailsDisclosure(QWidget):
 
     def is_expanded(self) -> bool:
         return self.btn_toggle.isChecked()
-
-    def set_expanded(self, expanded: bool) -> None:
-        self.btn_toggle.setChecked(expanded)
 
     def details_text(self) -> str:
         return self._details_text
