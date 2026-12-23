@@ -1,4 +1,5 @@
 """Garante instância única por perfil usando QLocalServer / QLocalSocket."""
+
 from __future__ import annotations
 
 import hashlib
@@ -8,12 +9,13 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
 
 def server_name_for_profile(profile: str) -> str:
-    digest = hashlib.sha256(profile.encode('utf-8')).hexdigest()[:16]
-    return f'InstagramStoriesPessoal_{digest}'
+    digest = hashlib.sha256(profile.encode("utf-8")).hexdigest()[:16]
+    return f"InstagramStoriesPessoal_{digest}"
 
 
 class SingleInstanceGuard(QObject):
     """Ativa a janela existente se outra instância for aberta para o mesmo perfil."""
+
     activate_requested = Signal()
 
     def __init__(self, profile: str, parent: QObject | None = None) -> None:
@@ -25,7 +27,7 @@ class SingleInstanceGuard(QObject):
         probe = QLocalSocket()
         probe.connectToServer(self.name)
         if probe.waitForConnected(250):
-            probe.write(b'ACTIVATE\n')
+            probe.write(b"ACTIVATE\n")
             probe.waitForBytesWritten(250)
             probe.disconnectFromServer()
             return False

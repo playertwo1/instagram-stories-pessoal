@@ -26,36 +26,36 @@ from stories_app.ui.next_tab import NextTab
 
 def _probe_horiz() -> dict:
     return {
-        'width': 1280,
-        'height': 720,
-        'display_width': 1280,
-        'display_height': 720,
-        'rotation': 0,
-        'duration': 8.0,
-        'video_codec': 'h264',
-        'audio_codec': 'aac',
-        'has_audio': True,
+        "width": 1280,
+        "height": 720,
+        "display_width": 1280,
+        "display_height": 720,
+        "rotation": 0,
+        "duration": 8.0,
+        "video_codec": "h264",
+        "audio_codec": "aac",
+        "has_audio": True,
     }
 
 
 def _probe_tall() -> dict:
     return {
-        'width': 720,
-        'height': 1920,
-        'display_width': 720,
-        'display_height': 1920,
-        'rotation': 0,
-        'duration': 8.0,
-        'video_codec': 'h264',
-        'audio_codec': 'aac',
-        'has_audio': True,
+        "width": 720,
+        "height": 1920,
+        "display_width": 720,
+        "display_height": 1920,
+        "rotation": 0,
+        "duration": 8.0,
+        "video_codec": "h264",
+        "audio_codec": "aac",
+        "has_audio": True,
     }
 
 
 def _make_jpg(path: Path) -> Path:
     img = QImage(90, 160, QImage.Format.Format_RGB32)
     img.fill(0xFF335577)
-    img.save(str(path), 'JPG')
+    img.save(str(path), "JPG")
     return path
 
 
@@ -67,23 +67,25 @@ class UxFramingAndConfigTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.base = Path(self.tmp.name)
-        self.vdir = self.base / 'cache'
-        self.wdir = self.base / 'work'
-        self.tdir = self.base / 'thumbs'
+        self.vdir = self.base / "cache"
+        self.wdir = self.base / "work"
+        self.tdir = self.base / "thumbs"
         self.vdir.mkdir(parents=True)
         self.wdir.mkdir(parents=True)
         self.tdir.mkdir(parents=True)
-        self.db_path = self.base / 'state.sqlite3'
-        self.session_path = self.base / 'session.json'
-        self.session_path.write_text('{"ok": true}', encoding='utf-8')
-        self.video = self.vdir / 'clip.mp4'
-        self.video.write_bytes(b'fake-mp4-bytes')
+        self.db_path = self.base / "state.sqlite3"
+        self.session_path = self.base / "session.json"
+        self.session_path.write_text('{"ok": true}', encoding="utf-8")
+        self.video = self.vdir / "clip.mp4"
+        self.video.write_bytes(b"fake-mp4-bytes")
         conn = stories.database(self.db_path)
         stories.sync_files(conn, self.vdir)
         with conn:
             stories.ensure_cycle(conn)
         conn.close()
-        self.clock = Clock(lambda: datetime(2026, 12, 5, 9, 0, tzinfo=ZoneInfo('America/Sao_Paulo')))
+        self.clock = Clock(
+            lambda: datetime(2026, 12, 5, 9, 0, tzinfo=ZoneInfo("America/Sao_Paulo"))
+        )
 
     def tearDown(self) -> None:
         self.app.processEvents()
@@ -97,28 +99,37 @@ class UxFramingAndConfigTests(unittest.TestCase):
                 return
             QTest.qWait(20)
             elapsed += 20
-        self.fail('Timeout waiting for UI condition')
+        self.fail("Timeout waiting for UI condition")
 
     def _make_backend(self, *, open_video_fn=None) -> AppBackend:
-        vault: dict[tuple[str, str], str] = {('InstagramStoriesPessoal', 'conta_demo'): 'segredo'}
+        vault: dict[tuple[str, str], str] = {
+            ("InstagramStoriesPessoal", "conta_demo"): "segredo"
+        }
         svc = health.HealthService(
-            env_path=self.base / '.env',
+            env_path=self.base / ".env",
             video_dir=self.vdir,
-            state_dir=self.base / 'state',
+            state_dir=self.base / "state",
             session_path=self.session_path,
             db_path=self.db_path,
-            which=lambda t: f'/bin/{t}',
+            which=lambda t: f"/bin/{t}",
             password_get=lambda s, u: vault.get((s, u)),
             password_set=lambda s, u, p: vault.__setitem__((s, u), p),
-            schedule_inspector=lambda: {'supported': True, 'exists': True, 'enabled': True, 'last_result': 0},
+            schedule_inspector=lambda: {
+                "supported": True,
+                "exists": True,
+                "enabled": True,
+                "last_result": 0,
+            },
         )
-        svc.save({
-            'IG_USERNAME': 'conta_demo',
-            'POST_TIME': '09:00',
-            'TIMEZONE': 'America/Sao_Paulo',
-            'DRIVE_ENABLED': 'false',
-            'DRIVE_REMOTE': '',
-        })
+        svc.save(
+            {
+                "IG_USERNAME": "conta_demo",
+                "POST_TIME": "09:00",
+                "TIMEZONE": "America/Sao_Paulo",
+                "DRIVE_ENABLED": "false",
+                "DRIVE_REMOTE": "",
+            }
+        )
         return AppBackend(
             db_path=self.db_path,
             video_dir=self.vdir,
@@ -129,15 +140,22 @@ class UxFramingAndConfigTests(unittest.TestCase):
             clock=self.clock,
             drive_sync_fn=lambda: None,
             open_video_fn=open_video_fn,
-            schedule_inspector=lambda: {'supported': True, 'exists': True, 'enabled': True, 'last_result': 0},
+            schedule_inspector=lambda: {
+                "supported": True,
+                "exists": True,
+                "enabled": True,
+                "last_result": 0,
+            },
         )
 
-    def test_framing_dialog_hydration_labels_close_guard_and_missing_preview(self) -> None:
+    def test_framing_dialog_hydration_labels_close_guard_and_missing_preview(
+        self,
+    ) -> None:
         initial = FramedCopyResult(
-            copy_path=self.wdir / 'framed' / 'copy.mp4',
-            copy_sha256='c' * 64,
-            original_sha256='a' * 64,
-            mode='fill',
+            copy_path=self.wdir / "framed" / "copy.mp4",
+            copy_sha256="c" * 64,
+            original_sha256="a" * 64,
+            mode="fill",
             offset=0.35,
             width=1080,
             height=1920,
@@ -146,53 +164,76 @@ class UxFramingAndConfigTests(unittest.TestCase):
         )
         # 1) Initial fit mode immediately shows fit-mode explanation
         dlg_fit = FramingDialog(
-            self.video, 'clip.mp4', 'a' * 64, _probe_horiz(), QPixmap(160, 90), out_dir=self.wdir / 'framed',
+            self.video,
+            "clip.mp4",
+            "a" * 64,
+            _probe_horiz(),
+            QPixmap(160, 90),
+            out_dir=self.wdir / "framed",
         )
         self.addCleanup(dlg_fit.close)
-        self.assertIn('Encaixar mantém o vídeo inteiro', dlg_fit.offset_label.text())
+        self.assertIn("Encaixar mantém o vídeo inteiro", dlg_fit.offset_label.text())
 
         # Fill mode shows horizontal axis and 'centralizado' at 0%
         dlg_fit.rb_fill.setChecked(True)
-        self.assertIn('horizontal', dlg_fit.offset_label.text())
-        self.assertIn('centralizado', dlg_fit.offset_label.text())
+        self.assertIn("horizontal", dlg_fit.offset_label.text())
+        self.assertIn("centralizado", dlg_fit.offset_label.text())
         dlg_fit.offset_slider.setValue(25)
-        self.assertIn('+25%', dlg_fit.offset_label.text())
+        self.assertIn("+25%", dlg_fit.offset_label.text())
 
         # Tall video shows vertical axis
         dlg_tall = FramingDialog(
-            self.video, 'tall.mp4', 'a' * 64, _probe_tall(), QPixmap(90, 240), out_dir=self.wdir / 'framed',
+            self.video,
+            "tall.mp4",
+            "a" * 64,
+            _probe_tall(),
+            QPixmap(90, 240),
+            out_dir=self.wdir / "framed",
         )
         self.addCleanup(dlg_tall.close)
         dlg_tall.rb_fill.setChecked(True)
-        self.assertIn('vertical', dlg_tall.offset_label.text())
+        self.assertIn("vertical", dlg_tall.offset_label.text())
 
         # 2) Reopening with initial_copy hydrates mode and offset
         dlg_reopen = FramingDialog(
-            self.video, 'clip.mp4', 'a' * 64, _probe_horiz(), QPixmap(160, 90),
-            out_dir=self.wdir / 'framed', initial_copy=initial,
+            self.video,
+            "clip.mp4",
+            "a" * 64,
+            _probe_horiz(),
+            QPixmap(160, 90),
+            out_dir=self.wdir / "framed",
+            initial_copy=initial,
         )
         self.addCleanup(dlg_reopen.close)
         self.assertTrue(dlg_reopen.rb_fill.isChecked())
         self.assertEqual(dlg_reopen.offset_slider.value(), 35)
-        self.assertIn('+35%', dlg_reopen.offset_label.text())
+        self.assertIn("+35%", dlg_reopen.offset_label.text())
 
         # 3) Unapplied render prompts before rejecting; No keeps open, Yes closes
         dlg_reopen._on_render_done(initial)
-        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as q_no:
+        with patch.object(
+            QMessageBox, "question", return_value=QMessageBox.StandardButton.No
+        ) as q_no:
             dlg_reopen.reject()
             q_no.assert_called_once()
             self.assertTrue(dlg_reopen._unapplied_render)
-        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes) as q_yes:
+        with patch.object(
+            QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes
+        ) as q_yes:
             dlg_reopen.reject()
             q_yes.assert_called_once()
 
         # 4) Missing preview disables offset_slider even in fill mode and reload re-enables it
         reloaded = QPixmap(160, 90)
         dlg_err = FramingDialog(
-            self.video, 'clip.mp4', 'a' * 64, _probe_horiz(), None,
-            out_dir=self.wdir / 'framed',
-            preview_error='Falha no FFmpeg',
-            reload_preview_fn=lambda: (reloaded, ''),
+            self.video,
+            "clip.mp4",
+            "a" * 64,
+            _probe_horiz(),
+            None,
+            out_dir=self.wdir / "framed",
+            preview_error="Falha no FFmpeg",
+            reload_preview_fn=lambda: (reloaded, ""),
         )
         self.addCleanup(dlg_err.close)
         dlg_err.show()
@@ -209,18 +250,20 @@ class UxFramingAndConfigTests(unittest.TestCase):
         # _default_open_video raises RuntimeError when openUrl returns False
         probe_backend = self._make_backend()
         with (
-            patch('stories_app.ui.backend.os.name', 'posix'),
-            patch('stories_app.ui.backend.QDesktopServices.openUrl', return_value=False),
+            patch("stories_app.ui.backend.os.name", "posix"),
+            patch(
+                "stories_app.ui.backend.QDesktopServices.openUrl", return_value=False
+            ),
             self.assertRaises(RuntimeError),
         ):
             probe_backend._default_open_video(self.video)
 
         # FramingDialog._open_copy warns on missing file and launcher error
         missing_copy = FramedCopyResult(
-            copy_path=self.wdir / 'framed' / 'missing.mp4',
-            copy_sha256='d' * 64,
-            original_sha256='a' * 64,
-            mode='fit',
+            copy_path=self.wdir / "framed" / "missing.mp4",
+            copy_sha256="d" * 64,
+            original_sha256="a" * 64,
+            mode="fit",
             offset=0.0,
             width=1080,
             height=1920,
@@ -228,28 +271,39 @@ class UxFramingAndConfigTests(unittest.TestCase):
             has_audio=True,
         )
         dlg = FramingDialog(
-            self.video, 'clip.mp4', 'a' * 64, _probe_horiz(), QPixmap(160, 90),
-            out_dir=self.wdir / 'framed', open_video_fn=lambda _p: (_ for _ in ()).throw(RuntimeError('sem player')),
+            self.video,
+            "clip.mp4",
+            "a" * 64,
+            _probe_horiz(),
+            QPixmap(160, 90),
+            out_dir=self.wdir / "framed",
+            open_video_fn=lambda _p: (_ for _ in ()).throw(RuntimeError("sem player")),
         )
-        self.addCleanup(lambda: (setattr(dlg, '_unapplied_render', False), dlg.close()))
+        self.addCleanup(lambda: (setattr(dlg, "_unapplied_render", False), dlg.close()))
         dlg._on_render_done(missing_copy)
-        with patch.object(QMessageBox, 'warning') as warn_mock:
+        with patch.object(QMessageBox, "warning") as warn_mock:
             dlg._open_copy()
             warn_mock.assert_called_once()
         missing_copy.copy_path.parent.mkdir(parents=True, exist_ok=True)
-        missing_copy.copy_path.write_bytes(b'x')
-        with patch.object(QMessageBox, 'warning') as warn_mock:
+        missing_copy.copy_path.write_bytes(b"x")
+        with patch.object(QMessageBox, "warning") as warn_mock:
             dlg._open_copy()
             warn_mock.assert_called_once()
-            self.assertIn('sem player', dlg.status_label.text())
+            self.assertIn("sem player", dlg.status_label.text())
 
         # NextTab discard framed copy + cleanup + _open_local_video error handling
-        thumb = _make_jpg(self.tdir / 't.jpg')
-        backend = self._make_backend(open_video_fn=lambda _p: (_ for _ in ()).throw(RuntimeError('player falhou')))
+        thumb = _make_jpg(self.tdir / "t.jpg")
+        backend = self._make_backend(
+            open_video_fn=lambda _p: (_ for _ in ()).throw(
+                RuntimeError("player falhou")
+            )
+        )
         with (
-            patch.object(stories, 'media_probe', return_value=_probe_horiz()),
-            patch.object(stories, 'make_thumbnail', return_value=thumb),
-            patch('stories_app.ui.actions.cleanup_abandoned_copies', return_value=1) as cleanup_mock,
+            patch.object(stories, "media_probe", return_value=_probe_horiz()),
+            patch.object(stories, "make_thumbnail", return_value=thumb),
+            patch(
+                "stories_app.ui.actions.cleanup_abandoned_copies", return_value=1
+            ) as cleanup_mock,
         ):
             win = MainWindow(backend, tray_available=False)
             self.addCleanup(win.shutdown_workers)
@@ -258,7 +312,7 @@ class UxFramingAndConfigTests(unittest.TestCase):
             self._pump_until(lambda: bool(win.snapshot))
 
             # Launcher error warns user
-            with patch.object(QMessageBox, 'warning') as warn_mock:
+            with patch.object(QMessageBox, "warning") as warn_mock:
                 win._open_local_video()
                 warn_mock.assert_called_once()
 
@@ -274,17 +328,21 @@ class UxFramingAndConfigTests(unittest.TestCase):
 
             # Rejecting FramingDialog also triggers cleanup_abandoned_copies
             cleanup_mock.reset_mock()
-            with patch.object(FramingDialog, 'exec', return_value=int(QDialog.DialogCode.Rejected)):
+            with patch.object(
+                FramingDialog, "exec", return_value=int(QDialog.DialogCode.Rejected)
+            ):
                 win._open_framing_dialog()
             self._pump_until(lambda: not win._framing_busy and cleanup_mock.called)
 
-    def test_thumbnail_failure_recovery_and_no_unframed_fallback_when_framed_active(self) -> None:
+    def test_thumbnail_failure_recovery_and_no_unframed_fallback_when_framed_active(
+        self,
+    ) -> None:
         # Corrupt pixmap returns structured error
         nt = NextTab()
         self.addCleanup(nt.close)
         nt.show()
-        bad_jpg = self.tdir / 'corrupt.jpg'
-        bad_jpg.write_bytes(b'not-an-image')
+        bad_jpg = self.tdir / "corrupt.jpg"
+        bad_jpg.write_bytes(b"not-an-image")
         pm, _key, err = nt.load_cached_pixmap_with_error(bad_jpg)
         self.assertIsNone(pm)
         self.assertTrue(err)
@@ -292,10 +350,10 @@ class UxFramingAndConfigTests(unittest.TestCase):
         # NextTab with failed framed preview never falls back to original pixmap
         orig_pm = QPixmap(90, 160)
         framed = FramedCopyResult(
-            copy_path=self.wdir / 'framed' / 'f.mp4',
-            copy_sha256='e' * 64,
-            original_sha256='a' * 64,
-            mode='fit',
+            copy_path=self.wdir / "framed" / "f.mp4",
+            copy_sha256="e" * 64,
+            original_sha256="a" * 64,
+            mode="fit",
             offset=0.0,
             width=1080,
             height=1920,
@@ -303,19 +361,19 @@ class UxFramingAndConfigTests(unittest.TestCase):
             has_audio=True,
         )
         snap = {
-            'next_candidate': {
-                'filename': 'clip.mp4',
-                'position': 1,
-                'total_in_cycle': 1,
-                'cycle_id': 1,
-                'account': 'conta_demo',
-                'path': str(self.video),
-                'sha256': 'a' * 64,
-                'file_exists': True,
-                'media_check': {'ok': False, 'summary': 'Horizontal'},
+            "next_candidate": {
+                "filename": "clip.mp4",
+                "position": 1,
+                "total_in_cycle": 1,
+                "cycle_id": 1,
+                "account": "conta_demo",
+                "path": str(self.video),
+                "sha256": "a" * 64,
+                "file_exists": True,
+                "media_check": {"ok": False, "summary": "Horizontal"},
             },
-            'next_badge': {'label': 'Ajuste', 'tone': 'warning'},
-            'pause': {'active': False},
+            "next_badge": {"label": "Ajuste", "tone": "warning"},
+            "pause": {"active": False},
         }
         backend = self._make_backend()
         nt.update_view(
@@ -324,29 +382,37 @@ class UxFramingAndConfigTests(unittest.TestCase):
             current_thumb=orig_pm,
             active_framed_copy=framed,
             framed_thumb=None,
-            framed_thumb_error='Erro ao extrair quadro',
+            framed_thumb_error="Erro ao extrair quadro",
             busy=False,
             framing_busy=False,
         )
         self.app.processEvents()
         self.assertFalse(nt.preview_error_box.isHidden())
-        self.assertEqual(nt.btn_retry_preview.text(), 'Regerar prévia 9:16')
-        self.assertIn('prévia não verificada', nt.lbl_media_status.text())
+        self.assertEqual(nt.btn_retry_preview.text(), "Regerar prévia 9:16")
+        self.assertIn("prévia não verificada", nt.lbl_media_status.text())
         self.assertTrue(nt.lbl_thumb.pixmap().isNull())
 
         # Backend load_snapshot records sanitized thumb_error when make_thumbnail fails
         with (
-            patch.object(stories, 'media_probe', return_value=_probe_horiz()),
-            patch.object(stories, 'make_thumbnail', side_effect=RuntimeError('ffmpeg falhou')),
+            patch.object(stories, "media_probe", return_value=_probe_horiz()),
+            patch.object(
+                stories, "make_thumbnail", side_effect=RuntimeError("ffmpeg falhou")
+            ),
         ):
             s, thumb, _notif = backend.load_snapshot()
         self.assertIsNone(thumb)
-        self.assertIn('ffmpeg falhou', s.get('thumb_error') or '')
+        self.assertIn("ffmpeg falhou", s.get("thumb_error") or "")
 
-    def test_config_dirty_tab_badge_initial_load_error_and_mainwindow_close_guard(self) -> None:
+    def test_config_dirty_tab_badge_initial_load_error_and_mainwindow_close_guard(
+        self,
+    ) -> None:
         # Initial load failure unlocks inputs and shows error
         backend = self._make_backend()
-        with patch.object(backend.health_service, 'settings', side_effect=RuntimeError('disco bloqueado')):
+        with patch.object(
+            backend.health_service,
+            "settings",
+            side_effect=RuntimeError("disco bloqueado"),
+        ):
             cfg = ConfigTab(backend.health_service)
             self.addCleanup(cfg.wait)
             self.addCleanup(cfg.close)
@@ -354,25 +420,27 @@ class UxFramingAndConfigTests(unittest.TestCase):
             self.app.processEvents()
             self.assertTrue(cfg.ed_user.isEnabled())
             self.assertTrue(cfg.progress_bar.isHidden())
-            self.assertIn('disco bloqueado', cfg.lbl_error.text())
+            self.assertIn("disco bloqueado", cfg.lbl_error.text())
 
-        thumb = _make_jpg(self.tdir / 'ok.jpg')
+        thumb = _make_jpg(self.tdir / "ok.jpg")
         with (
-            patch.object(stories, 'media_probe', return_value=_probe_horiz()),
-            patch.object(stories, 'make_thumbnail', return_value=thumb),
+            patch.object(stories, "media_probe", return_value=_probe_horiz()),
+            patch.object(stories, "make_thumbnail", return_value=thumb),
         ):
             win = MainWindow(backend, tray_available=False)
             self.addCleanup(win.shutdown_workers)
             win.show()
-            self._pump_until(lambda: bool(win.snapshot) and win.config_tab.ed_user.isEnabled())
+            self._pump_until(
+                lambda: bool(win.snapshot) and win.config_tab.ed_user.isEnabled()
+            )
 
             cfg_idx = win.tabs.indexOf(win.config_tab)
-            self.assertEqual(win.tabs.tabText(cfg_idx), 'Configuração')
+            self.assertEqual(win.tabs.tabText(cfg_idx), "Configuração")
 
             # Editing marks tab with bullet indicator
-            win.config_tab.ed_user.setText('conta_editada')
+            win.config_tab.ed_user.setText("conta_editada")
             self.app.processEvents()
-            self.assertEqual(win.tabs.tabText(cfg_idx), 'Configuração •')
+            self.assertEqual(win.tabs.tabText(cfg_idx), "Configuração •")
             self.assertTrue(win.config_tab.has_unsaved_changes())
 
             # Close -> Cancelar keeps window open
@@ -383,27 +451,34 @@ class UxFramingAndConfigTests(unittest.TestCase):
                             btn.click()
                             break
                     return 0
+
                 return _fake_exec
 
-            with patch.object(QMessageBox, 'exec', new=_click_button('Cancelar')):
+            with patch.object(QMessageBox, "exec", new=_click_button("Cancelar")):
                 win.close()
                 self.assertTrue(win.isVisible())
 
             # Close -> Salvar e sair saves settings and closes
-            with patch.object(QMessageBox, 'exec', new=_click_button('Salvar e sair')):
+            with patch.object(QMessageBox, "exec", new=_click_button("Salvar e sair")):
                 win.close()
                 self.assertFalse(win.isVisible())
-            self.assertEqual(backend.health_service.settings()['IG_USERNAME'], 'conta_editada')
+            self.assertEqual(
+                backend.health_service.settings()["IG_USERNAME"], "conta_editada"
+            )
 
             # Reopen, edit again, Close -> Descartar e sair closes without saving
             win.show()
-            win.config_tab.ed_user.setText('conta_descartada')
+            win.config_tab.ed_user.setText("conta_descartada")
             self.app.processEvents()
-            with patch.object(QMessageBox, 'exec', new=_click_button('Descartar e sair')):
+            with patch.object(
+                QMessageBox, "exec", new=_click_button("Descartar e sair")
+            ):
                 win.close()
                 self.assertFalse(win.isVisible())
-            self.assertEqual(backend.health_service.settings()['IG_USERNAME'], 'conta_editada')
+            self.assertEqual(
+                backend.health_service.settings()["IG_USERNAME"], "conta_editada"
+            )
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

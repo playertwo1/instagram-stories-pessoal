@@ -1,4 +1,5 @@
 """Aba Próximo: faixa recolhível de configuração e prévia vertical local com ações de publicação."""
+
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -45,7 +46,11 @@ class _CurrentPageStackedWidget(QStackedWidget):
 
     def minimumSizeHint(self) -> QSize:
         current = self.currentWidget()
-        return current.minimumSizeHint() if current is not None else super().minimumSizeHint()
+        return (
+            current.minimumSizeHint()
+            if current is not None
+            else super().minimumSizeHint()
+        )
 
 
 class _NextEmptyStateCard(EmptyStateCard):
@@ -59,23 +64,27 @@ class _NextEmptyStateCard(EmptyStateCard):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(title, description, actions=actions, parent=parent)
-        self.setObjectName('Card')
+        self.setObjectName("Card")
         lay = self.layout()
         assert isinstance(lay, QVBoxLayout)
         lay.setContentsMargins(24, 24, 24, 24)
         lay.setSpacing(10)
         lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        self.lbl_badge = make_badge('FILA', PALETTE['text_secondary'], PALETTE['surface_alt'])
+        self.lbl_badge = make_badge(
+            "FILA", PALETTE["text_secondary"], PALETTE["surface_alt"]
+        )
         lay.insertWidget(0, self.lbl_badge, 0, Qt.AlignmentFlag.AlignHCenter)
 
         self.lbl_title.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        self.lbl_title.setStyleSheet(f'font-size: 15pt; font-weight: 700; color: {PALETTE["text"]};')
+        self.lbl_title.setStyleSheet(
+            f"font-size: 15pt; font-weight: 700; color: {PALETTE['text']};"
+        )
 
         self.lbl_description.setAlignment(Qt.AlignmentFlag.AlignHCenter)
 
-        self.lbl_meta = QLabel('')
-        self.lbl_meta.setObjectName('Subtle')
+        self.lbl_meta = QLabel("")
+        self.lbl_meta.setObjectName("Subtle")
         self.lbl_meta.setWordWrap(True)
         self.lbl_meta.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         # Inserir antes da linha de botões
@@ -128,10 +137,14 @@ class NextTab(QWidget):
 
         # Faixa recolhível de configuração inicial acima da prévia
         self.onboarding = OnboardingChecklistWidget()
-        self.onboarding.configure_account_requested.connect(self.configure_account_requested.emit)
+        self.onboarding.configure_account_requested.connect(
+            self.configure_account_requested.emit
+        )
         self.onboarding.login_requested.connect(self.login_requested.emit)
         self.onboarding.sync_requested.connect(self.sync_requested.emit)
-        self.onboarding.register_task_requested.connect(self.register_task_requested.emit)
+        self.onboarding.register_task_requested.connect(
+            self.register_task_requested.emit
+        )
         self.onboarding.toggled.connect(self._on_setup_toggled)
         next_root.addWidget(self.onboarding)
 
@@ -145,43 +158,49 @@ class NextTab(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
 
         self.left_card = QFrame()
-        self.left_card.setObjectName('CardAlt')
+        self.left_card.setObjectName("CardAlt")
         left_lay = QVBoxLayout(self.left_card)
         left_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_thumb = QLabel('Prévia local')
+        self.lbl_thumb = QLabel("Prévia local")
         self.lbl_thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_thumb.setMinimumSize(216, 384)
         self.lbl_thumb.setStyleSheet(
-            f'background-color: {PALETTE["bg"]}; border-radius: 10px; border: 1px solid {PALETTE["border"]};'
+            f"background-color: {PALETTE['bg']}; border-radius: 10px; border: 1px solid {PALETTE['border']};"
         )
         self.preview_error_box = QFrame()
         self.preview_error_box.setMinimumSize(216, 384)
         self.preview_error_box.setMaximumWidth(236)
         self.preview_error_box.setStyleSheet(
-            f'QFrame {{ background-color: {PALETTE["bg"]}; border-radius: 10px; '
-            f'border: 2px dashed {PALETTE["attention"]}; }}'
+            f"QFrame {{ background-color: {PALETTE['bg']}; border-radius: 10px; "
+            f"border: 2px dashed {PALETTE['attention']}; }}"
         )
         err_lay = QVBoxLayout(self.preview_error_box)
         err_lay.setContentsMargins(14, 18, 14, 18)
         err_lay.setSpacing(10)
         err_lay.addStretch(1)
-        self.lbl_preview_error_title = QLabel('Prévia local indisponível')
+        self.lbl_preview_error_title = QLabel("Prévia local indisponível")
         self.lbl_preview_error_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_preview_error_title.setWordWrap(True)
         self.lbl_preview_error_title.setStyleSheet(
-            f'border: none; color: {PALETTE["attention"]}; font-weight: 700;'
+            f"border: none; color: {PALETTE['attention']}; font-weight: 700;"
         )
-        self.lbl_preview_error_detail = QLabel('')
-        self.lbl_preview_error_detail.setObjectName('Muted')
+        self.lbl_preview_error_detail = QLabel("")
+        self.lbl_preview_error_detail.setObjectName("Muted")
         self.lbl_preview_error_detail.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_preview_error_detail.setWordWrap(True)
-        self.lbl_preview_error_detail.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
-        self.lbl_preview_error_detail.setStyleSheet('border: none;')
-        self.btn_retry_preview = QPushButton('Tentar novamente')
-        self.btn_retry_preview.setObjectName('PrimaryButton')
-        self.btn_retry_preview.setAccessibleName('Tentar gerar novamente a prévia local')
-        self.btn_preview_diag = QPushButton('Abrir diagnóstico')
-        self.btn_preview_diag.setAccessibleName('Abrir aba Diagnóstico para verificar ferramentas')
+        self.lbl_preview_error_detail.setSizePolicy(
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum
+        )
+        self.lbl_preview_error_detail.setStyleSheet("border: none;")
+        self.btn_retry_preview = QPushButton("Tentar novamente")
+        self.btn_retry_preview.setObjectName("PrimaryButton")
+        self.btn_retry_preview.setAccessibleName(
+            "Tentar gerar novamente a prévia local"
+        )
+        self.btn_preview_diag = QPushButton("Abrir diagnóstico")
+        self.btn_preview_diag.setAccessibleName(
+            "Abrir aba Diagnóstico para verificar ferramentas"
+        )
         err_lay.addWidget(self.lbl_preview_error_title)
         err_lay.addWidget(self.lbl_preview_error_detail)
         err_lay.addWidget(self.btn_retry_preview)
@@ -189,8 +208,8 @@ class NextTab(QWidget):
         err_lay.addStretch(1)
         self.preview_error_box.setVisible(False)
 
-        self.lbl_duration = QLabel('')
-        self.lbl_duration.setObjectName('Muted')
+        self.lbl_duration = QLabel("")
+        self.lbl_duration.setObjectName("Muted")
         self.lbl_duration.setAlignment(Qt.AlignmentFlag.AlignCenter)
         left_lay.addWidget(self.lbl_thumb)
         left_lay.addWidget(self.preview_error_box)
@@ -199,37 +218,43 @@ class NextTab(QWidget):
 
         right = QVBoxLayout()
         right.setSpacing(10)
-        self.lbl_next_badge = make_badge('PRÓXIMO PREVISTO', PALETTE['scheduled'], PALETTE['scheduled_bg'])
+        self.lbl_next_badge = make_badge(
+            "PRÓXIMO PREVISTO", PALETTE["scheduled"], PALETTE["scheduled_bg"]
+        )
         right.addWidget(self.lbl_next_badge, 0, Qt.AlignmentFlag.AlignLeft)
 
-        self.lbl_next_title = QLabel('Nenhum vídeo selecionado')
-        self.lbl_next_title.setObjectName('Title')
+        self.lbl_next_title = QLabel("Nenhum vídeo selecionado")
+        self.lbl_next_title.setObjectName("Title")
         self.lbl_next_title.setWordWrap(True)
-        self.lbl_next_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.lbl_next_title.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
         right.addWidget(self.lbl_next_title)
 
-        self.lbl_next_account = QLabel('')
-        self.lbl_next_account.setObjectName('Muted')
+        self.lbl_next_account = QLabel("")
+        self.lbl_next_account.setObjectName("Muted")
         self.lbl_next_account.setWordWrap(True)
         right.addWidget(self.lbl_next_account)
 
-        self.lbl_next_pos = QLabel('')
-        self.lbl_next_pos.setObjectName('Muted')
+        self.lbl_next_pos = QLabel("")
+        self.lbl_next_pos.setObjectName("Muted")
         self.lbl_next_pos.setWordWrap(True)
         right.addWidget(self.lbl_next_pos)
 
-        self.lbl_next_sync = QLabel('')
-        self.lbl_next_sync.setObjectName('Subtle')
+        self.lbl_next_sync = QLabel("")
+        self.lbl_next_sync.setObjectName("Subtle")
         self.lbl_next_sync.setWordWrap(True)
         right.addWidget(self.lbl_next_sync)
 
         self.media_box = QFrame()
-        self.media_box.setObjectName('CardAlt')
+        self.media_box.setObjectName("CardAlt")
         mbox_lay = QVBoxLayout(self.media_box)
-        self.lbl_media_status = QLabel('Verificando mídia local…')
-        self.lbl_media_status.setStyleSheet(f'font-weight: 700; color: {PALETTE["text_secondary"]};')
-        self.lbl_media_detail = QLabel('')
-        self.lbl_media_detail.setObjectName('Muted')
+        self.lbl_media_status = QLabel("Verificando mídia local…")
+        self.lbl_media_status.setStyleSheet(
+            f"font-weight: 700; color: {PALETTE['text_secondary']};"
+        )
+        self.lbl_media_detail = QLabel("")
+        self.lbl_media_detail.setObjectName("Muted")
         self.lbl_media_detail.setWordWrap(True)
         mbox_lay.addWidget(self.lbl_media_status)
         mbox_lay.addWidget(self.lbl_media_detail)
@@ -239,15 +264,21 @@ class NextTab(QWidget):
         framed_row_lay = QHBoxLayout(self.framed_active_row)
         framed_row_lay.setContentsMargins(0, 0, 0, 0)
         framed_row_lay.setSpacing(10)
-        self.lbl_framed_active = QLabel('')
-        self.lbl_framed_active.setStyleSheet(f'color: {PALETTE["primary"]}; font-weight: 600;')
+        self.lbl_framed_active = QLabel("")
+        self.lbl_framed_active.setStyleSheet(
+            f"color: {PALETTE['primary']}; font-weight: 600;"
+        )
         self.lbl_framed_active.setWordWrap(True)
         self.lbl_framed_active.setVisible(False)
-        self.btn_discard_framed = QPushButton('Usar original')
-        self.btn_discard_framed.setAccessibleName('Descartar cópia 9 por 16 e usar vídeo original')
+        self.btn_discard_framed = QPushButton("Usar original")
+        self.btn_discard_framed.setAccessibleName(
+            "Descartar cópia 9 por 16 e usar vídeo original"
+        )
         self.btn_discard_framed.setVisible(False)
         framed_row_lay.addWidget(self.lbl_framed_active, 1)
-        framed_row_lay.addWidget(self.btn_discard_framed, 0, Qt.AlignmentFlag.AlignVCenter)
+        framed_row_lay.addWidget(
+            self.btn_discard_framed, 0, Qt.AlignmentFlag.AlignVCenter
+        )
         self.framed_active_row.setVisible(False)
         right.addWidget(self.framed_active_row)
 
@@ -259,21 +290,23 @@ class NextTab(QWidget):
 
         actions = QHBoxLayout()
         actions.setSpacing(8)
-        self.btn_watch = QPushButton('Ver vídeo')
-        self.btn_watch.setAccessibleName('Abrir vídeo local no player padrão')
-        self.btn_frame = QPushButton('Enquadrar 9:16')
-        self.btn_frame.setAccessibleName('Ajustar enquadramento 9 por 16')
-        self.btn_publish = QPushButton('Publicar agora')
-        self.btn_publish.setObjectName('PrimaryButton')
-        self.btn_publish.setAccessibleName('Publicar agora com confirmação')
+        self.btn_watch = QPushButton("Ver vídeo")
+        self.btn_watch.setAccessibleName("Abrir vídeo local no player padrão")
+        self.btn_frame = QPushButton("Enquadrar 9:16")
+        self.btn_frame.setAccessibleName("Ajustar enquadramento 9 por 16")
+        self.btn_publish = QPushButton("Publicar agora")
+        self.btn_publish.setObjectName("PrimaryButton")
+        self.btn_publish.setAccessibleName("Publicar agora com confirmação")
         actions.addWidget(self.btn_watch)
         actions.addWidget(self.btn_frame)
         actions.addWidget(self.btn_publish)
         actions.addStretch(1)
         right.addLayout(actions)
 
-        self.lbl_confirm_hint = QLabel('Você confirma o vídeo e a conta antes de enviar.')
-        self.lbl_confirm_hint.setObjectName('Subtle')
+        self.lbl_confirm_hint = QLabel(
+            "Você confirma o vídeo e a conta antes de enviar."
+        )
+        self.lbl_confirm_hint.setObjectName("Subtle")
         self.lbl_confirm_hint.setWordWrap(True)
         right.addWidget(self.lbl_confirm_hint)
         right.addStretch(1)
@@ -287,11 +320,11 @@ class NextTab(QWidget):
         empty_lay.setContentsMargins(0, 0, 0, 0)
         empty_lay.setSpacing(0)
         self.next_empty_card = _NextEmptyStateCard(
-            'Nenhum vídeo elegível na fila',
-            'Adicione arquivos .mp4 na pasta de vídeos ou clique em Atualizar fila para carregar a rodada.',
+            "Nenhum vídeo elegível na fila",
+            "Adicione arquivos .mp4 na pasta de vídeos ou clique em Atualizar fila para carregar a rodada.",
             actions=[
-                ('Atualizar fila', self.sync_requested.emit, True),
-                ('Abrir pasta de vídeos', self.open_video_folder_requested.emit, False),
+                ("Atualizar fila", self.sync_requested.emit, True),
+                ("Abrir pasta de vídeos", self.open_video_folder_requested.emit, False),
             ],
         )
         self.next_empty_card.setMinimumHeight(200)
@@ -325,7 +358,9 @@ class NextTab(QWidget):
             if w is None:
                 continue
             if w is page:
-                w.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+                w.setSizePolicy(
+                    QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred
+                )
                 w.setMaximumHeight(16777215)
             else:
                 w.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
@@ -340,13 +375,15 @@ class NextTab(QWidget):
 
     def _empty_description_text(self, videos_in_strip: bool) -> str:
         if videos_in_strip:
-            return 'Adicione arquivos .mp4 na pasta de vídeos para começar a montar a rodada.'
-        return 'Adicione arquivos .mp4 na pasta de vídeos ou clique em Atualizar fila para carregar a rodada.'
+            return "Adicione arquivos .mp4 na pasta de vídeos para começar a montar a rodada."
+        return "Adicione arquivos .mp4 na pasta de vídeos ou clique em Atualizar fila para carregar a rodada."
 
     def sync_primary_buttons(self) -> None:
         strip_owns_primary = self.onboarding.owns_primary()
-        videos_in_strip = self.onboarding.step_visible('videos')
-        OnboardingChecklistWidget.set_button_primary(self.btn_publish, not strip_owns_primary)
+        videos_in_strip = self.onboarding.step_visible("videos")
+        OnboardingChecklistWidget.set_button_primary(
+            self.btn_publish, not strip_owns_primary
+        )
         if self.next_empty_card.buttons:
             btn_sync = self.next_empty_card.buttons[0]
             btn_sync.setVisible(not videos_in_strip)
@@ -358,10 +395,13 @@ class NextTab(QWidget):
                 btn_folder = self.next_empty_card.buttons[1]
                 btn_folder.setVisible(True)
                 OnboardingChecklistWidget.set_button_primary(btn_folder, False)
-        self.next_empty_card.lbl_description.setText(self._empty_description_text(videos_in_strip))
+        self.next_empty_card.lbl_description.setText(
+            self._empty_description_text(videos_in_strip)
+        )
 
     def load_cached_pixmap_with_error(
-        self, thumb_file: object,
+        self,
+        thumb_file: object,
     ) -> tuple[QPixmap | None, ThumbKey | None, str | None]:
         if not thumb_file:
             return None, None, None
@@ -370,20 +410,22 @@ class NextTab(QWidget):
             st = path.stat()
             resolved = str(path.resolve())
         except OSError:
-            return None, None, 'Não foi possível ler o arquivo de prévia local.'
+            return None, None, "Não foi possível ler o arquivo de prévia local."
         key: ThumbKey = (resolved, st.st_mtime_ns, st.st_size)
         cached = self._pixmap_cache.get(key)
         if cached is not None:
             return cached, key, None
         pm = QPixmap(str(path))
         if pm.isNull():
-            return None, None, 'A imagem da prévia local está corrompida ou ilegível.'
+            return None, None, "A imagem da prévia local está corrompida ou ilegível."
         if len(self._pixmap_cache) >= 32:
             self._pixmap_cache.pop(next(iter(self._pixmap_cache)))
         self._pixmap_cache[key] = pm
         return pm, key, None
 
-    def load_cached_pixmap(self, thumb_file: object) -> tuple[QPixmap | None, ThumbKey | None]:
+    def load_cached_pixmap(
+        self, thumb_file: object
+    ) -> tuple[QPixmap | None, ThumbKey | None]:
         pm, key, _err = self.load_cached_pixmap_with_error(thumb_file)
         return pm, key
 
@@ -429,7 +471,9 @@ class NextTab(QWidget):
 
     def set_framing_busy(self, busy: bool) -> None:
         if busy:
-            self.framing_progress_bar.start('Atualizando prévia do vídeo enquadrado…', cancellable=False)
+            self.framing_progress_bar.start(
+                "Atualizando prévia do vídeo enquadrado…", cancellable=False
+            )
         else:
             self.framing_progress_bar.stop()
 
@@ -448,43 +492,53 @@ class NextTab(QWidget):
         current_thumb_error: str | None = None,
         framed_thumb_error: str | None = None,
     ) -> str | None:
-        cand = snap.get('next_candidate')
-        block = snap.get('blocking_reason')
-        today_posted = snap.get('today_status') == 'posted'
-        sync_info = snap.get('last_sync') or {}
-        sync_txt = f'Última atualização: {sync_info.get("last_success_local") or "não registrada"}'
-        if sync_info.get('stale'):
-            sync_txt += ' (em cache — última tentativa falhou)'
+        cand = snap.get("next_candidate")
+        block = snap.get("blocking_reason")
+        today_posted = snap.get("today_status") == "posted"
+        sync_info = snap.get("last_sync") or {}
+        sync_txt = f"Última atualização: {sync_info.get('last_success_local') or 'não registrada'}"
+        if sync_info.get("stale"):
+            sync_txt += " (em cache — última tentativa falhou)"
         self.lbl_next_sync.setText(sync_txt)
 
-        subtitle = self.onboarding.update_from_snapshot(snap, is_demo=backend.is_demo, busy=busy)
+        subtitle = self.onboarding.update_from_snapshot(
+            snap, is_demo=backend.is_demo, busy=busy
+        )
         self.sync_primary_buttons()
 
         if cand is None:
             self._last_rendered_thumb_key = None
             self.lbl_thumb.setPixmap(QPixmap())
-            self.lbl_thumb.setText('Sem vídeo')
-            self.lbl_duration.setText('')
-            empty_state = snap.get('tray_state') or 'no_videos'
-            if empty_state == 'ready':
-                empty_state = 'no_videos'
+            self.lbl_thumb.setText("Sem vídeo")
+            self.lbl_duration.setText("")
+            empty_state = snap.get("tray_state") or "no_videos"
+            if empty_state == "ready":
+                empty_state = "no_videos"
             fg, bg = badge_colors_for_tray_state(empty_state)
-            update_badge(self.lbl_next_badge, 'FILA', fg, bg)
-            self.next_empty_card.set_badge('FILA', fg, bg)
-            empty_msg = (snap.get('queue') or {}).get('empty_message') or 'Nenhum vídeo elegível'
-            account = str(snap.get('account') or '').strip()
-            account_txt = f'Conta de destino: @{account}' if account else 'Conta de destino: não configurada'
-            self.lbl_next_title.setText('')
+            update_badge(self.lbl_next_badge, "FILA", fg, bg)
+            self.next_empty_card.set_badge("FILA", fg, bg)
+            empty_msg = (snap.get("queue") or {}).get(
+                "empty_message"
+            ) or "Nenhum vídeo elegível"
+            account = str(snap.get("account") or "").strip()
+            account_txt = (
+                f"Conta de destino: @{account}"
+                if account
+                else "Conta de destino: não configurada"
+            )
+            self.lbl_next_title.setText("")
             self.lbl_next_account.setText(account_txt)
-            self.lbl_next_pos.setText('')
-            self.lbl_media_status.setText('Sem arquivo para validar')
-            self.lbl_media_status.setStyleSheet(f'font-weight: 700; color: {PALETTE["text_secondary"]};')
-            self.lbl_media_detail.setText('')
+            self.lbl_next_pos.setText("")
+            self.lbl_media_status.setText("Sem arquivo para validar")
+            self.lbl_media_status.setStyleSheet(
+                f"font-weight: 700; color: {PALETTE['text_secondary']};"
+            )
+            self.lbl_media_detail.setText("")
             self.next_empty_card.set_content(
                 empty_msg,
-                self._empty_description_text(self.onboarding.step_visible('videos')),
+                self._empty_description_text(self.onboarding.step_visible("videos")),
             )
-            self.next_empty_card.set_meta(f'{account_txt} · {sync_txt}')
+            self.next_empty_card.set_meta(f"{account_txt} · {sync_txt}")
             self.btn_watch.setEnabled(False)
             self.btn_frame.setEnabled(False)
             self.btn_publish.setEnabled(False)
@@ -492,23 +546,31 @@ class NextTab(QWidget):
             self.framed_active_row.setVisible(False)
             self.preview_error_box.setVisible(False)
             self.lbl_thumb.setVisible(True)
-            self.lbl_confirm_hint.setText('Publicação indisponível: não há vídeo elegível na fila.')
+            self.lbl_confirm_hint.setText(
+                "Publicação indisponível: não há vídeo elegível na fila."
+            )
             self.lbl_framed_active.setVisible(False)
             self._set_stack_page(self.empty_page)
             return subtitle
 
         self._set_stack_page(self.preview_page)
 
-        framed_ready = active_framed_copy is not None and framed_thumb is not None and not framed_thumb.isNull()
-        framed_preview_missing = active_framed_copy is not None and not framed_ready and not framing_busy
+        framed_ready = (
+            active_framed_copy is not None
+            and framed_thumb is not None
+            and not framed_thumb.isNull()
+        )
+        framed_preview_missing = (
+            active_framed_copy is not None and not framed_ready and not framing_busy
+        )
         if active_framed_copy is not None:
             active_thumb = framed_thumb if framed_ready else None
             active_thumb_key = framed_thumb_key if framed_ready else None
-            thumb_kind = 'framed'
+            thumb_kind = "framed"
         else:
             active_thumb = current_thumb
             active_thumb_key = current_thumb_key
-            thumb_kind = 'orig'
+            thumb_kind = "orig"
 
         render_key = (
             (thumb_kind, active_thumb_key)
@@ -518,61 +580,80 @@ class NextTab(QWidget):
         if active_thumb and not active_thumb.isNull():
             self.preview_error_box.setVisible(False)
             self.lbl_thumb.setVisible(True)
-            if render_key is None or render_key != self._last_rendered_thumb_key or self.lbl_thumb.pixmap().isNull():
-                self.lbl_thumb.setPixmap(self._get_scaled_pixmap(active_thumb, active_thumb_key, 216, 384))
+            if (
+                render_key is None
+                or render_key != self._last_rendered_thumb_key
+                or self.lbl_thumb.pixmap().isNull()
+            ):
+                self.lbl_thumb.setPixmap(
+                    self._get_scaled_pixmap(active_thumb, active_thumb_key, 216, 384)
+                )
                 self._last_rendered_thumb_key = render_key
         elif active_framed_copy is not None and framing_busy:
             self._last_rendered_thumb_key = None
             self.preview_error_box.setVisible(False)
             self.lbl_thumb.setVisible(True)
             self.lbl_thumb.setPixmap(QPixmap())
-            self.lbl_thumb.setText('Gerando prévia\n9:16…')
+            self.lbl_thumb.setText("Gerando prévia\n9:16…")
         else:
             self._last_rendered_thumb_key = None
             self.lbl_thumb.setPixmap(QPixmap())
             self.lbl_thumb.setVisible(False)
             self.preview_error_box.setVisible(True)
             if active_framed_copy is not None:
-                self.lbl_preview_error_title.setText('Prévia 9:16 indisponível')
+                self.lbl_preview_error_title.setText("Prévia 9:16 indisponível")
                 self.lbl_preview_error_detail.setText(
-                    framed_thumb_error or 'Não foi possível carregar a prévia da cópia local 9:16.'
+                    framed_thumb_error
+                    or "Não foi possível carregar a prévia da cópia local 9:16."
                 )
-                self.btn_retry_preview.setText('Regerar prévia 9:16')
+                self.btn_retry_preview.setText("Regerar prévia 9:16")
             else:
-                self.lbl_preview_error_title.setText('Prévia local indisponível')
+                self.lbl_preview_error_title.setText("Prévia local indisponível")
                 self.lbl_preview_error_detail.setText(
                     current_thumb_error
-                    or snap.get('thumb_error')
-                    or 'Não foi possível gerar a prévia local do vídeo.'
+                    or snap.get("thumb_error")
+                    or "Não foi possível gerar a prévia local do vídeo."
                 )
-                self.btn_retry_preview.setText('Tentar novamente')
+                self.btn_retry_preview.setText("Tentar novamente")
             self.btn_retry_preview.setEnabled(not busy and not framing_busy)
             self.btn_preview_diag.setEnabled(not busy)
 
-        mc = cand['media_check']
-        dur = mc.get('duration') or 0.0
-        self.lbl_duration.setText(f'00:{int(dur):02d}' if dur < 60 else f'{int(dur)}s')
-        fg, bg = badge_colors_for_tray_state(snap.get('tray_state', 'ready'))
-        update_badge(self.lbl_next_badge, snap.get('tray_label', 'PRÓXIMO').upper(), fg, bg)
-        self.lbl_next_title.setText(cand['filename'])
-        self.lbl_next_account.setText(f'Conta de destino  @{cand["account"]}')
-        self.lbl_next_pos.setText(f'Vídeo {cand["position"]} de {cand["total_in_cycle"]}  ·  Rodada {cand["cycle_id"]}')
+        mc = cand["media_check"]
+        dur = mc.get("duration") or 0.0
+        self.lbl_duration.setText(f"00:{int(dur):02d}" if dur < 60 else f"{int(dur)}s")
+        fg, bg = badge_colors_for_tray_state(snap.get("tray_state", "ready"))
+        update_badge(
+            self.lbl_next_badge, snap.get("tray_label", "PRÓXIMO").upper(), fg, bg
+        )
+        self.lbl_next_title.setText(cand["filename"])
+        self.lbl_next_account.setText(f"Conta de destino  @{cand['account']}")
+        self.lbl_next_pos.setText(
+            f"Vídeo {cand['position']} de {cand['total_in_cycle']}  ·  Rodada {cand['cycle_id']}"
+        )
 
         if active_framed_copy is not None:
-            mode_pt = 'Encaixar' if active_framed_copy.mode == 'fit' else 'Preencher'
+            mode_pt = "Encaixar" if active_framed_copy.mode == "fit" else "Preencher"
             if framed_preview_missing:
-                self.lbl_media_status.setText('Cópia local 9:16 pronta (prévia não verificada)')
-                self.lbl_media_status.setStyleSheet(f'font-weight: 700; color: {PALETTE["attention"]};')
+                self.lbl_media_status.setText(
+                    "Cópia local 9:16 pronta (prévia não verificada)"
+                )
+                self.lbl_media_status.setStyleSheet(
+                    f"font-weight: 700; color: {PALETTE['attention']};"
+                )
                 self.lbl_media_detail.setText(
-                    f'{mode_pt} · {active_framed_copy.width} × {active_framed_copy.height} · regere a prévia para conferir'
+                    f"{mode_pt} · {active_framed_copy.width} × {active_framed_copy.height} · regere a prévia para conferir"
                 )
             else:
-                self.lbl_media_status.setText('Cópia local 9:16 pronta')
-                self.lbl_media_status.setStyleSheet(f'font-weight: 700; color: {PALETTE["success"]};')
-                self.lbl_media_detail.setText(
-                    f'{mode_pt} · {active_framed_copy.width} × {active_framed_copy.height} · pronto para envio'
+                self.lbl_media_status.setText("Cópia local 9:16 pronta")
+                self.lbl_media_status.setStyleSheet(
+                    f"font-weight: 700; color: {PALETTE['success']};"
                 )
-            self.lbl_framed_active.setText('Cópia local pronta para envio confirmado (original intacto).')
+                self.lbl_media_detail.setText(
+                    f"{mode_pt} · {active_framed_copy.width} × {active_framed_copy.height} · pronto para envio"
+                )
+            self.lbl_framed_active.setText(
+                "Cópia local pronta para envio confirmado (original intacto)."
+            )
             self.lbl_framed_active.setVisible(True)
             self.btn_discard_framed.setVisible(True)
             self.btn_discard_framed.setEnabled(not busy and not framing_busy)
@@ -582,30 +663,40 @@ class NextTab(QWidget):
             self.lbl_framed_active.setVisible(False)
             self.btn_discard_framed.setVisible(False)
             self.framed_active_row.setVisible(False)
-            if mc['ok']:
-                self.lbl_media_status.setText('Vídeo verificado')
-                self.lbl_media_status.setStyleSheet(f'font-weight: 700; color: {PALETTE["success"]};')
+            if mc["ok"]:
+                self.lbl_media_status.setText("Vídeo verificado")
+                self.lbl_media_status.setStyleSheet(
+                    f"font-weight: 700; color: {PALETTE['success']};"
+                )
                 media_ready = True
-            elif mc['status'] == 'warning':
-                self.lbl_media_status.setText('Precisa de enquadramento 9:16')
-                self.lbl_media_status.setStyleSheet(f'font-weight: 700; color: {PALETTE["attention"]};')
+            elif mc["status"] == "warning":
+                self.lbl_media_status.setText("Precisa de enquadramento 9:16")
+                self.lbl_media_status.setStyleSheet(
+                    f"font-weight: 700; color: {PALETTE['attention']};"
+                )
                 media_ready = False
             else:
-                self.lbl_media_status.setText('Bloqueado na validação local')
-                self.lbl_media_status.setStyleSheet(f'font-weight: 700; color: {PALETTE["danger"]};')
+                self.lbl_media_status.setText("Bloqueado na validação local")
+                self.lbl_media_status.setStyleSheet(
+                    f"font-weight: 700; color: {PALETTE['danger']};"
+                )
                 media_ready = False
-            self.lbl_media_detail.setText(mc.get('summary') or '')
+            self.lbl_media_detail.setText(mc.get("summary") or "")
 
-        file_exists = cand.get('file_exists')
-        file_ok = bool(file_exists) if file_exists is not None else Path(cand['path']).is_file()
-        session_ok = backend.is_demo or bool(snap.get('session_ready'))
+        file_exists = cand.get("file_exists")
+        file_ok = (
+            bool(file_exists)
+            if file_exists is not None
+            else Path(cand["path"]).is_file()
+        )
+        session_ok = backend.is_demo or bool(snap.get("session_ready"))
         self.btn_watch.setEnabled(not busy and not framing_busy and file_ok)
         self.btn_frame.setEnabled(
             not busy
             and not framing_busy
             and file_ok
-            and mc.get('duration', 0) >= 1
-            and mc.get('duration', 0) <= 60
+            and mc.get("duration", 0) >= 1
+            and mc.get("duration", 0) <= 60
         )
         can_publish = (
             not busy
@@ -614,28 +705,46 @@ class NextTab(QWidget):
             and media_ready
             and session_ok
             and not today_posted
-            and (block is None or block.get('code') != 'uncertain_attempt')
+            and (block is None or block.get("code") != "uncertain_attempt")
         )
         self.btn_publish.setEnabled(can_publish)
         if can_publish:
-            self.lbl_confirm_hint.setText('Você confirma o vídeo e a conta antes de enviar.')
+            self.lbl_confirm_hint.setText(
+                "Você confirma o vídeo e a conta antes de enviar."
+            )
         elif busy:
-            self.lbl_confirm_hint.setText('Aguarde a operação atual terminar para publicar.')
+            self.lbl_confirm_hint.setText(
+                "Aguarde a operação atual terminar para publicar."
+            )
         elif framing_busy:
-            self.lbl_confirm_hint.setText('Aguarde o enquadramento terminar para publicar.')
-        elif block is not None and block.get('code') == 'uncertain_attempt':
-            self.lbl_confirm_hint.setText('Publicação bloqueada: confirme primeiro a tentativa incerta no aviso acima.')
+            self.lbl_confirm_hint.setText(
+                "Aguarde o enquadramento terminar para publicar."
+            )
+        elif block is not None and block.get("code") == "uncertain_attempt":
+            self.lbl_confirm_hint.setText(
+                "Publicação bloqueada: confirme primeiro a tentativa incerta no aviso acima."
+            )
         elif today_posted:
-            self.lbl_confirm_hint.setText('Já existe um Story publicado hoje; o próximo envio será liberado amanhã.')
+            self.lbl_confirm_hint.setText(
+                "Já existe um Story publicado hoje; o próximo envio será liberado amanhã."
+            )
         elif not file_ok:
-            self.lbl_confirm_hint.setText('Publicação indisponível: o arquivo de vídeo não foi encontrado no cache.')
-        elif not media_ready and mc.get('status') == 'warning':
-            self.lbl_confirm_hint.setText('Publicação bloqueada: use "Enquadrar 9:16" para ajustar o vídeo antes de enviar.')
+            self.lbl_confirm_hint.setText(
+                "Publicação indisponível: o arquivo de vídeo não foi encontrado no cache."
+            )
+        elif not media_ready and mc.get("status") == "warning":
+            self.lbl_confirm_hint.setText(
+                'Publicação bloqueada: use "Enquadrar 9:16" para ajustar o vídeo antes de enviar.'
+            )
         elif not media_ready:
-            detail = mc.get('summary') or 'verifique o arquivo de mídia.'
-            self.lbl_confirm_hint.setText(f'Publicação bloqueada na validação local: {detail}')
+            detail = mc.get("summary") or "verifique o arquivo de mídia."
+            self.lbl_confirm_hint.setText(
+                f"Publicação bloqueada na validação local: {detail}"
+            )
         elif not session_ok:
-            self.lbl_confirm_hint.setText('Publicação bloqueada: entre no Instagram para validar a sessão antes de enviar.')
+            self.lbl_confirm_hint.setText(
+                "Publicação bloqueada: entre no Instagram para validar a sessão antes de enviar."
+            )
         else:
-            self.lbl_confirm_hint.setText('Publicação indisponível no momento.')
+            self.lbl_confirm_hint.setText("Publicação indisponível no momento.")
         return subtitle
