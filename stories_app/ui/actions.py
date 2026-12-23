@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QMessageBox, QWidget
 import stories
 from stories_app import health
 from stories_app.framing import FramedCopyResult, cleanup_abandoned_copies
+from stories_app.sanitizer import sanitize_text
 from stories_app.ui.controller import UIStateController, confirm_instagram_login
 from stories_app.ui.dialogs import (
     ConfirmPublishDialog,
@@ -23,6 +24,7 @@ from stories_app.ui.workers import CallableWorker
 
 if TYPE_CHECKING:
     from stories_app.ui.backend import AppBackend
+    from stories_app.ui.config_tab import ConfigTab
     from stories_app.ui.diagnostics_tab import DiagnosticsTab
     from stories_app.ui.next_tab import NextTab
     from stories_app.ui.shell_widgets import FooterBar
@@ -43,12 +45,16 @@ class WindowActionsMixin:
         snapshot: dict
         current_thumb: QPixmap | None
         framed_thumb: QPixmap | None
+        _current_thumb_key: tuple[str, int, int] | None
         _framed_thumb_key: tuple[str, int, int] | None
+        _current_thumb_error: str | None
+        _framed_thumb_error: str | None
         active_framed_copy: FramedCopyResult | None
         _framing_busy: bool
         _worker_pool: WorkerPool
         ui_controller: UIStateController
         next_tab: NextTab
+        config_tab: ConfigTab
         diag_tab: DiagnosticsTab
         footer: FooterBar
 
@@ -112,58 +118,144 @@ class WindowActionsMixin:
         if not cand:
             return
         target = self.active_framed_copy.copy_path if self.active_framed_copy else Path(cand['path'])
-        if target.is_file():
+        msgbox = _app_symbol('QMessageBox', QMessageBox)
+        if not target.is_file():
+            msgbox.warning(
+                self._parent_widget(),
+                'Ver vídeo',
+                'O arquivo de vídeo não foi encontrado no disco. Atualize a fila ou abra a pasta de vídeos.',
+            )
+            return
+        try:
             self.backend.open_video_fn(target)
+        except Exception as exc:  # noqa: BLE001  # UI boundary: warn user on video playback launch failure
+            msgbox.warning(
+                self._parent_widget(),
+                'Ver vídeo',
+                f'Não foi possível abrir o vídeo no player padrão: {sanitize_text(str(exc))}',
+            )
+
+    def _schedule_framed_cleanup(self, framed_dir: Path, keep_copy: FramedCopyResult | None) -> None:
+        protected_paths = {keep_copy.copy_path} if keep_copy is not None else set()
+
+        def _cleanup() -> None:
+            cleanup_abandoned_copies(
+                framed_dir,
+                protected_paths=protected_paths,
+                protected_hashes=self.backend.protected_framed_hashes(),
+            )
+
+        worker = CallableWorker(_cleanup)
+        self._worker_pool.start(worker)
+
+    def _discard_framed_copy(self) -> None:
+        if self._busy or self._framing_busy or self.active_framed_copy is None:
+            return
+        self.active_framed_copy = None
+        self.framed_thumb = None
+        self._framed_thumb_key = None
+        self._framed_thumb_error = None
+        if self.snapshot:
+            self._update_next_tab(self.snapshot)
+        self.ui_controller.notify_feedback('Cópia 9:16 descartada. Voltando ao vídeo original.')
+        self._schedule_framed_cleanup(self.backend.work_dir / 'framed', None)
+
+    def _start_framed_postprocess(self, framed_copy: FramedCopyResult, framed_dir: Path) -> None:
+        self.framed_thumb = None
+        self._framed_thumb_key = None
+        self._framed_thumb_error = None
+        self._framing_busy = True
+        self.next_tab.set_framing_busy(True)
+        if self.snapshot:
+            self._update_next_tab(self.snapshot)
+
+        def _postprocess() -> dict:
+            thumb_file = self.backend.load_framed_thumb(framed_copy)
+            thumb_error = self.backend.last_framed_thumb_error if not thumb_file else None
+            cleanup_abandoned_copies(
+                framed_dir,
+                protected_paths={framed_copy.copy_path},
+                protected_hashes=self.backend.protected_framed_hashes(),
+            )
+            return {'thumb_file': thumb_file, 'thumb_error': thumb_error, 'framed_copy': framed_copy}
+
+        worker = CallableWorker(_postprocess)
+        worker.completed.connect(self._on_framing_postprocess_done)
+        worker.failed.connect(self._on_framing_postprocess_failed)
+        self._worker_pool.start(worker)
+
+    def _retry_preview(self) -> None:
+        if self._busy or self._framing_busy:
+            return
+        if self.active_framed_copy is not None:
+            self._start_framed_postprocess(self.active_framed_copy, self.backend.work_dir / 'framed')
+        else:
+            self.refresh_snapshot()
+
+    def _reload_candidate_preview(self, cand: dict) -> tuple[QPixmap | None, str | None]:
+        target_thumb = self.backend.thumb_dir / f'{cand["sha256"][:16]}.jpg'
+        try:
+            if target_thumb.is_file():
+                target_thumb.unlink()
+            stories.make_thumbnail(Path(cand['path']), output_path=target_thumb)
+        except Exception as exc:  # noqa: BLE001  # UI boundary: return preview error to dialog
+            err = sanitize_text(str(exc)) or 'Não foi possível gerar a prévia local do vídeo.'
+            self._current_thumb_error = err
+            return None, err
+        pm, key, load_err = self.next_tab.load_cached_pixmap_with_error(str(target_thumb))
+        self.current_thumb, self._current_thumb_key = pm, key
+        self._current_thumb_error = load_err
+        if self.snapshot:
+            self.snapshot['thumb_error'] = load_err
+            self._update_next_tab(self.snapshot)
+        return pm, load_err
 
     def _open_framing_dialog(self) -> None:
         if self._busy or self._framing_busy or not (cand := self.snapshot.get('next_candidate')):
             return
         framed_dir = self.backend.work_dir / 'framed'
         framing_cls = _app_symbol('FramingDialog', FramingDialog)
+        kwargs: dict[str, Any] = {
+            'out_dir': framed_dir,
+            'open_video_fn': self.backend.open_video_fn,
+            'parent': self._parent_widget(),
+        }
+        if framing_cls is FramingDialog:
+            kwargs['initial_copy'] = self.active_framed_copy
+            kwargs['preview_error'] = self._current_thumb_error or self.snapshot.get('thumb_error')
+            kwargs['reload_preview_fn'] = lambda: self._reload_candidate_preview(cand)
         dlg = framing_cls(
             Path(cand['path']),
             cand['filename'],
             cand['sha256'],
             cand['media_check'],
             self.current_thumb,
-            out_dir=framed_dir,
-            open_video_fn=self.backend.open_video_fn,
-            parent=self._parent_widget(),
+            **kwargs,
         )
         if dlg.exec() == framing_cls.DialogCode.Accepted and dlg.result_copy is not None:
-            framed_copy = dlg.result_copy
-            self.active_framed_copy = framed_copy
-            self.framed_thumb = None
-            self._framed_thumb_key = None
-            self._framing_busy = True
-            self.next_tab.set_framing_busy(True)
-            self._update_next_tab(self.snapshot)
-
-            def _postprocess() -> dict:
-                thumb_file = self.backend.load_framed_thumb(framed_copy)
-                cleanup_abandoned_copies(
-                    framed_dir,
-                    protected_paths={framed_copy.copy_path},
-                    protected_hashes=self.backend.protected_framed_hashes(),
-                )
-                return {'thumb_file': thumb_file, 'framed_copy': framed_copy}
-
-            worker = CallableWorker(_postprocess)
-            worker.completed.connect(self._on_framing_postprocess_done)
-            worker.failed.connect(self._on_framing_postprocess_failed)
-            self._worker_pool.start(worker)
+            self.active_framed_copy = dlg.result_copy
+            self._start_framed_postprocess(dlg.result_copy, framed_dir)
+        else:
+            self._schedule_framed_cleanup(framed_dir, self.active_framed_copy)
 
     def _on_framing_postprocess_done(self, res: dict) -> None:
         self._framing_busy = False
         self.next_tab.set_framing_busy(False)
         if self.active_framed_copy == res.get('framed_copy'):
-            self.framed_thumb, self._framed_thumb_key = self.next_tab.load_cached_pixmap(res.get('thumb_file'))
+            pm, key, load_err = self.next_tab.load_cached_pixmap_with_error(res.get('thumb_file'))
+            self.framed_thumb, self._framed_thumb_key = pm, key
+            self._framed_thumb_error = (
+                load_err or res.get('thumb_error')
+                if pm is None
+                else None
+            )
         if self.snapshot:
             self._update_next_tab(self.snapshot)
 
     def _on_framing_postprocess_failed(self, msg: str) -> None:
         self._framing_busy = False
         self.next_tab.set_framing_busy(False)
+        self._framed_thumb_error = sanitize_text(msg) or 'Não foi possível atualizar a prévia local.'
         if self.snapshot:
             self._update_next_tab(self.snapshot)
         msgbox = _app_symbol('QMessageBox', QMessageBox)
@@ -223,6 +315,7 @@ class WindowActionsMixin:
             self.active_framed_copy = None
             self.framed_thumb = None
             self._framed_thumb_key = None
+            self._framed_thumb_error = None
             self.ui_controller.notify_feedback(res.get('message') or 'Story publicado.')
         else:
             msgbox = _app_symbol('QMessageBox', QMessageBox)
@@ -383,3 +476,34 @@ class WindowActionsMixin:
         msgbox = _app_symbol('QMessageBox', QMessageBox)
         msgbox.warning(self._parent_widget(), 'Erro', msg)
         self.refresh_snapshot()
+
+    def _confirm_close_with_unsaved_config(self) -> bool:
+        """Retorna True se o fechamento pode prosseguir; False para cancelar."""
+        if not self.config_tab.has_unsaved_changes():
+            return True
+        from PySide6.QtWidgets import QApplication
+
+        msgbox_cls = _app_symbol('QMessageBox', QMessageBox)
+        box = msgbox_cls(self._parent_widget())
+        box.setWindowTitle('Alterações não salvas')
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setText('Você tem alterações não salvas na aba Configuração.')
+        box.setInformativeText('Deseja salvar antes de sair?')
+        btn_save = box.addButton('Salvar e sair', QMessageBox.ButtonRole.AcceptRole)
+        btn_discard = box.addButton('Descartar e sair', QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton('Cancelar', QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is btn_discard:
+            return True
+        if clicked is btn_save:
+            self.config_tab.save()
+            self.config_tab.wait()
+            app = QApplication.instance()
+            if app is not None:
+                app.processEvents()
+            if self.config_tab.has_unsaved_changes():
+                self.show_tab('config')
+                return False
+            return True
+        return False

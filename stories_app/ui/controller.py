@@ -38,10 +38,6 @@ class UIStateController(QObject):
         return self._active_op is not None
 
     @property
-    def active_operation(self) -> str | None:
-        return self._active_op
-
-    @property
     def status_text(self) -> str:
         return self._status_text
 

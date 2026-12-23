@@ -178,7 +178,7 @@ class PlainPortugueseUiTests(unittest.TestCase):
                 QPixmap(160, 90),
                 out_dir=Path(d) / 'framed',
             )
-            self.addCleanup(dlg.close)
+            self.addCleanup(lambda: (setattr(dlg, '_unapplied_render', False), dlg.close()))
             dlg.show()
             self.app.processEvents()
             self.assertEqual(dlg.btn_cancel_render.text(), 'Cancelar')

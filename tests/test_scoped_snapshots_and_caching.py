@@ -1246,6 +1246,91 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
             self.assertLess(periodic_counts['sql'], full_counts['sql'])
             self.assertLess(periodic_ms, full_ms)
 
+    def test_queue_tab_incremental_diff_reuses_cards_and_updates_first_badge(self) -> None:
+        from PySide6.QtWidgets import QLabel
+
+        from stories_app.ui.queue_tab import QueueTab
+
+        qt = QueueTab()
+        self.addCleanup(qt.close)
+        qt.show()
+
+        def _snap(names: list[tuple[int, str]]) -> dict:
+            items = [
+                {
+                    'video_id': vid,
+                    'filename': n,
+                    'position': idx + 1,
+                    'file_exists': True,
+                    'media_check': {'ok': True, 'summary': '9:16 OK'},
+                }
+                for idx, (vid, n) in enumerate(names)
+            ]
+            return {
+                'queue': {'remaining': items, 'posted_count': 0, 'total_in_cycle': len(items)},
+                'cycle': {'id': 1, 'remaining': len(items), 'completed': 0},
+            }
+
+        qt.update_view(_snap([(1, 'a.mp4'), (2, 'b.mp4'), (3, 'c.mp4'), (4, 'd.mp4')]))
+        self.app.processEvents()
+        self.assertEqual(len(qt._remaining_widgets), 4)
+        initial_cards = {k: id(entry[0]) for k, entry in qt._remaining_widgets.items()}
+
+        # Removing index 0 reuses surviving cards without calling _clear_layout
+        with patch.object(qt, '_clear_layout', side_effect=AssertionError('should not clear layout')) as clear_mock:
+            qt.update_view(_snap([(2, 'b.mp4'), (3, 'c.mp4'), (4, 'd.mp4')]))
+            self.app.processEvents()
+        clear_mock.assert_not_called()
+        self.assertEqual(len(qt._remaining_widgets), 3)
+        for vid in (2, 3, 4):
+            self.assertEqual(id(qt._remaining_widgets[('id', vid)][0]), initial_cards[('id', vid)])
+
+        # New index 0 ('b.mp4') badge updated to 'Próximo'
+        first_badges = [
+            lbl.text() for lbl in qt._remaining_widgets[('id', 2)][0].findChildren(QLabel) if lbl.text() == 'Próximo'
+        ]
+        self.assertEqual(len(first_badges), 1)
+
+        # Transition populated -> empty -> populated
+        qt.update_view(_snap([]))
+        self.app.processEvents()
+        self.assertEqual(len(qt._remaining_widgets), 0)
+        self.assertIsNotNone(qt._empty_card)
+
+        qt.update_view(_snap([(5, 'e.mp4')]))
+        self.app.processEvents()
+        self.assertEqual(len(qt._remaining_widgets), 1)
+        self.assertIsNone(qt._empty_card)
+
+    def test_hidden_queue_tab_defers_updates_until_activated(self) -> None:
+        backend = self._make_backend()
+        thumb_path = _make_jpg(self.tdir / 'thumb.jpg')
+        with (
+            patch.object(stories, 'media_probe', return_value=_probe_vertical_ok()),
+            patch.object(stories, 'make_thumbnail', return_value=thumb_path),
+        ):
+            win = MainWindow(backend, tray_available=False)
+            self.addCleanup(win.shutdown_workers)
+            self.addCleanup(win.close)
+            win.show()
+            self._pump_until(lambda: bool(win.snapshot) and win._snapshot_worker is None)
+
+            # Active tab is 'Próximo' (not 'Fila') -> initial load initialized queue; subsequent updates defer
+            self.assertIs(win.tabs.currentWidget(), win.next_tab)
+            self.assertTrue(win._queue_initialized)
+            self.assertFalse(win._queue_dirty)
+
+            with patch.object(win.queue_tab, 'update_view', wraps=win.queue_tab.update_view) as spy_upd:
+                win._apply_snapshot(win.snapshot, thumb_path, None)
+                spy_upd.assert_not_called()
+                self.assertTrue(win._queue_dirty)
+
+                # Switching to Fila flushes the deferred update
+                win.show_tab('queue')
+                self.app.processEvents()
+                spy_upd.assert_called_once()
+                self.assertFalse(win._queue_dirty)
+
 
 if __name__ == '__main__':
     unittest.main()

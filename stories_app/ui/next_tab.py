@@ -104,6 +104,9 @@ class NextTab(QWidget):
     open_video_folder_requested = Signal()
     watch_video_requested = Signal()
     frame_video_requested = Signal()
+    discard_framed_copy_requested = Signal()
+    retry_preview_requested = Signal()
+    open_diagnostics_requested = Signal()
     publish_requested = Signal()
     setup_toggled = Signal()
 
@@ -151,10 +154,46 @@ class NextTab(QWidget):
         self.lbl_thumb.setStyleSheet(
             f'background-color: {PALETTE["bg"]}; border-radius: 10px; border: 1px solid {PALETTE["border"]};'
         )
+        self.preview_error_box = QFrame()
+        self.preview_error_box.setMinimumSize(216, 384)
+        self.preview_error_box.setMaximumWidth(236)
+        self.preview_error_box.setStyleSheet(
+            f'QFrame {{ background-color: {PALETTE["bg"]}; border-radius: 10px; '
+            f'border: 2px dashed {PALETTE["attention"]}; }}'
+        )
+        err_lay = QVBoxLayout(self.preview_error_box)
+        err_lay.setContentsMargins(14, 18, 14, 18)
+        err_lay.setSpacing(10)
+        err_lay.addStretch(1)
+        self.lbl_preview_error_title = QLabel('Prévia local indisponível')
+        self.lbl_preview_error_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_preview_error_title.setWordWrap(True)
+        self.lbl_preview_error_title.setStyleSheet(
+            f'border: none; color: {PALETTE["attention"]}; font-weight: 700;'
+        )
+        self.lbl_preview_error_detail = QLabel('')
+        self.lbl_preview_error_detail.setObjectName('Muted')
+        self.lbl_preview_error_detail.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_preview_error_detail.setWordWrap(True)
+        self.lbl_preview_error_detail.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
+        self.lbl_preview_error_detail.setStyleSheet('border: none;')
+        self.btn_retry_preview = QPushButton('Tentar novamente')
+        self.btn_retry_preview.setObjectName('PrimaryButton')
+        self.btn_retry_preview.setAccessibleName('Tentar gerar novamente a prévia local')
+        self.btn_preview_diag = QPushButton('Abrir diagnóstico')
+        self.btn_preview_diag.setAccessibleName('Abrir aba Diagnóstico para verificar ferramentas')
+        err_lay.addWidget(self.lbl_preview_error_title)
+        err_lay.addWidget(self.lbl_preview_error_detail)
+        err_lay.addWidget(self.btn_retry_preview)
+        err_lay.addWidget(self.btn_preview_diag)
+        err_lay.addStretch(1)
+        self.preview_error_box.setVisible(False)
+
         self.lbl_duration = QLabel('')
         self.lbl_duration.setObjectName('Muted')
         self.lbl_duration.setAlignment(Qt.AlignmentFlag.AlignCenter)
         left_lay.addWidget(self.lbl_thumb)
+        left_lay.addWidget(self.preview_error_box)
         left_lay.addWidget(self.lbl_duration)
         layout.addWidget(self.left_card, 0)
 
@@ -196,11 +235,21 @@ class NextTab(QWidget):
         mbox_lay.addWidget(self.lbl_media_detail)
         right.addWidget(self.media_box)
 
+        self.framed_active_row = QWidget()
+        framed_row_lay = QHBoxLayout(self.framed_active_row)
+        framed_row_lay.setContentsMargins(0, 0, 0, 0)
+        framed_row_lay.setSpacing(10)
         self.lbl_framed_active = QLabel('')
         self.lbl_framed_active.setStyleSheet(f'color: {PALETTE["primary"]}; font-weight: 600;')
         self.lbl_framed_active.setWordWrap(True)
         self.lbl_framed_active.setVisible(False)
-        right.addWidget(self.lbl_framed_active)
+        self.btn_discard_framed = QPushButton('Usar original')
+        self.btn_discard_framed.setAccessibleName('Descartar cópia 9 por 16 e usar vídeo original')
+        self.btn_discard_framed.setVisible(False)
+        framed_row_lay.addWidget(self.lbl_framed_active, 1)
+        framed_row_lay.addWidget(self.btn_discard_framed, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.framed_active_row.setVisible(False)
+        right.addWidget(self.framed_active_row)
 
         self.framing_progress_bar = AsyncProgressBar()
         self.framing_progress_box = self.framing_progress_bar
@@ -257,14 +306,19 @@ class NextTab(QWidget):
 
         self.btn_watch.clicked.connect(self.watch_video_requested.emit)
         self.btn_frame.clicked.connect(self.frame_video_requested.emit)
+        self.btn_discard_framed.clicked.connect(self.discard_framed_copy_requested.emit)
+        self.btn_retry_preview.clicked.connect(self.retry_preview_requested.emit)
+        self.btn_preview_diag.clicked.connect(self.open_diagnostics_requested.emit)
         self.btn_publish.clicked.connect(self.publish_requested.emit)
 
     def _set_stack_page(self, page: QWidget) -> None:
         if page is self.preview_page:
             self.lbl_thumb.setMinimumSize(216, 384)
+            self.preview_error_box.setMinimumSize(216, 384)
             self.content_stack.setMinimumHeight(0)
         else:
             self.lbl_thumb.setMinimumSize(0, 0)
+            self.preview_error_box.setMinimumSize(0, 0)
             self.content_stack.setMinimumHeight(0)
         for i in range(self.content_stack.count()):
             w = self.content_stack.widget(i)
@@ -306,25 +360,31 @@ class NextTab(QWidget):
                 OnboardingChecklistWidget.set_button_primary(btn_folder, False)
         self.next_empty_card.lbl_description.setText(self._empty_description_text(videos_in_strip))
 
-    def load_cached_pixmap(self, thumb_file: object) -> tuple[QPixmap | None, ThumbKey | None]:
+    def load_cached_pixmap_with_error(
+        self, thumb_file: object,
+    ) -> tuple[QPixmap | None, ThumbKey | None, str | None]:
         if not thumb_file:
-            return None, None
+            return None, None, None
         path = Path(str(thumb_file))
         try:
             st = path.stat()
             resolved = str(path.resolve())
         except OSError:
-            return None, None
+            return None, None, 'Não foi possível ler o arquivo de prévia local.'
         key: ThumbKey = (resolved, st.st_mtime_ns, st.st_size)
         cached = self._pixmap_cache.get(key)
         if cached is not None:
-            return cached, key
+            return cached, key, None
         pm = QPixmap(str(path))
         if pm.isNull():
-            return None, None
+            return None, None, 'A imagem da prévia local está corrompida ou ilegível.'
         if len(self._pixmap_cache) >= 32:
             self._pixmap_cache.pop(next(iter(self._pixmap_cache)))
         self._pixmap_cache[key] = pm
+        return pm, key, None
+
+    def load_cached_pixmap(self, thumb_file: object) -> tuple[QPixmap | None, ThumbKey | None]:
+        pm, key, _err = self.load_cached_pixmap_with_error(thumb_file)
         return pm, key
 
     def _get_scaled_pixmap(
@@ -364,6 +424,8 @@ class NextTab(QWidget):
             self.btn_watch.setEnabled(False)
             self.btn_publish.setEnabled(False)
             self.btn_frame.setEnabled(False)
+            self.btn_discard_framed.setEnabled(False)
+            self.btn_retry_preview.setEnabled(False)
 
     def set_framing_busy(self, busy: bool) -> None:
         if busy:
@@ -383,6 +445,8 @@ class NextTab(QWidget):
         framing_busy: bool,
         current_thumb_key: ThumbKey | None = None,
         framed_thumb_key: ThumbKey | None = None,
+        current_thumb_error: str | None = None,
+        framed_thumb_error: str | None = None,
     ) -> str | None:
         cand = snap.get('next_candidate')
         block = snap.get('blocking_reason')
@@ -424,6 +488,10 @@ class NextTab(QWidget):
             self.btn_watch.setEnabled(False)
             self.btn_frame.setEnabled(False)
             self.btn_publish.setEnabled(False)
+            self.btn_discard_framed.setVisible(False)
+            self.framed_active_row.setVisible(False)
+            self.preview_error_box.setVisible(False)
+            self.lbl_thumb.setVisible(True)
             self.lbl_confirm_hint.setText('Publicação indisponível: não há vídeo elegível na fila.')
             self.lbl_framed_active.setVisible(False)
             self._set_stack_page(self.empty_page)
@@ -431,22 +499,55 @@ class NextTab(QWidget):
 
         self._set_stack_page(self.preview_page)
 
-        use_framed = active_framed_copy is not None and framed_thumb is not None and not framed_thumb.isNull()
-        active_thumb = framed_thumb if use_framed else current_thumb
-        active_thumb_key = framed_thumb_key if use_framed else current_thumb_key
+        framed_ready = active_framed_copy is not None and framed_thumb is not None and not framed_thumb.isNull()
+        framed_preview_missing = active_framed_copy is not None and not framed_ready and not framing_busy
+        if active_framed_copy is not None:
+            active_thumb = framed_thumb if framed_ready else None
+            active_thumb_key = framed_thumb_key if framed_ready else None
+            thumb_kind = 'framed'
+        else:
+            active_thumb = current_thumb
+            active_thumb_key = current_thumb_key
+            thumb_kind = 'orig'
+
         render_key = (
-            (('framed' if use_framed else 'orig'), active_thumb_key)
+            (thumb_kind, active_thumb_key)
             if active_thumb and not active_thumb.isNull()
             else None
         )
         if active_thumb and not active_thumb.isNull():
+            self.preview_error_box.setVisible(False)
+            self.lbl_thumb.setVisible(True)
             if render_key is None or render_key != self._last_rendered_thumb_key or self.lbl_thumb.pixmap().isNull():
                 self.lbl_thumb.setPixmap(self._get_scaled_pixmap(active_thumb, active_thumb_key, 216, 384))
                 self._last_rendered_thumb_key = render_key
+        elif active_framed_copy is not None and framing_busy:
+            self._last_rendered_thumb_key = None
+            self.preview_error_box.setVisible(False)
+            self.lbl_thumb.setVisible(True)
+            self.lbl_thumb.setPixmap(QPixmap())
+            self.lbl_thumb.setText('Gerando prévia\n9:16…')
         else:
             self._last_rendered_thumb_key = None
             self.lbl_thumb.setPixmap(QPixmap())
-            self.lbl_thumb.setText('Prévia local\nindisponível')
+            self.lbl_thumb.setVisible(False)
+            self.preview_error_box.setVisible(True)
+            if active_framed_copy is not None:
+                self.lbl_preview_error_title.setText('Prévia 9:16 indisponível')
+                self.lbl_preview_error_detail.setText(
+                    framed_thumb_error or 'Não foi possível carregar a prévia da cópia local 9:16.'
+                )
+                self.btn_retry_preview.setText('Regerar prévia 9:16')
+            else:
+                self.lbl_preview_error_title.setText('Prévia local indisponível')
+                self.lbl_preview_error_detail.setText(
+                    current_thumb_error
+                    or snap.get('thumb_error')
+                    or 'Não foi possível gerar a prévia local do vídeo.'
+                )
+                self.btn_retry_preview.setText('Tentar novamente')
+            self.btn_retry_preview.setEnabled(not busy and not framing_busy)
+            self.btn_preview_diag.setEnabled(not busy)
 
         mc = cand['media_check']
         dur = mc.get('duration') or 0.0
@@ -458,17 +559,29 @@ class NextTab(QWidget):
         self.lbl_next_pos.setText(f'Vídeo {cand["position"]} de {cand["total_in_cycle"]}  ·  Rodada {cand["cycle_id"]}')
 
         if active_framed_copy is not None:
-            self.lbl_media_status.setText('Cópia local 9:16 pronta')
-            self.lbl_media_status.setStyleSheet(f'font-weight: 700; color: {PALETTE["success"]};')
             mode_pt = 'Encaixar' if active_framed_copy.mode == 'fit' else 'Preencher'
-            self.lbl_media_detail.setText(
-                f'{mode_pt} · {active_framed_copy.width} × {active_framed_copy.height} · pronto para envio'
-            )
+            if framed_preview_missing:
+                self.lbl_media_status.setText('Cópia local 9:16 pronta (prévia não verificada)')
+                self.lbl_media_status.setStyleSheet(f'font-weight: 700; color: {PALETTE["attention"]};')
+                self.lbl_media_detail.setText(
+                    f'{mode_pt} · {active_framed_copy.width} × {active_framed_copy.height} · regere a prévia para conferir'
+                )
+            else:
+                self.lbl_media_status.setText('Cópia local 9:16 pronta')
+                self.lbl_media_status.setStyleSheet(f'font-weight: 700; color: {PALETTE["success"]};')
+                self.lbl_media_detail.setText(
+                    f'{mode_pt} · {active_framed_copy.width} × {active_framed_copy.height} · pronto para envio'
+                )
             self.lbl_framed_active.setText('Cópia local pronta para envio confirmado (original intacto).')
             self.lbl_framed_active.setVisible(True)
+            self.btn_discard_framed.setVisible(True)
+            self.btn_discard_framed.setEnabled(not busy and not framing_busy)
+            self.framed_active_row.setVisible(True)
             media_ready = True
         else:
             self.lbl_framed_active.setVisible(False)
+            self.btn_discard_framed.setVisible(False)
+            self.framed_active_row.setVisible(False)
             if mc['ok']:
                 self.lbl_media_status.setText('Vídeo verificado')
                 self.lbl_media_status.setStyleSheet(f'font-weight: 700; color: {PALETTE["success"]};')

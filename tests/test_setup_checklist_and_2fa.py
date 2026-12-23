@@ -263,7 +263,8 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
             cfg.ed_user.setText('minha_conta')
             cfg.ed_pwd.setText('senha-super-secreta')
             cfg.chk_drive.setChecked(False)
-            self.assertTrue(cfg.btn_pwd.isEnabled())
+            self.assertFalse(hasattr(cfg, 'btn_pwd'))
+            self.assertTrue(cfg.btn_save.isEnabled())
 
             with patch.object(QMessageBox, 'information') as info_mock:
                 cfg._save()

@@ -1329,28 +1329,28 @@ class AsyncUiWorkersTests(unittest.TestCase):
             self.app.processEvents()
             self.assertFalse(cfg.btn_save.isEnabled())
             self.assertFalse(cfg.btn_revert.isEnabled())
-            self.assertFalse(cfg.btn_pwd.isEnabled())
             save_release.set()
             self._pump_until(lambda: not cfg._saving)
             # Após salvar o formulário fica limpo: save/revert seguem o dirty-tracking (desabilitados)
             self.assertFalse(cfg._is_dirty())
             self.assertFalse(cfg.btn_save.isEnabled())
             self.assertFalse(cfg.btn_revert.isEnabled())
-            self.assertFalse(cfg.btn_pwd.isEnabled())
             self.assertTrue(all(t != main_tid for t in tids['save']))
 
-            # _save_password runs in worker and disables save buttons while running
+            # Salvar nova senha usa o mesmo _save() em worker e desabilita botões enquanto executa
+            save_entered.clear()
+            save_release.set()
             cfg.ed_pwd.setText('nova-senha')
-            self.assertTrue(cfg.btn_pwd.isEnabled())
-            cfg._save_password()
+            self.assertTrue(cfg.btn_save.isEnabled())
+            cfg._save()
             self.assertTrue(pwd_entered.wait(timeout=3))
             self.app.processEvents()
             self.assertFalse(cfg.btn_save.isEnabled())
-            self.assertFalse(cfg.btn_pwd.isEnabled())
+            self.assertFalse(cfg.btn_revert.isEnabled())
             pwd_release.set()
             self._pump_until(lambda: not cfg._saving)
             self.assertEqual(cfg.ed_pwd.text(), '')
-            self.assertIn('atualizada', cfg.lbl_pwd_feedback.text().lower())
+            self.assertIn('senha salvas', cfg.lbl_feedback.text().lower())
             self.assertTrue(all(t != main_tid for t in tids['save_password']))
             cfg.close()
 
@@ -1377,7 +1377,26 @@ class AsyncUiWorkersTests(unittest.TestCase):
             cfg = ConfigTab(svc)
             self.addCleanup(cfg.wait)
             self.assertTrue(load_entered.wait(timeout=3))
-            # User edits fields before initial async load finishes
+            self.app.processEvents()
+            # Initial async load locks inputs with progress indicator until first load finishes
+            self.assertFalse(cfg.ed_user.isEnabled())
+            self.assertFalse(cfg.ed_pwd.isEnabled())
+            self.assertFalse(cfg.btn_save.isEnabled())
+            self.assertFalse(cfg.progress_bar.isHidden())
+            load_release.set()
+            cfg.wait()
+            self.app.processEvents()
+
+        self.assertTrue(cfg.ed_user.isEnabled())
+        self.assertTrue(cfg.progress_bar.isHidden())
+        self.assertEqual(cfg.ed_user.text(), 'usuario_antigo')
+
+        # Subsequent stale reload must NOT overwrite user edits
+        load_entered.clear()
+        load_release.clear()
+        with patch.object(svc, 'settings', side_effect=gated_settings):
+            cfg.load()
+            self.assertTrue(load_entered.wait(timeout=3))
             cfg.ed_user.setText('usuario_novo')
             cfg.ed_time.setText('14:15')
             cfg.chk_drive.setChecked(False)
@@ -1423,27 +1442,24 @@ class AsyncUiWorkersTests(unittest.TestCase):
         cfg.show()
         self._pump_until(lambda: cfg.ed_user.text() == 'usuario_inicial')
 
-        # 1) Empty password keeps btn_pwd disabled; typing one character enables it
+        # 1) Empty password keeps btn_save disabled when clean; typing one character enables it
         self.assertEqual(cfg.ed_pwd.text(), '')
-        self.assertFalse(cfg.btn_pwd.isEnabled())
+        self.assertFalse(cfg.btn_save.isEnabled())
         cfg.ed_pwd.setText('a')
-        self.assertTrue(cfg.btn_pwd.isEnabled())
+        self.assertTrue(cfg.btn_save.isEnabled())
         cfg.ed_pwd.clear()
-        self.assertFalse(cfg.btn_pwd.isEnabled())
+        self.assertFalse(cfg.btn_save.isEnabled())
 
-        # 2) Programmatic _save_password with empty ed_pwd never locks controller or invokes save_password
+        # 2) Saving clean form with empty ed_pwd never invokes save_password
         with patch.object(svc, 'save_password') as save_pwd_mock:
-            cfg._save_password()
-            self.app.processEvents()
-        self.assertFalse(cfg._saving)
-        self.assertFalse(cfg.controller.is_busy)
-        self.assertIsNone(cfg._worker)
+            cfg._save()
+            self._pump_until(lambda: not cfg._saving)
         save_pwd_mock.assert_not_called()
 
-        # 3) Password save failure renders inside pwd_card (lbl_pwd_error), leaving top lbl_error hidden
+        # 3) Password save failure renders inside account card (lbl_pwd_error), leaving top lbl_error hidden
         cfg.ed_pwd.setText('segredo-123')
         with patch.object(svc, 'save_password', side_effect=RuntimeError('cofre indisponível')):
-            cfg._save_password()
+            cfg._save()
             self._pump_until(lambda: not cfg._saving)
         self.assertTrue(cfg.lbl_error.isHidden())
         self.assertFalse(cfg.lbl_pwd_error.isHidden())
@@ -1457,7 +1473,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
 
         # _revert clears lbl_pwd_error
         with patch.object(svc, 'save_password', side_effect=RuntimeError('erro temporário')):
-            cfg._save_password()
+            cfg._save()
             self._pump_until(lambda: not cfg._saving)
         self.assertFalse(cfg.lbl_pwd_error.isHidden())
         cfg._revert()
@@ -1468,7 +1484,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
         # Starting a new save clears lbl_pwd_error even if form validation fails
         cfg.ed_pwd.setText('segredo-789')
         with patch.object(svc, 'save_password', side_effect=RuntimeError('erro 2')):
-            cfg._save_password()
+            cfg._save()
             self._pump_until(lambda: not cfg._saving)
         self.assertFalse(cfg.lbl_pwd_error.isHidden())
         cfg.ed_time.setText('99:99')
@@ -1476,22 +1492,14 @@ class AsyncUiWorkersTests(unittest.TestCase):
         self.assertTrue(cfg.lbl_pwd_error.isHidden())
         self.assertFalse(cfg.lbl_error.isHidden())
 
-        # 4) Saving password for an unsaved username updates lbl_pwd immediately
+        # 4) Saving username + password together updates lbl_pwd immediately
         cfg.ed_time.setText('09:00')
         cfg.ed_user.setText('novo_usuario')
         cfg.ed_pwd.setText('senha-nova')
-        cfg._save_password()
-        self._pump_until(lambda: not cfg._saving)
-        self.assertEqual(cfg.ed_pwd.text(), '')
-        self.assertFalse(cfg.btn_pwd.isEnabled())
-        self.assertNotEqual(cfg.lbl_pwd.text(), 'Ainda não guardada no cofre do Windows.')
-        self.assertIn('Guardada no cofre do Windows', cfg.lbl_pwd.text())
-        self.assertIn('novo_usuario', cfg.lbl_pwd.text())
-        self.assertTrue(cfg.lbl_pwd_feedback.isVisible())
-
-        # Saving settings afterwards keeps vault status as saved for the now-persisted user
         cfg._save()
         self._pump_until(lambda: not cfg._saving)
+        self.assertEqual(cfg.ed_pwd.text(), '')
+        self.assertFalse(cfg.btn_save.isEnabled())
         self.assertEqual(cfg.lbl_pwd.text(), 'Guardada no cofre do Windows.')
         self.assertTrue(cfg.lbl_feedback.isVisible())
 

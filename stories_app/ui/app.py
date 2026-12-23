@@ -60,6 +60,8 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
         self.framed_thumb: QPixmap | None = None
         self._current_thumb_key: ThumbKey | None = None
         self._framed_thumb_key: ThumbKey | None = None
+        self._current_thumb_error: str | None = None
+        self._framed_thumb_error: str | None = None
         self.active_framed_copy: FramedCopyResult | None = None
         self.ui_controller = UIStateController(self)
         self._framing_busy = self._shutting_down = False
@@ -136,6 +138,9 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
         self.next_tab.open_video_folder_requested.connect(self._open_video_folder)
         self.next_tab.watch_video_requested.connect(self._open_local_video)
         self.next_tab.frame_video_requested.connect(self._open_framing_dialog)
+        self.next_tab.discard_framed_copy_requested.connect(self._discard_framed_copy)
+        self.next_tab.retry_preview_requested.connect(self._retry_preview)
+        self.next_tab.open_diagnostics_requested.connect(lambda: self.show_tab('diagnostics'))
         self.next_tab.publish_requested.connect(self._open_publish_confirmation)
         self.next_tab.setup_toggled.connect(self._on_setup_toggled)
 
@@ -149,11 +154,7 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
         self.history_tab.goto_next_requested.connect(lambda: self.show_tab('next'))
 
         service = self.backend.health_service
-        self.config_tab = ConfigTab(
-            service,
-            task_time_fn=None if self.backend.is_demo else update_task_time,
-            controller=self.ui_controller,
-        )
+        self.config_tab = ConfigTab(service, task_time_fn=None if self.backend.is_demo else update_task_time, controller=self.ui_controller)
         self.diag_tab = DiagnosticsTab(service, controller=self.ui_controller)
         self.diag_tab.request_sync.connect(self.trigger_sync)
         self.diag_tab.goto_config.connect(lambda: self.show_tab('config'))
@@ -161,6 +162,7 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
         self.diag_tab.login_succeeded.connect(self.refresh_snapshot)
         self.diag_tab.finished.connect(self._on_diagnostics_finished)
         self.config_tab.saved.connect(self._on_config_saved)
+        self.config_tab.dirty_changed.connect(self._on_config_dirty_changed)
 
         for widget, label in (
             (self.next_tab, 'Próximo'), (self.queue_tab, 'Fila'), (self.history_tab, 'Histórico'),
@@ -179,6 +181,10 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
         if not self._busy:
             self.diag_tab.run_offline()
         self.refresh_snapshot()
+
+    def _on_config_dirty_changed(self, dirty: bool) -> None:
+        idx = self.tabs.indexOf(self.config_tab)
+        self.tabs.setTabText(idx, 'Configuração •' if dirty else 'Configuração')
 
     def _on_diagnostics_finished(self, level: str) -> None:
         idx = self.tabs.indexOf(self.diag_tab)
@@ -255,6 +261,9 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
             self._was_hidden_in_tray = True
             self.hide()
             return
+        if not self._confirm_close_with_unsaved_config():
+            event.ignore()
+            return
         self.shutdown_workers()
         event.accept()
 
@@ -287,17 +296,22 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
         else:
             self._history_dirty = False
         self.snapshot = snap
-        self.current_thumb, self._current_thumb_key = self.next_tab.load_cached_pixmap(thumb_file)
+        self.current_thumb, self._current_thumb_key, load_err = self.next_tab.load_cached_pixmap_with_error(thumb_file)
+        self._current_thumb_error = load_err or snap.get('thumb_error') if self.current_thumb is None else None
         cand = snap.get('next_candidate')
         if self.active_framed_copy is not None and (not cand or cand['sha256'] != self.active_framed_copy.original_sha256):
-            self.active_framed_copy = self.framed_thumb = self._framed_thumb_key = None
+            self.active_framed_copy = self.framed_thumb = self._framed_thumb_key = self._framed_thumb_error = None
 
         if not self._busy:
             self.header.lbl_subtitle.setText(snap.get('headline') or '')
             self.header.update_status_badge(snap)
         self._update_next_tab(snap)
         self._update_banner(snap)
-        self._update_queue_tab(snap)
+        if self._is_queue_tab_active() or not self._queue_initialized:
+            self._queue_initialized, self._queue_dirty = True, False
+            self._update_queue_tab(snap)
+        else:
+            self._queue_dirty = True
         if history_included:
             self._update_history_tab(snap)
         self._update_footer(snap)
@@ -336,6 +350,7 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
             snap, backend=self.backend, current_thumb=self.current_thumb, framed_thumb=self.framed_thumb,
             active_framed_copy=self.active_framed_copy, busy=self._busy, framing_busy=self._framing_busy,
             current_thumb_key=self._current_thumb_key, framed_thumb_key=self._framed_thumb_key,
+            current_thumb_error=self._current_thumb_error, framed_thumb_error=self._framed_thumb_error,
         )
         if subtitle is not None:
             self.header.lbl_subtitle.setText(subtitle)

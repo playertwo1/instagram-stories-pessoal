@@ -57,9 +57,6 @@ from stories_app.core.media import (
     MediaProbeMetadata as MediaProbeMetadata,
 )
 from stories_app.core.media import (
-    extract_rotation as _core_extract_rotation,
-)
-from stories_app.core.media import (
     make_thumbnail as _core_make_thumbnail,
 )
 from stories_app.core.media import (
@@ -394,10 +391,6 @@ def resolve(
         print('Marcado como publicado após sua verificação manual.')
     else:
         print('Marcado como não publicado; vídeo volta à fila.')
-
-
-def _extract_rotation(video_stream: dict) -> int:
-    return _core_extract_rotation(video_stream)
 
 
 def video_display_dimensions(video_stream: dict) -> tuple[int, int, int]:

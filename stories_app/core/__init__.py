@@ -9,7 +9,6 @@ from .config import (
     get_runtime_config,
     local_now,
     now_utc,
-    runtime_config_from_settings,
     runtime_config_from_stories,
     set_runtime_config,
     update_runtime_config,
@@ -44,8 +43,6 @@ from .publish import (
     resolve_uncertain_attempt,
 )
 from .queries import (
-    ALREADY_POSTED_FOR_DAY_ALIASED_SQL,
-    ALREADY_POSTED_FOR_DAY_SQL,
     SCHEMA_VERSION,
     claim_one,
     clear_schema_cache,
@@ -76,8 +73,6 @@ from .sync import (
 )
 
 __all__ = [
-    'ALREADY_POSTED_FOR_DAY_ALIASED_SQL',
-    'ALREADY_POSTED_FOR_DAY_SQL',
     'MANUAL_POSTED_STORY_PK',
     'MEDIA_ASPECT_TOLERANCE',
     'MEDIA_MAX_DURATION_SECONDS',
@@ -129,7 +124,6 @@ __all__ = [
     'record_sync_status',
     'resolve_uncertain_attempt',
     'run_sync_sequence',
-    'runtime_config_from_settings',
     'runtime_config_from_stories',
     'set_runtime_config',
     'sha256_file',

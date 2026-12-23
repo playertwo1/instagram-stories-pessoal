@@ -297,7 +297,7 @@ class DiagnosticsTab(QWidget):
         from ..scheduler_info import invalidate_windows_task_cache
         invalidate_windows_task_cache()
         self.summary.setText('Testando…')
-        self._start(lambda: self.service.offline() + self.service.active(), self._show_results, status_text='Executando diagnóstico…')
+        self._start(self.service.run_all, self._show_results, status_text='Executando diagnóstico…')
 
     def run_offline(self, *, include_schedule: bool = False) -> None:
         """Checagem rápida e local em segundo plano (sem rede ou subprocessos).
