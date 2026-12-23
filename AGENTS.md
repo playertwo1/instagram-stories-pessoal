@@ -12,21 +12,22 @@ Create a Python 3.11+ virtual environment at `.venv` and install dependencies:
   ```bash
   python -m venv .venv
   .venv/bin/python -m pip install --upgrade pip
-  .venv/bin/python -m pip install -r requirements.txt -r requirements-ui.txt pytest ruff mypy
+  .venv/bin/python -m pip install -r requirements.txt -r requirements-ui.txt -r requirements-dev.txt
   ```
 
 - **Windows (PowerShell):**
   ```powershell
   python -m venv .venv
   .\.venv\Scripts\python.exe -m pip install --upgrade pip
-  .\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-ui.txt -r requirements-build.txt pytest ruff mypy
+  .\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-ui.txt -r requirements-build.txt -r requirements-dev.txt
   ```
 
-### 2. Lint, Typecheck, and Tests
+### 2. Format, Lint, Typecheck, and Tests
 
 Activate `.venv` (or invoke the executables inside `.venv`) and run:
 
 ```bash
+ruff format --check .
 ruff check .
 mypy stories.py stories_app/
 QT_QPA_PLATFORM=offscreen pytest
@@ -35,13 +36,30 @@ QT_QPA_PLATFORM=offscreen pytest
 On Windows PowerShell:
 
 ```powershell
+.\.venv\Scripts\ruff.exe format --check .
 .\.venv\Scripts\ruff.exe check .
 .\.venv\Scripts\mypy.exe stories.py stories_app/
 $env:QT_QPA_PLATFORM = "offscreen"
 .\.venv\Scripts\pytest.exe
 ```
 
-### 3. Windows Packaging (PyInstaller)
+### 3. Pre-commit Hooks
+
+Install and run the pinned Ruff pre-commit hooks from `.pre-commit-config.yaml`:
+
+- **Linux / macOS:**
+  ```bash
+  .venv/bin/pre-commit install
+  .venv/bin/pre-commit run --all-files
+  ```
+
+- **Windows (PowerShell):**
+  ```powershell
+  .\.venv\Scripts\pre-commit.exe install
+  .\.venv\Scripts\pre-commit.exe run --all-files
+  ```
+
+### 4. Windows Packaging (PyInstaller)
 
 `scripts/build_release.ps1` requires `.venv\Scripts\python.exe` with `requirements.txt`, `requirements-ui.txt`, and `requirements-build.txt` installed.
 

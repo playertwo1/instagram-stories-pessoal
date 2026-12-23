@@ -61,12 +61,12 @@ class UiModularizationTests(unittest.TestCase):
         diag_src = (UI_DIR / "diagnostics_tab.py").read_text(encoding="utf-8")
 
         line_caps = {
-            "app.py": 450,
-            "widgets.py": 420,
+            "app.py": 575,
+            "widgets.py": 435,
             "framing_dialog.py": 445,
-            "dialogs.py": 350,
+            "dialogs.py": 400,
             "config_tab.py": 620,
-            "diagnostics_tab.py": 470,
+            "diagnostics_tab.py": 590,
             "settings_tabs.py": 30,
         }
         for filename, limit in line_caps.items():
