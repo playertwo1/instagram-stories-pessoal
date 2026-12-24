@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -221,30 +222,59 @@ class WindowActionsMixin:
         else:
             self.refresh_snapshot()
 
-    def _reload_candidate_preview(
-        self, cand: dict
-    ) -> tuple[QPixmap | None, str | None]:
+    def _regenerate_candidate_preview_file(
+        self,
+        cand: dict,
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[str | None, str | None]:
         target_thumb = self.backend.thumb_dir / f"{cand['sha256'][:16]}.jpg"
         try:
             if target_thumb.is_file():
                 target_thumb.unlink()
-            stories.make_thumbnail(Path(cand["path"]), output_path=target_thumb)
+            if cancel_event is not None:
+                try:
+                    stories.make_thumbnail(
+                        Path(cand["path"]),
+                        output_path=target_thumb,
+                        cancel_event=cancel_event,
+                    )
+                except TypeError:
+                    stories.make_thumbnail(Path(cand["path"]), output_path=target_thumb)
+            else:
+                stories.make_thumbnail(Path(cand["path"]), output_path=target_thumb)
         except Exception as exc:  # noqa: BLE001  # UI boundary: return preview error to dialog
             err = (
                 sanitize_text(str(exc))
                 or "Não foi possível gerar a prévia local do vídeo."
             )
-            self._current_thumb_error = err
             return None, err
-        pm, key, load_err = self.next_tab.load_cached_pixmap_with_error(
-            str(target_thumb)
-        )
+        return str(target_thumb), None
+
+    def _apply_reloaded_candidate_preview(
+        self,
+        thumb_file: str | None,
+        err: str | None,
+    ) -> tuple[QPixmap | None, str | None]:
+        if err or not thumb_file:
+            final_err = err or "Não foi possível gerar a prévia local do vídeo."
+            self._current_thumb_error = final_err
+            if self.snapshot:
+                self.snapshot["thumb_error"] = final_err
+                self._update_next_tab(self.snapshot)
+            return None, final_err
+        pm, key, load_err = self.next_tab.load_cached_pixmap_with_error(thumb_file)
         self.current_thumb, self._current_thumb_key = pm, key
         self._current_thumb_error = load_err
         if self.snapshot:
             self.snapshot["thumb_error"] = load_err
             self._update_next_tab(self.snapshot)
         return pm, load_err
+
+    def _reload_candidate_preview(
+        self, cand: dict
+    ) -> tuple[QPixmap | None, str | None]:
+        thumb_file, err = self._regenerate_candidate_preview_file(cand)
+        return self._apply_reloaded_candidate_preview(thumb_file, err)
 
     def _open_framing_dialog(self) -> None:
         if (
@@ -265,7 +295,10 @@ class WindowActionsMixin:
             kwargs["preview_error"] = self._current_thumb_error or self.snapshot.get(
                 "thumb_error"
             )
-            kwargs["reload_preview_fn"] = lambda: self._reload_candidate_preview(cand)
+            kwargs["reload_preview_fn"] = lambda cancel_event=None: (
+                self._regenerate_candidate_preview_file(cand, cancel_event=cancel_event)
+            )
+            kwargs["apply_reloaded_preview_fn"] = self._apply_reloaded_candidate_preview
         dlg = framing_cls(
             Path(cand["path"]),
             cand["filename"],
@@ -568,8 +601,12 @@ class WindowActionsMixin:
             return True
         from PySide6.QtWidgets import QApplication
 
+        parent_widget = self._parent_widget()
+        if parent_widget is not None and not parent_widget.isVisible():
+            self.show_tab("config")
+
         msgbox_cls = _app_symbol("QMessageBox", QMessageBox)
-        box = msgbox_cls(self._parent_widget())
+        box = msgbox_cls(parent_widget)
         box.setWindowTitle("Alterações não salvas")
         box.setIcon(QMessageBox.Icon.Warning)
         box.setText("Você tem alterações não salvas na aba Configuração.")

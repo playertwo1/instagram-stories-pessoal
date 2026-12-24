@@ -29,6 +29,7 @@ class FramingPreviewWidget(QWidget):
         self._src_h = max(1, src_h)
         self._mode = "fit"
         self._offset = 0.0
+        self._loading = False
         self.setMinimumSize(216, 384)
         self.setAccessibleName("Prévia de enquadramento 9 por 16")
 
@@ -43,6 +44,11 @@ class FramingPreviewWidget(QWidget):
     def set_preview(self, pixmap: QPixmap | None, error: str | None = None) -> None:
         self._pixmap = pixmap
         self._preview_error = (error or "").strip() or None
+        self._loading = False
+        self.update()
+
+    def set_loading(self, loading: bool) -> None:
+        self._loading = bool(loading)
         self.update()
 
     def paintEvent(self, event) -> None:
@@ -75,7 +81,14 @@ class FramingPreviewWidget(QWidget):
         p.setPen(QPen(QColor(PALETTE["border"]), 2))
         p.drawRoundedRect(frame_rect, 10, 10)
 
-        if self._pixmap and not self._pixmap.isNull():
+        if self._loading:
+            p.setPen(QColor(PALETTE["text_secondary"]))
+            p.drawText(
+                frame_rect.adjusted(10, 10, -10, -10),
+                Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+                "Recarregando prévia…",
+            )
+        elif self._pixmap and not self._pixmap.isNull():
             if self._mode == "fit":
                 p.save()
                 p.setClipRect(frame_rect.adjusted(2, 2, -2, -2))
@@ -130,7 +143,11 @@ class FramingPreviewWidget(QWidget):
                 msg,
             )
 
-        border_color = PALETTE["primary"] if self.has_pixmap() else PALETTE["attention"]
+        border_color = (
+            PALETTE["primary"]
+            if (self.has_pixmap() or self._loading)
+            else PALETTE["attention"]
+        )
         pen = QPen(QColor(border_color), 2, Qt.PenStyle.DashLine)
         p.setPen(pen)
         p.setBrush(Qt.BrushStyle.NoBrush)

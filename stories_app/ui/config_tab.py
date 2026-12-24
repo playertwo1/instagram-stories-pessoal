@@ -57,18 +57,19 @@ class ConfigTab(QWidget):
         self._saving: bool = False
         self._loading: bool = False
         self._initial_load_done: bool = False
+        self._load_failed: bool = False
         self._last_dirty: bool = False
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(8)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
+        self.scroll_area = QScrollArea()
+        self.scroll_area.setWidgetResizable(True)
         body = QWidget()
         outer = QVBoxLayout(body)
         outer.setContentsMargins(4, 8, 4, 8)
         outer.setSpacing(8)
-        scroll.setWidget(body)
-        root.addWidget(scroll, 1)
+        self.scroll_area.setWidget(body)
+        root.addWidget(self.scroll_area, 1)
 
         account_card = QFrame()
         account_card.setObjectName("Card")
@@ -132,10 +133,22 @@ class ConfigTab(QWidget):
         form.addRow("Horário diário", self.ed_time)
         form.addRow("Fuso horário", self.cmb_tz)
 
-        self.lbl_error = QLabel("")
-        self.lbl_error.setWordWrap(True)
-        self.lbl_error.setStyleSheet(f"color: {PALETTE['danger']}; font-weight: 600;")
-        self.lbl_error.setVisible(False)
+        outer.addWidget(self._group_title("Conta do Instagram"))
+        outer.addWidget(account_card)
+        outer.addWidget(self._group_title("Envio e agendamento"))
+        outer.addWidget(schedule_card)
+        outer.addStretch(1)
+
+        status_box = QWidget()
+        status_lay = QVBoxLayout(status_box)
+        status_lay.setContentsMargins(0, 0, 0, 0)
+        status_lay.setSpacing(6)
+
+        self.progress_bar = AsyncProgressBar()
+        self.save_progress_box = self.progress_bar
+        self.lbl_save_status = self.progress_bar.lbl_status
+        self.save_progress = self.progress_bar.progress
+        status_lay.addWidget(self.progress_bar)
 
         self.lbl_feedback = QLabel("")
         self.lbl_feedback.setWordWrap(True)
@@ -143,20 +156,30 @@ class ConfigTab(QWidget):
             f"color: {PALETTE['success']}; font-weight: 600;"
         )
         self.lbl_feedback.setVisible(False)
+        status_lay.addWidget(self.lbl_feedback)
 
-        self.progress_bar = AsyncProgressBar()
-        self.save_progress_box = self.progress_bar
-        self.lbl_save_status = self.progress_bar.lbl_status
-        self.save_progress = self.progress_bar.progress
-
-        outer.addWidget(self._group_title("Conta do Instagram"))
-        outer.addWidget(account_card)
-        outer.addWidget(self._group_title("Envio e agendamento"))
-        outer.addWidget(schedule_card)
-        outer.addWidget(self.lbl_error)
-        outer.addWidget(self.lbl_feedback)
-        outer.addWidget(self.progress_bar)
-        outer.addStretch(1)
+        self.error_banner = QFrame()
+        self.error_banner.setObjectName("CardAlt")
+        self.error_banner.setStyleSheet(
+            f"QFrame#CardAlt {{ background-color: {PALETTE['danger_bg']}; "
+            f"border: 1px solid {PALETTE['danger']}; border-radius: 10px; }}"
+        )
+        err_lay = QHBoxLayout(self.error_banner)
+        err_lay.setContentsMargins(14, 10, 14, 10)
+        err_lay.setSpacing(10)
+        self.lbl_error = QLabel("")
+        self.lbl_error.setWordWrap(True)
+        self.lbl_error.setStyleSheet(f"color: {PALETTE['danger']}; font-weight: 600;")
+        self.lbl_error.setVisible(False)
+        self.btn_retry_load = QPushButton("Tentar novamente")
+        self.btn_retry_load.setAccessibleName("Tentar carregar configuração novamente")
+        self.btn_retry_load.setVisible(False)
+        self.btn_retry_load.clicked.connect(self.load)
+        err_lay.addWidget(self.lbl_error, 1)
+        err_lay.addWidget(self.btn_retry_load)
+        self.error_banner.setVisible(False)
+        status_lay.addWidget(self.error_banner)
+        root.addWidget(status_box)
 
         action_bar = QFrame()
         action_bar.setObjectName("Card")
@@ -260,6 +283,8 @@ class ConfigTab(QWidget):
             self.cmb_tz.setCurrentIndex(idx if idx >= 0 else 0)
         self.lbl_error.setText("")
         self.lbl_error.setVisible(False)
+        self.error_banner.setVisible(False)
+        self.btn_retry_load.setVisible(False)
         self.lbl_feedback.setText("")
         self.lbl_feedback.setVisible(False)
         self.lbl_pwd_error.setText("")
@@ -268,9 +293,12 @@ class ConfigTab(QWidget):
         self._update_controls_state()
 
     def load(self) -> None:
-        if self._saving:
+        if self._saving or self._loading or self.controller.is_busy:
             return
         req_id = self._next_request_id()
+        self._load_failed = False
+        self.btn_retry_load.setVisible(False)
+        self._show_error("")
         if not self._initial_load_done:
             self._loading = True
             self.progress_bar.start("Carregando configuração…", cancellable=False)
@@ -309,6 +337,8 @@ class ConfigTab(QWidget):
             if was_initial:
                 self._update_controls_state()
             return
+        self._load_failed = False
+        self.btn_retry_load.setVisible(False)
         s, has_pwd = result
         self._cached_settings = dict(s)
         self._cached_has_password = bool(has_pwd)
@@ -324,13 +354,14 @@ class ConfigTab(QWidget):
     def _on_load_failed(self, req_id: int, detail: str) -> None:
         was_initial = not self._initial_load_done
         if was_initial:
-            self._initial_load_done = True
             self._loading = False
             self.progress_bar.stop()
-            self._update_controls_state()
         if req_id != self._request_seq and not was_initial:
             return
+        self._load_failed = True
         self._show_error(f"Não foi possível carregar configuração: {detail}")
+        self.btn_retry_load.setVisible(True)
+        self._update_controls_state()
 
     def _values(self) -> dict[str, str]:
         return {
@@ -355,7 +386,9 @@ class ConfigTab(QWidget):
         self._update_controls_state()
 
     def _update_controls_state(self) -> None:
-        locked = self.controller.is_busy or self._loading
+        locked = (
+            self.controller.is_busy or self._loading or (not self._initial_load_done)
+        )
         dirty = self._is_dirty()
         self.ed_user.setEnabled(not locked)
         self.chk_drive.setEnabled(not locked)
@@ -365,6 +398,7 @@ class ConfigTab(QWidget):
         self.ed_pwd.setEnabled(not locked)
         self.btn_save.setEnabled((not locked) and dirty)
         self.btn_revert.setEnabled((not locked) and dirty)
+        self.btn_retry_load.setEnabled(not (self.controller.is_busy or self._loading))
         self.lbl_dirty_status.setText("Você tem alterações não salvas" if dirty else "")
         self._refresh_password_label()
         if dirty != self._last_dirty:
@@ -373,18 +407,26 @@ class ConfigTab(QWidget):
 
     def _show_error(self, message: str) -> None:
         self.lbl_error.setText(message)
-        self.lbl_error.setVisible(bool(message))
+        visible = bool(message)
+        self.lbl_error.setVisible(visible)
+        self.error_banner.setVisible(visible)
+        if not visible:
+            self.btn_retry_load.setVisible(False)
 
     def _show_pwd_error(self, message: str) -> None:
         self.lbl_pwd_error.setText(message)
         self.lbl_pwd_error.setVisible(bool(message))
+        if message:
+            self.scroll_area.ensureWidgetVisible(self.lbl_pwd_error)
 
     def _show_feedback(self, message: str) -> None:
         self.lbl_feedback.setText(message)
         self.lbl_feedback.setVisible(bool(message))
 
     def _refresh_password_label(self) -> None:
-        locked = self.controller.is_busy or self._loading
+        locked = (
+            self.controller.is_busy or self._loading or (not self._initial_load_done)
+        )
         saved_user = self._cached_settings.get("IG_USERNAME", "")
         typed_user = self.ed_user.text().strip().lstrip("@")
         effective_user = typed_user or saved_user
@@ -421,7 +463,12 @@ class ConfigTab(QWidget):
         self._save()
 
     def _save(self) -> None:
-        if self._saving or self._loading or self.controller.is_busy:
+        if (
+            self._saving
+            or self._loading
+            or (not self._initial_load_done)
+            or self.controller.is_busy
+        ):
             return
         from ..settings_store import normalize, validate
 

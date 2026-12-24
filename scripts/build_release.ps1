@@ -1,13 +1,65 @@
 #requires -Version 5.1
 param(
-    [string]$Version = 'v2.1.0',
+    [string]$Version = '',
     [switch]$SkipTests
 )
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+
+function Resolve-DefaultVersion {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$RepoRoot
+    )
+
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+        return 'dev'
+    }
+
+    $previousErrorAction = $ErrorActionPreference
+    $hasNativePref = $null -ne (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue)
+    if ($hasNativePref) {
+        $previousNativePref = $PSNativeCommandUseErrorActionPreference
+        $PSNativeCommandUseErrorActionPreference = $false
+    }
+    $ErrorActionPreference = 'Continue'
+    try {
+        $exactTag = & git -C $RepoRoot describe --tags --exact-match 2>$null
+        $exactTagLine = ($exactTag | Select-Object -First 1)
+        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($exactTagLine)) {
+            return $exactTagLine.Trim()
+        }
+
+        $described = & git -C $RepoRoot describe --tags --always --dirty 2>$null
+        $describedLine = ($described | Select-Object -First 1)
+        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($describedLine)) {
+            return $describedLine.Trim()
+        }
+    } finally {
+        $ErrorActionPreference = $previousErrorAction
+        if ($hasNativePref) {
+            $PSNativeCommandUseErrorActionPreference = $previousNativePref
+        }
+    }
+
+    return 'dev'
+}
+
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $Version = Resolve-DefaultVersion -RepoRoot $root
+} else {
+    $Version = $Version.Trim()
+}
+
+if ($Version -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$' -or $Version.Contains('..')) {
+    throw "Versao invalida '$Version'. Use apenas letras, numeros, '.', '_' e '-' (sem '..' ou caracteres especiais)."
+}
+
 $python = Join-Path $root '.venv\Scripts\python.exe'
 if (-not (Test-Path $python)) { throw "Python .venv nao encontrado em $python" }
+
+Write-Host "Versao do pacote: $Version"
 
 Push-Location $root
 try {

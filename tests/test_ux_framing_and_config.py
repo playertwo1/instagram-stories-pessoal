@@ -242,7 +242,7 @@ class UxFramingAndConfigTests(unittest.TestCase):
         dlg_err.rb_fill.setChecked(True)
         self.assertFalse(dlg_err.offset_slider.isEnabled())
         dlg_err.btn_reload_preview.click()
-        self.app.processEvents()
+        self._pump_until(lambda: dlg_err.offset_slider.isEnabled())
         self.assertTrue(dlg_err.offset_slider.isEnabled())
         self.assertFalse(dlg_err.btn_reload_preview.isVisible())
 
@@ -406,7 +406,7 @@ class UxFramingAndConfigTests(unittest.TestCase):
     def test_config_dirty_tab_badge_initial_load_error_and_mainwindow_close_guard(
         self,
     ) -> None:
-        # Initial load failure unlocks inputs and shows error
+        # Initial load failure keeps inputs locked, shows error banner + retry, and unlocks on retry
         backend = self._make_backend()
         with patch.object(
             backend.health_service,
@@ -416,11 +416,22 @@ class UxFramingAndConfigTests(unittest.TestCase):
             cfg = ConfigTab(backend.health_service)
             self.addCleanup(cfg.wait)
             self.addCleanup(cfg.close)
+            cfg.show()
             cfg.wait()
             self.app.processEvents()
-            self.assertTrue(cfg.ed_user.isEnabled())
+            self.assertFalse(cfg.ed_user.isEnabled())
+            self.assertFalse(cfg.btn_save.isEnabled())
             self.assertTrue(cfg.progress_bar.isHidden())
+            self.assertFalse(cfg.error_banner.isHidden())
+            self.assertTrue(cfg.btn_retry_load.isVisible())
             self.assertIn("disco bloqueado", cfg.lbl_error.text())
+
+        # Retry succeeds once settings() works again
+        cfg.btn_retry_load.click()
+        cfg.wait()
+        self.app.processEvents()
+        self.assertTrue(cfg.ed_user.isEnabled())
+        self.assertTrue(cfg.error_banner.isHidden())
 
         thumb = _make_jpg(self.tdir / "ok.jpg")
         with (
@@ -477,6 +488,123 @@ class UxFramingAndConfigTests(unittest.TestCase):
                 self.assertFalse(win.isVisible())
             self.assertEqual(
                 backend.health_service.settings()["IG_USERNAME"], "conta_editada"
+            )
+
+    def test_config_tab_sticky_status_and_error_banner_outside_scroll_at_min_size(
+        self,
+    ) -> None:
+        backend = self._make_backend()
+        with patch.object(
+            backend.health_service,
+            "settings",
+            side_effect=RuntimeError("falha de leitura"),
+        ):
+            cfg = ConfigTab(backend.health_service)
+            self.addCleanup(cfg.wait)
+            self.addCleanup(cfg.close)
+            cfg.resize(760, 560)
+            cfg.show()
+            cfg.wait()
+            self.app.processEvents()
+
+            from PySide6.QtCore import QPoint
+
+            self.assertFalse(cfg.scroll_area.isAncestorOf(cfg.error_banner))
+            self.assertFalse(cfg.scroll_area.isAncestorOf(cfg.progress_bar))
+            self.assertFalse(cfg.scroll_area.isAncestorOf(cfg.lbl_feedback))
+            self.assertFalse(cfg.scroll_area.isAncestorOf(cfg.btn_save))
+            self.assertTrue(cfg.error_banner.isVisible())
+            banner_top = cfg.error_banner.mapTo(cfg, QPoint(0, 0)).y()
+            self.assertGreaterEqual(banner_top, cfg.scroll_area.geometry().bottom())
+
+    def test_tray_quit_respects_dirty_config_guard(self) -> None:
+        backend = self._make_backend()
+        thumb = _make_jpg(self.tdir / "tray_ok.jpg")
+
+        def _click_button(label: str):
+            def _fake_exec(box: QMessageBox) -> int:
+                for btn in box.buttons():
+                    if btn.text() == label:
+                        btn.click()
+                        break
+                return 0
+
+            return _fake_exec
+
+        with (
+            patch.object(stories, "media_probe", return_value=_probe_horiz()),
+            patch.object(stories, "make_thumbnail", return_value=thumb),
+        ):
+            win = MainWindow(backend, tray_available=True)
+            self.addCleanup(win.shutdown_workers)
+            self.addCleanup(win.close)
+            win.show()
+            self._pump_until(
+                lambda: bool(win.snapshot) and win.config_tab.ed_user.isEnabled()
+            )
+
+            win.config_tab.ed_user.setText("editado_tray")
+            self.app.processEvents()
+            self.assertTrue(win.config_tab.has_unsaved_changes())
+
+            # Hide to tray, then request_quit -> Cancelar restores config tab, keeps app alive & resets allow_quit
+            win.hide()
+            self.app.processEvents()
+            with (
+                patch.object(QMessageBox, "exec", new=_click_button("Cancelar")),
+                patch.object(self.app, "quit") as quit_mock,
+            ):
+                closed = win.request_quit(self.app)
+            self.assertFalse(closed)
+            self.assertFalse(win.allow_quit)
+            self.assertTrue(win.isVisible())
+            self.assertIs(win.tabs.currentWidget(), win.config_tab)
+            self.assertTrue(win.poll_timer.isActive())
+            quit_mock.assert_not_called()
+
+            # Invalid input + Salvar e sair -> stays open on config tab, does not quit
+            win.config_tab.ed_time.setText("99:99")
+            self.app.processEvents()
+            with (
+                patch.object(QMessageBox, "exec", new=_click_button("Salvar e sair")),
+                patch.object(self.app, "quit") as quit_mock,
+            ):
+                closed = win.request_quit(self.app)
+            self.assertFalse(closed)
+            self.assertFalse(win.allow_quit)
+            self.assertTrue(win.isVisible())
+            quit_mock.assert_not_called()
+
+            # Fix input + Salvar e sair -> saves and quits
+            win.config_tab.ed_time.setText("09:00")
+            self.app.processEvents()
+            with (
+                patch.object(QMessageBox, "exec", new=_click_button("Salvar e sair")),
+                patch.object(self.app, "quit") as quit_mock,
+            ):
+                closed = win.request_quit(self.app)
+            self.assertTrue(closed)
+            quit_mock.assert_called_once()
+            self.assertEqual(
+                backend.health_service.settings()["IG_USERNAME"], "editado_tray"
+            )
+
+            # Reopen, dirty again, Descartar e sair -> quits without saving
+            win.allow_quit = False
+            win.show()
+            win.config_tab.ed_user.setText("descartar_tray")
+            self.app.processEvents()
+            with (
+                patch.object(
+                    QMessageBox, "exec", new=_click_button("Descartar e sair")
+                ),
+                patch.object(self.app, "quit") as quit_mock,
+            ):
+                closed = win.request_quit(self.app)
+            self.assertTrue(closed)
+            quit_mock.assert_called_once()
+            self.assertEqual(
+                backend.health_service.settings()["IG_USERNAME"], "editado_tray"
             )
 
 

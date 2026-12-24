@@ -25,6 +25,9 @@ REQUIRED_TOKENS = {
     "primary",
     "primary_text",
     "primary_hover",
+    "focus_ring",
+    "primary_focus_bg",
+    "primary_focus_text",
     "tint",
     "attention",
     "attention_bg",
@@ -44,6 +47,7 @@ REQUIRED_TOKENS = {
 CONTRAST_PAIRS: list[tuple[str, str, str]] = [
     ("primary_text", "primary", "PrimaryButton default"),
     ("primary_text", "primary_hover", "PrimaryButton hover"),
+    ("primary_focus_text", "primary_focus_bg", "PrimaryButton focused"),
     ("primary", "tint", "QPushButton default and QMenu::item:selected"),
     ("primary", "surface_hover", "QPushButton hover"),
     ("primary", "bg", "Framed active label on bg"),
@@ -190,6 +194,36 @@ class ThemeContrastTests(unittest.TestCase):
                 self.assertIsNotNone(handle_focus)
                 self.assertIn(palette["primary"], slider_focus.group(1))
                 self.assertIn(palette["primary"], handle_focus.group(1))
+
+                primary_focus = re.search(
+                    r"QPushButton#PrimaryButton:focus,\s*QPushButton#PrimaryButton:focus:hover\s*\{([^}]*)\}",
+                    qss,
+                )
+                self.assertIsNotNone(primary_focus)
+                self.assertIn(
+                    f"background-color: {palette['primary_focus_bg']};",
+                    primary_focus.group(1),
+                )
+                self.assertIn(
+                    f"color: {palette['primary_focus_text']};",
+                    primary_focus.group(1),
+                )
+                self.assertIn(
+                    f"border: 2px solid {palette['focus_ring']};",
+                    primary_focus.group(1),
+                )
+
+    def test_focus_ring_non_text_contrast_wcag_aa(self) -> None:
+        for theme_name, palette in (("light", theme._LIGHT), ("dark", theme._DARK)):
+            for bg_key in ("primary_focus_bg", "bg", "surface", "surface_alt"):
+                with self.subTest(theme=theme_name, bg=bg_key):
+                    ratio = contrast_ratio(palette["focus_ring"], palette[bg_key])
+                    self.assertGreaterEqual(
+                        ratio,
+                        3.0,
+                        f"{theme_name}: focus_ring ({palette['focus_ring']}) on {bg_key} ({palette[bg_key]}) "
+                        f"has contrast {ratio:.2f}:1 < 3.0:1",
+                    )
 
 
 if __name__ == "__main__":

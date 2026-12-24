@@ -59,14 +59,6 @@ class QueueTab(QWidget):
         scroll.setWidget(self._scroll_container)
         root.addWidget(scroll)
 
-    @staticmethod
-    def _clear_layout(lay: QVBoxLayout) -> None:
-        while lay.count():
-            item = lay.takeAt(0)
-            w = item.widget() if item is not None else None
-            if w is not None:
-                w.deleteLater()
-
     def set_busy(self, busy: bool) -> None:
         for btn in self._queue_sync_buttons:
             btn.setEnabled(not busy)

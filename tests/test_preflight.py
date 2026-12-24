@@ -228,6 +228,106 @@ class PreflightTests(unittest.TestCase):
                 ],
             )
 
+    def test_media_check_empty_and_mixed_sorted_output(self):
+        import io
+        from contextlib import redirect_stdout
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vdir = Path(tmp)
+            buf = io.StringIO()
+            with (
+                patch.object(stories, "VIDEO_DIR", vdir),
+                redirect_stdout(buf),
+            ):
+                self.assertFalse(stories.media_check())
+            self.assertIn("Nenhum MP4 no cache", buf.getvalue())
+
+            (vdir / "b_bad.mp4").write_bytes(b"bad")
+            (vdir / "a_ok.mp4").write_bytes(b"ok")
+            (vdir / "c_ok.mp4").write_bytes(b"ok2")
+
+            def _fake_probe(path: Path) -> dict:
+                if path.name == "b_bad.mp4":
+                    return {
+                        "format": {"duration": "10.0"},
+                        "streams": [
+                            {
+                                "codec_type": "video",
+                                "codec_name": "hevc",
+                                "width": 1080,
+                                "height": 1920,
+                            }
+                        ],
+                    }
+                return {
+                    "format": {"duration": "10.0"},
+                    "streams": [
+                        {
+                            "codec_type": "video",
+                            "codec_name": "h264",
+                            "width": 1080,
+                            "height": 1920,
+                        }
+                    ],
+                }
+
+            buf = io.StringIO()
+            with (
+                patch.object(stories, "VIDEO_DIR", vdir),
+                patch.object(stories, "media_probe", side_effect=_fake_probe),
+                redirect_stdout(buf),
+            ):
+                ok = stories.media_check()
+            self.assertFalse(ok)
+            lines = buf.getvalue().strip().splitlines()
+            self.assertEqual(len(lines), 3)
+            self.assertEqual(lines[0], "OK   a_ok.mp4")
+            self.assertTrue(lines[1].startswith("ERRO b_bad.mp4:"))
+            self.assertEqual(lines[2], "OK   c_ok.mp4")
+
+    def test_media_check_runs_probes_concurrently(self):
+        import io
+        import time
+        from contextlib import redirect_stdout
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vdir = Path(tmp)
+            for idx in range(8):
+                (vdir / f"clip_{idx:02d}.mp4").write_bytes(b"ok")
+
+            delay = 0.08
+
+            def _slow_probe(_path: Path) -> dict:
+                time.sleep(delay)
+                return {
+                    "format": {"duration": "10.0"},
+                    "streams": [
+                        {
+                            "codec_type": "video",
+                            "codec_name": "h264",
+                            "width": 1080,
+                            "height": 1920,
+                        }
+                    ],
+                }
+
+            buf = io.StringIO()
+            started = time.monotonic()
+            with (
+                patch.object(stories, "VIDEO_DIR", vdir),
+                patch.object(stories, "media_probe", side_effect=_slow_probe),
+                redirect_stdout(buf),
+            ):
+                ok = stories.media_check()
+            elapsed = time.monotonic() - started
+            self.assertTrue(ok)
+            self.assertEqual(
+                buf.getvalue().strip().splitlines(),
+                [f"OK   clip_{idx:02d}.mp4" for idx in range(8)],
+            )
+            # 8 files * 0.08s = 0.64s serial; with 4 workers expect ~0.16s (< 0.48s)
+            self.assertLess(elapsed, 8 * delay * 0.75)
+
 
 if __name__ == "__main__":
     unittest.main()

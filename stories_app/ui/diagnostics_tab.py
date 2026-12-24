@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -21,7 +22,12 @@ from PySide6.QtWidgets import (
 from .. import health, tools
 from .controller import UIStateController, confirm_instagram_login
 from .theme import PALETTE
-from .widgets import AsyncProgressBar, TechnicalDetailsDisclosure, make_badge
+from .widgets import (
+    ActionBanner,
+    AsyncProgressBar,
+    TechnicalDetailsDisclosure,
+    make_badge,
+)
 from .workers import CallableWorker, WorkerPool
 
 _BADGES = {
@@ -57,6 +63,7 @@ class DiagnosticsTab(QWidget):
         self._cancel_event: threading.Event | None = None
         self._on_done: Callable[[object], None] = lambda _r: None
         self._action_buttons: list[QPushButton] = []
+        self._row_widgets: dict[str, QWidget] = {}
         self._running = False
         self._holds_global_lock = False
         outer = QVBoxLayout(self)
@@ -75,14 +82,15 @@ class DiagnosticsTab(QWidget):
 
         self.summary = QLabel("Clique em Testar tudo para conferir se está tudo certo.")
         self.summary.setWordWrap(True)
-        self.summary.setStyleSheet(
-            "font-size: 12pt; font-weight: 600; padding: 4px 2px;"
-        )
+        self._reset_summary_style()
         outer.addWidget(self.summary)
 
         self.progress_bar = AsyncProgressBar()
         self.progress = self.progress_bar.progress
         outer.addWidget(self.progress_bar)
+
+        self.login_error_banner = ActionBanner(dismissible=True)
+        outer.addWidget(self.login_error_banner)
 
         self.scroll_area = QScrollArea()
         self.scroll_area.setWidgetResizable(True)
@@ -190,7 +198,7 @@ class DiagnosticsTab(QWidget):
         self._reset_summary_style()
         self.summary.setText("Cancelando operação…")
 
-    def _worker_done(self, result: object) -> None:
+    def _finalize_worker(self) -> bool:
         was_canceled = bool(
             self._cancel_event is not None and self._cancel_event.is_set()
         )
@@ -206,34 +214,21 @@ class DiagnosticsTab(QWidget):
         self._set_running(False)
         if was_canceled:
             self.summary.setStyleSheet(
-                f"font-size: 12pt; font-weight: 600; padding: 4px 2px; color: {PALETTE['text_secondary']};"
+                f"{self._SUMMARY_BASE_STYLE} color: {PALETTE['text_secondary']};"
             )
             self.summary.setText("Operação cancelada.")
+        return was_canceled
+
+    def _worker_done(self, result: object) -> None:
+        if self._finalize_worker():
             return
         self._on_done(result)
 
     def _worker_failed(self, message: str) -> None:
-        was_canceled = bool(
-            self._cancel_event is not None and self._cancel_event.is_set()
-        )
-        if self._worker is not None:
-            self._worker.wait()
-            self._worker = None
-        self._worker_pool.reap()
-        self._cancel_event = None
-        self._running = False
-        if self._holds_global_lock:
-            self._holds_global_lock = False
-            self.controller.end_operation("diagnostics")
-        self._set_running(False)
-        if was_canceled:
-            self.summary.setStyleSheet(
-                f"font-size: 12pt; font-weight: 600; padding: 4px 2px; color: {PALETTE['text_secondary']};"
-            )
-            self.summary.setText("Operação cancelada.")
+        if self._finalize_worker():
             return
         self.summary.setStyleSheet(
-            f"font-size: 12pt; font-weight: 600; padding: 4px 2px; color: {PALETTE['attention']};"
+            f"{self._SUMMARY_BASE_STYLE} color: {PALETTE['attention']};"
         )
         self.summary.setText(f"O teste não pôde terminar: {message}")
 
@@ -336,6 +331,7 @@ class DiagnosticsTab(QWidget):
         from ..scheduler_info import invalidate_windows_task_cache
 
         invalidate_windows_task_cache()
+        self.login_error_banner.hide_banner()
         self.summary.setText("Testando…")
         self._start(
             self.service.run_all,
@@ -409,6 +405,7 @@ class DiagnosticsTab(QWidget):
     def run_login(self) -> None:
         if self.controller.is_busy:
             return
+        self.login_error_banner.hide_banner()
         self.summary.setText("Entrando no Instagram…")
         self._start(
             self.service.login, self._merge_login, status_text="Entrando no Instagram…"
@@ -418,10 +415,26 @@ class DiagnosticsTab(QWidget):
         assert isinstance(result, health.CheckResult)
         self._show_results([r for r in self.results if r.id != "ig_login"] + [result])
         if result.status == health.OK:
+            self.login_error_banner.hide_banner()
             self.controller.notify_feedback(
                 result.detail or "Login no Instagram validado e sessão salva."
             )
             self.login_succeeded.emit()
+        else:
+            parts = [p for p in (result.detail, result.fix) if p]
+            msg = " — ".join(parts) or "Não foi possível entrar no Instagram."
+            self.login_error_banner.show_message(
+                msg,
+                tone="danger",
+                action_text="Entrar",
+                on_action=self._ask_login,
+            )
+            self.login_error_banner.btn_action.setAccessibleName(
+                "Tentar entrar no Instagram novamente"
+            )
+            row = self._row_widgets.get("ig_login")
+            if row is not None:
+                self.scroll_area.ensureWidgetVisible(row)
 
     # -- apresentação ---------------------------------------------------------------------
     def _show_results(self, results: object) -> None:
@@ -429,6 +442,7 @@ class DiagnosticsTab(QWidget):
             raise TypeError(f"Resultados inesperados: {results!r}")
         self.results = [r for r in results if isinstance(r, health.CheckResult)]
         self._action_buttons.clear()
+        self._row_widgets.clear()
         while self.body_lay.count() > 1:
             item = self.body_lay.takeAt(0)
             w = item.widget() if item is not None else None
@@ -444,7 +458,9 @@ class DiagnosticsTab(QWidget):
                 line = QFrame()
                 line.setObjectName("Hairline")
                 glay.addWidget(line)
-            glay.addWidget(self._row(r))
+            row_widget = self._row(r)
+            self._row_widgets[r.id] = row_widget
+            glay.addWidget(row_widget)
         self.body_lay.insertWidget(self.body_lay.count() - 1, group)
         level, text = health.summarize(self.results)
         color = {
@@ -452,29 +468,36 @@ class DiagnosticsTab(QWidget):
             health.WARN: PALETTE["attention"],
             health.FAIL: PALETTE["danger"],
         }[level]
-        self.summary.setStyleSheet(
-            f"font-size: 12pt; font-weight: 600; padding: 4px 2px; color: {color};"
-        )
+        self.summary.setStyleSheet(f"{self._SUMMARY_BASE_STYLE} color: {color};")
         self.summary.setText(text)
         self.finished.emit(level)
 
     def _row(self, r: health.CheckResult) -> QWidget:
         row = QWidget()
         row.setObjectName("Row")
-        lay = QHBoxLayout(row)
+        lay = QVBoxLayout(row)
         lay.setContentsMargins(16, 10, 16, 10)
-        lay.setSpacing(12)
+        lay.setSpacing(6)
         word, fg, bg = _BADGES[r.status]
+
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(10)
         dot = QLabel("●")
         dot.setStyleSheet(f"color: {fg}; font-size: 11pt;")
         dot.setAccessibleName(word)
-        lay.addWidget(dot, 0, Qt.AlignmentFlag.AlignTop)
-        col = QVBoxLayout()
-        col.setSpacing(2)
+        header.addWidget(dot, 0, Qt.AlignmentFlag.AlignTop)
+
         title = QLabel(r.label)
         title.setStyleSheet("font-weight: 600;")
         title.setWordWrap(True)
-        col.addWidget(title)
+        title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        header.addWidget(title, 1)
+
+        state = make_badge(word, fg, bg)
+        header.addWidget(state, 0, Qt.AlignmentFlag.AlignTop)
+        lay.addLayout(header)
+
         extra = (
             r.detail if r.status in (health.OK, health.SKIP) else (r.fix or r.detail)
         )
@@ -484,22 +507,27 @@ class DiagnosticsTab(QWidget):
             d = QLabel(extra)
             d.setWordWrap(True)
             d.setObjectName("Muted")
-            col.addWidget(d)
+            d.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            lay.addWidget(d)
         if r.technical_detail:
-            col.addWidget(
+            lay.addWidget(
                 TechnicalDetailsDisclosure(
                     r.technical_detail,
                     accessible_name=f"Detalhes técnicos de {r.label}",
                 )
             )
-        lay.addLayout(col, 1)
         if r.status in (health.FAIL, health.WARN):
-            for btn in self._fix_buttons(r):
-                btn.setEnabled(not (self._running or self.controller.is_busy))
-                self._action_buttons.append(btn)
-                lay.addWidget(btn, 0, Qt.AlignmentFlag.AlignTop)
-        state = make_badge(word, fg, bg)
-        lay.addWidget(state, 0, Qt.AlignmentFlag.AlignTop)
+            buttons = self._fix_buttons(r)
+            if buttons:
+                btn_row = QHBoxLayout()
+                btn_row.setContentsMargins(0, 2, 0, 0)
+                btn_row.setSpacing(8)
+                for btn in buttons:
+                    btn.setEnabled(not (self._running or self.controller.is_busy))
+                    self._action_buttons.append(btn)
+                    btn_row.addWidget(btn)
+                btn_row.addStretch(1)
+                lay.addLayout(btn_row)
         return row
 
     def _fix_buttons(self, r: health.CheckResult) -> list[QPushButton]:

@@ -651,6 +651,10 @@ def check_instagram_login(auth_fn: Callable[[], object]) -> CheckResult:
             FAIL,
             msg,
             fixes.get(code, "Confira usuário e senha e tente de novo mais tarde."),
+            tab=""
+            if code in ("two_factor_required", "challenge_required")
+            else "config",
+            action="login",
         )
 
 

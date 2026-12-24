@@ -8,6 +8,7 @@ import os
 import stat
 import subprocess
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -352,34 +353,84 @@ def inspect_media_file(
         }
 
 
+def _run_ffmpeg_thumbnail_cancellable(
+    cmd: list[str],
+    dest: Path,
+    cancel_event: threading.Event,
+) -> None:
+    if cancel_event.is_set():
+        raise RuntimeError("Geração de prévia cancelada.")
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    deadline = time.monotonic() + 90.0
+    try:
+        while proc.poll() is None:
+            if cancel_event.is_set():
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
+                dest.unlink(missing_ok=True)
+                raise RuntimeError("Geração de prévia cancelada.")
+            if time.monotonic() >= deadline:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
+                dest.unlink(missing_ok=True)
+                raise subprocess.TimeoutExpired(cmd, 90)
+            time.sleep(0.05)
+        _, stderr = proc.communicate(timeout=2.0)
+    finally:
+        if proc.stdout is not None:
+            proc.stdout.close()
+        if proc.stderr is not None:
+            proc.stderr.close()
+    if proc.returncode != 0:
+        raise RuntimeError("Erro ao preparar thumbnail: " + (stderr or "")[-500:])
+
+
 def make_thumbnail(
     path: Path,
     output_path: Path | None = None,
     *,
     config: RuntimeConfig | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> Path:
     cfg = config or get_runtime_config()
     dest = output_path or cfg.thumb_path
     dest.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-i",
+        str(path),
+        "-frames:v",
+        "1",
+        str(dest),
+    ]
     try:
-        subprocess.run(
-            [
-                "ffmpeg",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-y",
-                "-i",
-                str(path),
-                "-frames:v",
-                "1",
-                str(dest),
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=90,
-        )
+        if cancel_event is not None:
+            _run_ffmpeg_thumbnail_cancellable(cmd, dest, cancel_event)
+        else:
+            subprocess.run(
+                cmd,
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=90,
+            )
     except FileNotFoundError as exc:
         raise RuntimeError(
             "FFmpeg não encontrado. Instale FFmpeg e adicione ao PATH."

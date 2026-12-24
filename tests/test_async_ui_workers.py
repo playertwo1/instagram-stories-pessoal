@@ -2065,6 +2065,134 @@ class AsyncUiWorkersTests(unittest.TestCase):
         self.assertEqual(len(guards), 1)
         self.assertTrue(guards[0].closed)
 
+    def test_diagnostics_worker_failed_normal_and_canceled(self) -> None:
+        svc = _make_health_service(self.base)
+        diag = DiagnosticsTab(svc)
+        self.addCleanup(diag.wait)
+        self.addCleanup(diag.close)
+        diag.show()
+
+        # Normal failure unlocks buttons and renders sanitized red error in summary
+        with patch.object(svc, "offline", side_effect=RuntimeError("falha inesperada")):
+            diag.run_offline()
+            self._pump_until(lambda: not diag.progress_bar.isVisible())
+        self.assertTrue(diag.btn_run.isEnabled())
+        self.assertTrue(diag.btn_login.isEnabled())
+        self.assertIn("falha inesperada", diag.summary.text())
+        self.assertIn("color:", diag.summary.styleSheet())
+
+        # Canceled failure renders neutral cancel message
+        entered = threading.Event()
+
+        def canceling_install(
+            _tool: str, *, cancel_event: threading.Event | None = None
+        ) -> tuple[bool, str]:
+            entered.set()
+            if cancel_event is not None:
+                cancel_event.wait(timeout=5)
+            raise RuntimeError("interrompido após cancelamento")
+
+        with (
+            patch.object(
+                QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes
+            ),
+            patch.object(svc, "install_tool", side_effect=canceling_install),
+        ):
+            diag.install("rclone")
+            self.assertTrue(entered.wait(timeout=3))
+            self.app.processEvents()
+            diag.progress_bar.btn_cancel.click()
+            self._pump_until(lambda: not diag.progress_bar.isVisible())
+        self.assertTrue(diag.btn_run.isEnabled())
+        self.assertIn("Operação cancelada.", diag.summary.text())
+
+    def test_framing_dialog_async_preview_reload_states_errors_and_close_safety(
+        self,
+    ) -> None:
+        from stories_app.ui import framing_dialog as fd_mod
+        from stories_app.ui.framing_dialog import FramingDialog
+
+        video = self.base / "clip.mp4"
+        video.write_bytes(b"fake-video")
+        meta = {"width": 1280, "height": 720, "orientation": "horizontal"}
+
+        # 1) Async reload returns immediately, prevents duplicate clicks, and surfaces error
+        entered = threading.Event()
+        release = threading.Event()
+        calls = 0
+
+        def slow_fail_reload(cancel_event: threading.Event) -> tuple[None, str]:
+            nonlocal calls
+            calls += 1
+            entered.set()
+            release.wait(timeout=5)
+            return None, "FFmpeg falhou ao extrair quadro"
+
+        dlg = FramingDialog(
+            video,
+            "clip.mp4",
+            "a" * 64,
+            meta,
+            None,
+            out_dir=self.base / "framed",
+            preview_error="Prévia indisponível",
+            reload_preview_fn=slow_fail_reload,
+        )
+        self.addCleanup(dlg.close)
+        dlg.show()
+        self.app.processEvents()
+
+        dlg.btn_reload_preview.click()
+        self.assertTrue(entered.wait(timeout=3))
+        self.app.processEvents()
+        self.assertFalse(dlg.btn_reload_preview.isEnabled())
+        self.assertEqual(dlg.btn_reload_preview.text(), "Recarregando prévia…")
+        self.assertTrue(dlg.reload_progress.isVisible())
+        self.assertTrue(dlg.preview._loading)
+
+        # Duplicate click while running is ignored
+        dlg.btn_reload_preview.click()
+        self.assertEqual(calls, 1)
+
+        release.set()
+        self._pump_until(lambda: dlg.btn_reload_preview.isEnabled())
+        self.assertEqual(dlg.btn_reload_preview.text(), "Recarregar prévia")
+        self.assertFalse(dlg.reload_progress.isVisible())
+        self.assertFalse(dlg.preview._loading)
+        self.assertIn("FFmpeg falhou", dlg.status_label.text())
+        self.assertIn("color:", dlg.status_label.styleSheet())
+
+        # 2) Closing dialog mid-reload cancels cooperatively and safely reaps detached worker
+        entered2 = threading.Event()
+        release2 = threading.Event()
+        observed_cancel: list[threading.Event] = []
+
+        def slow_cancel_reload(cancel_event: threading.Event) -> tuple[None, str]:
+            observed_cancel.append(cancel_event)
+            entered2.set()
+            cancel_event.wait(timeout=5)
+            release2.wait(timeout=5)
+            return None, "Cancelado"
+
+        dlg2 = FramingDialog(
+            video,
+            "clip.mp4",
+            "a" * 64,
+            meta,
+            None,
+            out_dir=self.base / "framed",
+            preview_error="Prévia indisponível",
+            reload_preview_fn=slow_cancel_reload,
+        )
+        dlg2.show()
+        self.app.processEvents()
+        dlg2.btn_reload_preview.click()
+        self.assertTrue(entered2.wait(timeout=3))
+        dlg2.reject()
+        self.assertTrue(observed_cancel and observed_cancel[0].is_set())
+        release2.set()
+        self._pump_until(lambda: not fd_mod._DETACHED_RELOAD_WORKERS)
+
 
 if __name__ == "__main__":
     unittest.main()
