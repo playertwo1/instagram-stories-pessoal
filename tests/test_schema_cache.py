@@ -1,4 +1,5 @@
 """Testes de regressão para o cache de esquema SQLite baseado em PRAGMA user_version e stat."""
+
 from __future__ import annotations
 
 import os
@@ -32,7 +33,9 @@ def trace_sqlite_statements():
         conn.set_trace_callback(statements.append)
         return conn
 
-    with mock.patch('stories_app.core.queries.sqlite3.connect', side_effect=traced_connect):
+    with mock.patch(
+        "stories_app.core.queries.sqlite3.connect", side_effect=traced_connect
+    ):
         yield statements
 
 
@@ -40,7 +43,15 @@ def _ddl_or_migration_statements(statements: list[str]) -> list[str]:
     result: list[str] = []
     for sql in statements:
         upper = sql.strip().upper()
-        if upper.startswith(('CREATE TABLE', 'CREATE INDEX', 'CREATE UNIQUE INDEX', 'ALTER TABLE', 'PRAGMA TABLE_INFO')):
+        if upper.startswith(
+            (
+                "CREATE TABLE",
+                "CREATE INDEX",
+                "CREATE UNIQUE INDEX",
+                "ALTER TABLE",
+                "PRAGMA TABLE_INFO",
+            )
+        ):
             result.append(sql)
     return result
 
@@ -52,18 +63,22 @@ class SchemaCacheTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.addCleanup(clear_schema_cache)
         self.base = Path(self.tmp.name)
-        self.db_path = self.base / 'state.sqlite3'
+        self.db_path = self.base / "state.sqlite3"
 
     def test_cache_hit_skips_ddl_table_info_user_version_and_commit(self) -> None:
         init_conn = stories.database(self.db_path)
-        self.assertEqual(init_conn.execute('PRAGMA user_version').fetchone()[0], SCHEMA_VERSION)
+        self.assertEqual(
+            init_conn.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION
+        )
         init_conn.close()
 
         with trace_sqlite_statements() as statements:
             conn = stories.database(self.db_path)
             try:
-                self.assertEqual(conn.execute('PRAGMA foreign_keys').fetchone()[0], 1)
-                self.assertEqual(conn.execute('PRAGMA busy_timeout').fetchone()[0], 30000)
+                self.assertEqual(conn.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+                self.assertEqual(
+                    conn.execute("PRAGMA busy_timeout").fetchone()[0], 30000
+                )
             finally:
                 conn.close()
 
@@ -71,11 +86,13 @@ class SchemaCacheTests(unittest.TestCase):
         open_statements = statements[:-2]
         self.assertEqual(
             [s.strip().upper() for s in open_statements],
-            ['PRAGMA FOREIGN_KEYS = ON', 'PRAGMA BUSY_TIMEOUT = 30000'],
+            ["PRAGMA FOREIGN_KEYS = ON", "PRAGMA BUSY_TIMEOUT = 30000"],
         )
         self.assertEqual(_ddl_or_migration_statements(open_statements), [])
-        self.assertFalse(any(s.strip().upper().startswith('COMMIT') for s in open_statements))
-        self.assertFalse(any('USER_VERSION' in s.upper() for s in open_statements))
+        self.assertFalse(
+            any(s.strip().upper().startswith("COMMIT") for s in open_statements)
+        )
+        self.assertFalse(any("USER_VERSION" in s.upper() for s in open_statements))
 
     def test_post_write_reopen_checks_only_user_version_without_ddl(self) -> None:
         conn = stories.database(self.db_path)
@@ -97,10 +114,16 @@ class SchemaCacheTests(unittest.TestCase):
 
         self.assertEqual(
             [s.strip().upper() for s in statements],
-            ['PRAGMA FOREIGN_KEYS = ON', 'PRAGMA BUSY_TIMEOUT = 30000', 'PRAGMA USER_VERSION'],
+            [
+                "PRAGMA FOREIGN_KEYS = ON",
+                "PRAGMA BUSY_TIMEOUT = 30000",
+                "PRAGMA USER_VERSION",
+            ],
         )
         self.assertEqual(_ddl_or_migration_statements(statements), [])
-        self.assertFalse(any(s.strip().upper().startswith('COMMIT') for s in statements))
+        self.assertFalse(
+            any(s.strip().upper().startswith("COMMIT") for s in statements)
+        )
 
         # Próxima abertura sem alterações volta a acertar o cache (sem PRAGMA user_version).
         with trace_sqlite_statements() as cached_statements:
@@ -109,7 +132,7 @@ class SchemaCacheTests(unittest.TestCase):
 
         self.assertEqual(
             [s.strip().upper() for s in cached_statements],
-            ['PRAGMA FOREIGN_KEYS = ON', 'PRAGMA BUSY_TIMEOUT = 30000'],
+            ["PRAGMA FOREIGN_KEYS = ON", "PRAGMA BUSY_TIMEOUT = 30000"],
         )
 
     def test_cold_cache_checks_user_version_once_and_skips_ddl(self) -> None:
@@ -123,7 +146,11 @@ class SchemaCacheTests(unittest.TestCase):
 
         self.assertEqual(
             [s.strip().upper() for s in statements],
-            ['PRAGMA FOREIGN_KEYS = ON', 'PRAGMA BUSY_TIMEOUT = 30000', 'PRAGMA USER_VERSION'],
+            [
+                "PRAGMA FOREIGN_KEYS = ON",
+                "PRAGMA BUSY_TIMEOUT = 30000",
+                "PRAGMA USER_VERSION",
+            ],
         )
 
     def test_replacing_initialized_db_with_legacy_db_triggers_migration(self) -> None:
@@ -132,9 +159,9 @@ class SchemaCacheTests(unittest.TestCase):
         init_conn.close()
 
         # 2. Cria um banco legado sem videos.file_size nem attempts.origin.
-        legacy_tmp = self.base / 'legacy_source.sqlite3'
+        legacy_tmp = self.base / "legacy_source.sqlite3"
         raw = sqlite3.connect(str(legacy_tmp))
-        raw.executescript('''
+        raw.executescript("""
             CREATE TABLE videos (
                 id INTEGER PRIMARY KEY,
                 sha256 TEXT NOT NULL UNIQUE,
@@ -166,7 +193,7 @@ class SchemaCacheTests(unittest.TestCase):
                 story_pk TEXT,
                 error TEXT
             );
-        ''')
+        """)
         raw.execute(
             "INSERT INTO videos(sha256, filename, active, first_seen_at) VALUES('sha-legacy', 'old.mp4', 1, '2026-01-01T00:00:00+00:00')"
         )
@@ -178,28 +205,44 @@ class SchemaCacheTests(unittest.TestCase):
 
         migrated = stories.database(self.db_path)
         try:
-            self.assertEqual(migrated.execute('PRAGMA user_version').fetchone()[0], SCHEMA_VERSION)
-            video_cols = {row['name'] for row in migrated.execute('PRAGMA table_info(videos)').fetchall()}
-            attempt_cols = {row['name'] for row in migrated.execute('PRAGMA table_info(attempts)').fetchall()}
-            self.assertIn('file_size', video_cols)
-            self.assertIn('mtime_ns', video_cols)
-            self.assertIn('origin', attempt_cols)
-            self.assertIn('observed_local_day', attempt_cols)
-            preserved = migrated.execute('SELECT filename FROM videos WHERE sha256 = ?', ('sha-legacy',)).fetchone()
+            self.assertEqual(
+                migrated.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION
+            )
+            video_cols = {
+                row["name"]
+                for row in migrated.execute("PRAGMA table_info(videos)").fetchall()
+            }
+            attempt_cols = {
+                row["name"]
+                for row in migrated.execute("PRAGMA table_info(attempts)").fetchall()
+            }
+            self.assertIn("file_size", video_cols)
+            self.assertIn("mtime_ns", video_cols)
+            self.assertIn("origin", attempt_cols)
+            self.assertIn("observed_local_day", attempt_cols)
+            preserved = migrated.execute(
+                "SELECT filename FROM videos WHERE sha256 = ?", ("sha-legacy",)
+            ).fetchone()
             self.assertIsNotNone(preserved)
-            self.assertEqual(preserved['filename'], 'old.mp4')
+            self.assertEqual(preserved["filename"], "old.mp4")
         finally:
             migrated.close()
 
     def test_memory_database_falls_back_to_user_version_cleanly(self) -> None:
-        conn = stories.database(Path(':memory:'))
+        conn = stories.database(Path(":memory:"))
         try:
-            self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], SCHEMA_VERSION)
+            self.assertEqual(
+                conn.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION
+            )
             tables = {
-                row['name']
-                for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+                row["name"]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                ).fetchall()
             }
-            self.assertTrue({'videos', 'cycles', 'cycle_items', 'attempts'}.issubset(tables))
+            self.assertTrue(
+                {"videos", "cycles", "cycle_items", "attempts"}.issubset(tables)
+            )
         finally:
             conn.close()
 
@@ -215,7 +258,7 @@ class SchemaCacheTests(unittest.TestCase):
             for _ in range(25):
                 conn = stories.database(self.db_path)
                 try:
-                    count += int(conn.execute('SELECT 1').fetchone()[0])
+                    count += int(conn.execute("SELECT 1").fetchone()[0])
                 finally:
                     conn.close()
             return count
@@ -227,9 +270,9 @@ class SchemaCacheTests(unittest.TestCase):
         self.assertEqual(results, [25] * 8)
 
     def test_app_backend_repeated_tray_and_history_calls_execute_zero_ddl(self) -> None:
-        video_dir = self.base / 'videos'
-        work_dir = self.base / 'work'
-        thumb_dir = self.base / 'thumbs'
+        video_dir = self.base / "videos"
+        work_dir = self.base / "work"
+        thumb_dir = self.base / "thumbs"
         video_dir.mkdir()
         work_dir.mkdir()
         thumb_dir.mkdir()
@@ -240,7 +283,9 @@ class SchemaCacheTests(unittest.TestCase):
             conn.execute(
                 "INSERT INTO videos(sha256, filename, active, first_seen_at) VALUES('sha-a', 'a.mp4', 1, '2026-01-01T00:00:00+00:00')"
             )
-            conn.execute("INSERT INTO cycles(started_at) VALUES('2026-01-01T00:00:00+00:00')")
+            conn.execute(
+                "INSERT INTO cycles(started_at) VALUES('2026-01-01T00:00:00+00:00')"
+            )
             conn.execute(
                 "INSERT INTO cycle_items(cycle_id, video_id, position, status) VALUES(1, 1, 1, 'posted')"
             )
@@ -252,14 +297,18 @@ class SchemaCacheTests(unittest.TestCase):
         finally:
             conn.close()
 
-        fixed_clock = Clock(now_fn=lambda: datetime(2026, 1, 2, 13, 0, 0, tzinfo=ZoneInfo('America/Sao_Paulo')))
+        fixed_clock = Clock(
+            now_fn=lambda: datetime(
+                2026, 1, 2, 13, 0, 0, tzinfo=ZoneInfo("America/Sao_Paulo")
+            )
+        )
         backend = AppBackend(
             db_path=self.db_path,
             video_dir=video_dir,
             work_dir=work_dir,
             thumb_dir=thumb_dir,
-            lock_path=self.base / 'process.lock',
-            session_path=self.base / 'session.json',
+            lock_path=self.base / "process.lock",
+            session_path=self.base / "session.json",
             clock=fixed_clock,
             is_demo=True,
         )
@@ -271,20 +320,22 @@ class SchemaCacheTests(unittest.TestCase):
         with trace_sqlite_statements() as tray_statements:
             for _ in range(3):
                 status, _, _ = backend.load_tray_status()
-                self.assertIn('today_status', status)
+                self.assertIn("today_status", status)
 
         self.assertEqual(_ddl_or_migration_statements(tray_statements), [])
-        self.assertFalse(any('USER_VERSION' in s.upper() for s in tray_statements))
+        self.assertFalse(any("USER_VERSION" in s.upper() for s in tray_statements))
 
         with trace_sqlite_statements() as history_statements:
             for _ in range(3):
                 page_data = backend.load_history_page(page=1, page_size=10)
-                self.assertEqual(page_data['total'], 1)
+                self.assertEqual(page_data["total"], 1)
 
         self.assertEqual(_ddl_or_migration_statements(history_statements), [])
-        self.assertFalse(any('USER_VERSION' in s.upper() for s in history_statements))
-        self.assertFalse(any(s.strip().upper().startswith('COMMIT') for s in history_statements))
+        self.assertFalse(any("USER_VERSION" in s.upper() for s in history_statements))
+        self.assertFalse(
+            any(s.strip().upper().startswith("COMMIT") for s in history_statements)
+        )
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

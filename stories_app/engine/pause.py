@@ -1,4 +1,5 @@
 """Agendamento de pausa e cálculo da próxima execução prevista."""
+
 from __future__ import annotations
 
 import sqlite3
@@ -19,7 +20,7 @@ def compute_next_scheduled_run(
     timezone_name: str | None = None,
 ) -> datetime:
     """Calcula a próxima execução prevista em horário local (sem inventar se bloqueado)."""
-    hour, minute = map(int, post_time.split(':'))
+    hour, minute = map(int, post_time.split(":"))
     candidate_date = now_local.date()
     if today_posted or (now_local.hour, now_local.minute) >= (hour, minute):
         candidate_date = candidate_date + timedelta(days=1)
@@ -55,16 +56,16 @@ def get_pause_state(
     display = None
     if pause_until_day:
         try:
-            display = date.fromisoformat(pause_until_day).strftime('%d/%m')
+            display = date.fromisoformat(pause_until_day).strftime("%d/%m")
         except ValueError:
             display = pause_until_day
     return {
-        'profile': prof,
-        'active': active,
-        'pause_until_day': pause_until_day if active else None,
-        'pause_until_display': display if active else None,
-        'next_eligible_local': next_dt.strftime('%d/%m às %H:%M'),
-        'next_eligible_iso': next_dt.isoformat(),
+        "profile": prof,
+        "active": active,
+        "pause_until_day": pause_until_day if active else None,
+        "pause_until_display": display if active else None,
+        "next_eligible_local": next_dt.strftime("%d/%m às %H:%M"),
+        "next_eligible_iso": next_dt.isoformat(),
     }
 
 
@@ -81,15 +82,15 @@ def set_pause_until(
     clk = clock or Clock()
     now_loc = clk.local_now()
     if target_date <= now_loc.date():
-        raise ValueError('Escolha uma data futura para pausar o agendamento.')
+        raise ValueError("Escolha uma data futura para pausar o agendamento.")
     prof = profile or current_profile_name()
     with conn:
         conn.execute(
-            '''INSERT INTO profile_settings(profile, pause_until_day, updated_at)
+            """INSERT INTO profile_settings(profile, pause_until_day, updated_at)
                VALUES(?, ?, ?)
                ON CONFLICT(profile) DO UPDATE SET
                  pause_until_day=excluded.pause_until_day,
-                 updated_at=excluded.updated_at''',
+                 updated_at=excluded.updated_at""",
             (prof, target_date.isoformat(), clk.utc_now_iso()),
         )
     return get_pause_state(conn, profile=prof, clock=clk, config=config)
@@ -107,11 +108,11 @@ def clear_pause(
     prof = profile or current_profile_name()
     with conn:
         conn.execute(
-            '''INSERT INTO profile_settings(profile, pause_until_day, updated_at)
+            """INSERT INTO profile_settings(profile, pause_until_day, updated_at)
                VALUES(?, NULL, ?)
                ON CONFLICT(profile) DO UPDATE SET
                  pause_until_day=NULL,
-                 updated_at=excluded.updated_at''',
+                 updated_at=excluded.updated_at""",
             (prof, clk.utc_now_iso()),
         )
     return get_pause_state(conn, profile=prof, clock=clk, config=config)

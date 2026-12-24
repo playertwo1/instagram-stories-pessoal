@@ -1,4 +1,5 @@
 """Componentes reutilizáveis, helpers de bandeja e re-exportações de compatibilidade."""
+
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -34,32 +35,32 @@ if TYPE_CHECKING:
     )
 
 __all__ = [
-    'ActionBanner',
-    'AsyncProgressBar',
-    'ConfirmPublishDialog',
-    'EmptyStateCard',
-    'FramingDialog',
-    'FramingPreviewWidget',
-    'PauseDialog',
-    'ResolveAttemptDialog',
-    'TechnicalDetailsDisclosure',
-    'TwoFactorBridge',
-    'TwoFactorDialog',
-    'clear_tray_icon_cache',
-    'create_tray_icon',
-    'make_badge',
-    'update_badge',
+    "ActionBanner",
+    "AsyncProgressBar",
+    "ConfirmPublishDialog",
+    "EmptyStateCard",
+    "FramingDialog",
+    "FramingPreviewWidget",
+    "PauseDialog",
+    "ResolveAttemptDialog",
+    "TechnicalDetailsDisclosure",
+    "TwoFactorBridge",
+    "TwoFactorDialog",
+    "clear_tray_icon_cache",
+    "create_tray_icon",
+    "make_badge",
+    "update_badge",
 ]
 
 _COMPAT_REEXPORTS: dict[str, str] = {
-    'FramingPreviewWidget': 'stories_app.ui.framing_dialog',
-    '_RenderWorker': 'stories_app.ui.framing_dialog',
-    'FramingDialog': 'stories_app.ui.framing_dialog',
-    'ConfirmPublishDialog': 'stories_app.ui.dialogs',
-    'PauseDialog': 'stories_app.ui.dialogs',
-    'ResolveAttemptDialog': 'stories_app.ui.dialogs',
-    'TwoFactorDialog': 'stories_app.ui.dialogs',
-    'TwoFactorBridge': 'stories_app.ui.dialogs',
+    "FramingPreviewWidget": "stories_app.ui.framing_dialog",
+    "_RenderWorker": "stories_app.ui.framing_dialog",
+    "FramingDialog": "stories_app.ui.framing_dialog",
+    "ConfirmPublishDialog": "stories_app.ui.dialogs",
+    "PauseDialog": "stories_app.ui.dialogs",
+    "ResolveAttemptDialog": "stories_app.ui.dialogs",
+    "TwoFactorDialog": "stories_app.ui.dialogs",
+    "TwoFactorBridge": "stories_app.ui.dialogs",
 }
 
 _TRAY_ICON_CACHE: dict[str, QIcon] = {}
@@ -70,30 +71,30 @@ def clear_tray_icon_cache() -> None:
     _TRAY_ICON_CACHE.clear()
 
 
-def create_tray_icon(state: str = 'ready') -> QIcon:
+def create_tray_icon(state: str = "ready") -> QIcon:
     """Desenha ícone vetorial de bandeja sem depender de arquivos externos (em cache por estado)."""
     cached = _TRAY_ICON_CACHE.get(state)
     if cached is not None:
         return cached
     color_map = {
-        'ready': PALETTE['success'],
-        'paused': PALETTE['paused'],
-        'needs_attention': PALETTE['attention'],
-        'no_videos': PALETTE['text_secondary'],
-        'offline': PALETTE['text_muted'],
-        'publishing': PALETTE['scheduled'],
+        "ready": PALETTE["success"],
+        "paused": PALETTE["paused"],
+        "needs_attention": PALETTE["attention"],
+        "no_videos": PALETTE["text_secondary"],
+        "offline": PALETTE["text_muted"],
+        "publishing": PALETTE["scheduled"],
     }
-    accent = QColor(color_map.get(state, PALETTE['primary']))
+    accent = QColor(color_map.get(state, PALETTE["primary"]))
     pm = QPixmap(64, 64)
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    p.setBrush(QColor(PALETTE['surface']))
+    p.setBrush(QColor(PALETTE["surface"]))
     p.setPen(QPen(accent, 4))
     p.drawRoundedRect(4, 4, 56, 56, 16, 16)
     # Moldura interna vertical 9:16 estilizada
-    p.setBrush(QColor(PALETTE['surface_alt']))
-    p.setPen(QPen(QColor(PALETTE['text']), 2.5))
+    p.setBrush(QColor(PALETTE["surface_alt"]))
+    p.setPen(QPen(QColor(PALETTE["text"]), 2.5))
     p.drawRoundedRect(20, 13, 24, 38, 5, 5)
     # Indicador de estado no canto
     p.setBrush(accent)
@@ -108,8 +109,8 @@ def create_tray_icon(state: str = 'ready') -> QIcon:
 def update_badge(lbl: QLabel, text: str, fg: str, bg: str) -> None:
     lbl.setText(text)
     lbl.setStyleSheet(
-        f'background-color: {bg}; color: {fg}; border-radius: 11px; '
-        'padding: 4px 12px; font-weight: 600; font-size: 9pt;'
+        f"background-color: {bg}; color: {fg}; border-radius: 11px; "
+        "padding: 4px 12px; font-weight: 600; font-size: 9pt;"
     )
 
 
@@ -126,7 +127,7 @@ class AsyncProgressBar(QFrame):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setObjectName('CardAlt')
+        self.setObjectName("CardAlt")
         self._on_cancel: Callable[[], None] | None = None
 
         lay = QVBoxLayout(self)
@@ -135,11 +136,11 @@ class AsyncProgressBar(QFrame):
 
         top = QHBoxLayout()
         top.setSpacing(10)
-        self.lbl_status = QLabel('')
-        self.lbl_status.setObjectName('Muted')
+        self.lbl_status = QLabel("")
+        self.lbl_status.setObjectName("Muted")
         self.lbl_status.setWordWrap(True)
-        self.btn_cancel = QPushButton('Cancelar')
-        self.btn_cancel.setAccessibleName('Cancelar operação em andamento')
+        self.btn_cancel = QPushButton("Cancelar")
+        self.btn_cancel.setAccessibleName("Cancelar operação em andamento")
         self.btn_cancel.setVisible(False)
         top.addWidget(self.lbl_status, 1)
         top.addWidget(self.btn_cancel)
@@ -156,7 +157,7 @@ class AsyncProgressBar(QFrame):
 
     def start(
         self,
-        message: str = 'Processando…',
+        message: str = "Processando…",
         *,
         cancellable: bool = False,
         on_cancel: Callable[[], None] | None = None,
@@ -169,7 +170,7 @@ class AsyncProgressBar(QFrame):
         self.btn_cancel.setEnabled(True)
         self.setVisible(True)
 
-    def set_canceling(self, message: str = 'Cancelando…') -> None:
+    def set_canceling(self, message: str = "Cancelando…") -> None:
         self.lbl_status.setText(message)
         self.btn_cancel.setEnabled(False)
 
@@ -179,7 +180,7 @@ class AsyncProgressBar(QFrame):
         self.progress.setValue(0)
         self.btn_cancel.setVisible(False)
         self.btn_cancel.setEnabled(True)
-        self.lbl_status.setText('')
+        self.lbl_status.setText("")
         self.setVisible(False)
 
     def _handle_cancel(self) -> None:
@@ -194,9 +195,11 @@ class ActionBanner(QFrame):
 
     dismissed = Signal()
 
-    def __init__(self, parent: QWidget | None = None, *, dismissible: bool = False) -> None:
+    def __init__(
+        self, parent: QWidget | None = None, *, dismissible: bool = False
+    ) -> None:
         super().__init__(parent)
-        self.setObjectName('CardAlt')
+        self.setObjectName("CardAlt")
         self._on_action: Callable[[], object] | None = None
         self._dismissible = dismissible
 
@@ -204,20 +207,22 @@ class ActionBanner(QFrame):
         lay.setContentsMargins(14, 10, 14, 10)
         lay.setSpacing(12)
 
-        self.lbl_message = QLabel('')
+        self.lbl_message = QLabel("")
         self.lbl_message.setWordWrap(True)
-        self.lbl_message.setStyleSheet(f'color: {PALETTE["attention"]}; font-weight: 600;')
-        self.btn_action = QPushButton('')
-        self.btn_action.setObjectName('PrimaryButton')
+        self.lbl_message.setStyleSheet(
+            f"color: {PALETTE['attention']}; font-weight: 600;"
+        )
+        self.btn_action = QPushButton("")
+        self.btn_action.setObjectName("PrimaryButton")
         self.btn_action.setVisible(False)
-        self.btn_dismiss = QPushButton('✕')
-        self.btn_dismiss.setAccessibleName('Fechar aviso')
+        self.btn_dismiss = QPushButton("✕")
+        self.btn_dismiss.setAccessibleName("Fechar aviso")
         self.btn_dismiss.setFixedSize(28, 28)
         self.btn_dismiss.setStyleSheet(
-            f'QPushButton {{ background: transparent; color: {PALETTE["text_secondary"]}; '
-            'border: 2px solid transparent; border-radius: 6px; padding: 0px; font-weight: 600; }'
-            f'QPushButton:hover {{ color: {PALETTE["text"]}; }}'
-            f'QPushButton:focus {{ border: 2px solid {PALETTE["primary"]}; }}'
+            f"QPushButton {{ background: transparent; color: {PALETTE['text_secondary']}; "
+            "border: 2px solid transparent; border-radius: 6px; padding: 0px; font-weight: 600; }"
+            f"QPushButton:hover {{ color: {PALETTE['text']}; }}"
+            f"QPushButton:focus {{ border: 2px solid {PALETTE['primary']}; }}"
         )
         self.btn_dismiss.setVisible(False)
 
@@ -233,24 +238,24 @@ class ActionBanner(QFrame):
         self,
         text: str,
         *,
-        tone: str = 'attention',
+        tone: str = "attention",
         action_text: str | None = None,
         on_action: Callable[[], object] | None = None,
     ) -> None:
         color_map = {
-            'attention': PALETTE['attention'],
-            'success': PALETTE['success'],
-            'info': PALETTE['primary'],
+            "attention": PALETTE["attention"],
+            "success": PALETTE["success"],
+            "info": PALETTE["primary"],
         }
-        fg = color_map.get(tone, PALETTE['attention'])
-        if tone == 'success':
+        fg = color_map.get(tone, PALETTE["attention"])
+        if tone == "success":
             self.setStyleSheet(
-                f'QFrame#CardAlt {{ background-color: {PALETTE["success_bg"]}; '
-                f'border: 1px solid {PALETTE["success"]}; border-radius: 10px; }}'
+                f"QFrame#CardAlt {{ background-color: {PALETTE['success_bg']}; "
+                f"border: 1px solid {PALETTE['success']}; border-radius: 10px; }}"
             )
         else:
-            self.setStyleSheet('')
-        self.lbl_message.setStyleSheet(f'color: {fg}; font-weight: 600;')
+            self.setStyleSheet("")
+        self.lbl_message.setStyleSheet(f"color: {fg}; font-weight: 600;")
         self.lbl_message.setText(text)
         self._on_action = on_action
         if action_text and on_action is not None:
@@ -263,10 +268,10 @@ class ActionBanner(QFrame):
 
     def hide_banner(self) -> None:
         self._on_action = None
-        self.lbl_message.setText('')
+        self.lbl_message.setText("")
         self.btn_action.setVisible(False)
         self.btn_dismiss.setVisible(False)
-        self.setStyleSheet('')
+        self.setStyleSheet("")
         self.setVisible(False)
 
     def _handle_action(self) -> None:
@@ -285,14 +290,18 @@ class TechnicalDetailsDisclosure(QWidget):
         self,
         details: str | list[str],
         *,
-        title: str = 'Detalhes técnicos',
+        title: str = "Detalhes técnicos",
         align_right: bool = False,
         accessible_name: str | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._title = title
-        text = '\n'.join(line for line in details if line) if isinstance(details, list) else str(details).strip()
+        text = (
+            "\n".join(line for line in details if line)
+            if isinstance(details, list)
+            else str(details).strip()
+        )
         self._details_text = text
 
         lay = QVBoxLayout(self)
@@ -303,17 +312,17 @@ class TechnicalDetailsDisclosure(QWidget):
         hdr.setContentsMargins(0, 0, 0, 0)
         if align_right:
             hdr.addStretch(1)
-        self.btn_toggle = QPushButton(f'{self._title} ▸')
+        self.btn_toggle = QPushButton(f"{self._title} ▸")
         self.btn_toggle.setCheckable(True)
         self.btn_toggle.setChecked(False)
         self.btn_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_toggle.setAccessibleName(accessible_name or self._title)
         self.btn_toggle.setStyleSheet(
-            f'QPushButton {{ background: transparent; color: {PALETTE["text_secondary"]}; '
-            'border: 2px solid transparent; border-radius: 6px; padding: 2px 6px; '
-            'font-size: 9pt; font-weight: 600; text-align: left; }'
-            f'QPushButton:hover {{ color: {PALETTE["text"]}; background-color: {PALETTE["surface_hover"]}; }}'
-            f'QPushButton:focus {{ border: 2px solid {PALETTE["primary"]}; }}'
+            f"QPushButton {{ background: transparent; color: {PALETTE['text_secondary']}; "
+            "border: 2px solid transparent; border-radius: 6px; padding: 2px 6px; "
+            "font-size: 9pt; font-weight: 600; text-align: left; }"
+            f"QPushButton:hover {{ color: {PALETTE['text']}; background-color: {PALETTE['surface_hover']}; }}"
+            f"QPushButton:focus {{ border: 2px solid {PALETTE['primary']}; }}"
         )
         hdr.addWidget(self.btn_toggle)
         if not align_right:
@@ -322,18 +331,22 @@ class TechnicalDetailsDisclosure(QWidget):
 
         self.content_box = QFrame()
         self.content_box.setStyleSheet(
-            f'QFrame {{ background-color: {PALETTE["surface_alt"]}; '
-            f'border: 1px solid {PALETTE["border"]}; border-radius: 8px; }}'
+            f"QFrame {{ background-color: {PALETTE['surface_alt']}; "
+            f"border: 1px solid {PALETTE['border']}; border-radius: 8px; }}"
         )
         box_lay = QVBoxLayout(self.content_box)
         box_lay.setContentsMargins(10, 8, 10, 8)
         box_lay.setSpacing(2)
 
         self.lbl_details = QLabel(text)
-        self.lbl_details.setObjectName('Subtle')
+        self.lbl_details.setObjectName("Subtle")
         self.lbl_details.setWordWrap(True)
-        self.lbl_details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.lbl_details.setStyleSheet(f'background: transparent; border: none; color: {PALETTE["text_secondary"]}; font-size: 9pt;')
+        self.lbl_details.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.lbl_details.setStyleSheet(
+            f"background: transparent; border: none; color: {PALETTE['text_secondary']}; font-size: 9pt;"
+        )
         box_lay.addWidget(self.lbl_details)
 
         self.content_box.setVisible(False)
@@ -343,7 +356,7 @@ class TechnicalDetailsDisclosure(QWidget):
 
     def _on_toggled(self, expanded: bool) -> None:
         self.content_box.setVisible(expanded)
-        self.btn_toggle.setText(f'{self._title} ▾' if expanded else f'{self._title} ▸')
+        self.btn_toggle.setText(f"{self._title} ▾" if expanded else f"{self._title} ▸")
 
     def is_expanded(self) -> bool:
         return self.btn_toggle.isChecked()
@@ -363,7 +376,7 @@ class EmptyStateCard(QFrame):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setObjectName('CardAlt')
+        self.setObjectName("CardAlt")
         self.buttons: list[QPushButton] = []
 
         lay = QVBoxLayout(self)
@@ -371,12 +384,12 @@ class EmptyStateCard(QFrame):
         lay.setSpacing(8)
 
         self.lbl_title = QLabel(title)
-        self.lbl_title.setStyleSheet(f'font-weight: 700; color: {PALETTE["text"]};')
+        self.lbl_title.setStyleSheet(f"font-weight: 700; color: {PALETTE['text']};")
         self.lbl_title.setWordWrap(True)
         lay.addWidget(self.lbl_title)
 
         self.lbl_description = QLabel(description)
-        self.lbl_description.setObjectName('Muted')
+        self.lbl_description.setObjectName("Muted")
         self.lbl_description.setWordWrap(True)
         lay.addWidget(self.lbl_description)
 
@@ -386,7 +399,7 @@ class EmptyStateCard(QFrame):
             for label, callback, is_primary in actions:
                 btn = QPushButton(label)
                 if is_primary:
-                    btn.setObjectName('PrimaryButton')
+                    btn.setObjectName("PrimaryButton")
                 btn.clicked.connect(lambda _=False, cb=callback: cb())
                 btn_row.addWidget(btn)
                 self.buttons.append(btn)
@@ -401,7 +414,7 @@ class EmptyStateCard(QFrame):
 def __getattr__(name: str) -> Any:
     module_name = _COMPAT_REEXPORTS.get(name)
     if module_name is None:
-        raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     value = getattr(import_module(module_name), name)
     globals()[name] = value
     return value

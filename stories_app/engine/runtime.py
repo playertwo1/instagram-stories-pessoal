@@ -1,4 +1,5 @@
 """Configuração em tempo de execução, relógio e inspeção de mídia do motor."""
+
 from __future__ import annotations
 
 import sys
@@ -43,7 +44,7 @@ CONTRACT_VERSION = 1
 
 def _loaded_stories_module():
     """Retorna o módulo `stories` apenas se já estiver carregado (sem importação circular)."""
-    return sys.modules.get('stories')
+    return sys.modules.get("stories")
 
 
 def _resolve_config(config: RuntimeConfig | None = None) -> RuntimeConfig:
@@ -55,7 +56,9 @@ def _resolve_config(config: RuntimeConfig | None = None) -> RuntimeConfig:
     return get_runtime_config()
 
 
-def _resolve_local_now_fn(config: RuntimeConfig | None = None) -> Callable[[], datetime]:
+def _resolve_local_now_fn(
+    config: RuntimeConfig | None = None,
+) -> Callable[[], datetime]:
     if config is None:
         stories_mod = _loaded_stories_module()
         if stories_mod is not None:
@@ -67,7 +70,7 @@ def _resolve_local_now_fn(config: RuntimeConfig | None = None) -> Callable[[], d
 def _resolve_media_probe_fn() -> Callable[[Path], dict]:
     stories_mod = _loaded_stories_module()
     if stories_mod is not None:
-        default_probe = getattr(stories_mod, '_DEFAULT_MEDIA_PROBE', None)
+        default_probe = getattr(stories_mod, "_DEFAULT_MEDIA_PROBE", None)
         if stories_mod.media_probe is not default_probe:
             return stories_mod.media_probe
     return _core_media_probe
@@ -77,7 +80,9 @@ def _resolve_make_thumbnail_fn(config: RuntimeConfig) -> Callable[..., Path]:
     stories_mod = _loaded_stories_module()
     if stories_mod is not None:
         return stories_mod.make_thumbnail
-    return lambda p, output_path=None: _core_make_thumbnail(p, output_path=output_path, config=config)
+    return lambda p, output_path=None: _core_make_thumbnail(
+        p, output_path=output_path, config=config
+    )
 
 
 def _resolve_auth_client_fn(config: RuntimeConfig) -> Callable[[], StoryUploadClient]:
@@ -109,7 +114,7 @@ class Clock:
         return dt
 
     def utc_now_iso(self) -> str:
-        return self.local_now().astimezone(UTC).isoformat(timespec='seconds')
+        return self.local_now().astimezone(UTC).isoformat(timespec="seconds")
 
 
 def inspect_media_file(path: Path) -> dict:
