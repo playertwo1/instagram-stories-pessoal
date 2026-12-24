@@ -16,6 +16,7 @@ import os
 import shutil
 import sqlite3
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -279,9 +280,17 @@ def auth_client(*, interactive: bool = False, code_provider=None):
     )
 
 
-def make_thumbnail(path: Path, output_path: Path | None = None) -> Path:
+def make_thumbnail(
+    path: Path,
+    output_path: Path | None = None,
+    *,
+    cancel_event: Any | None = None,
+) -> Path:
     return _core_make_thumbnail(
-        path, output_path=output_path, config=current_runtime_config()
+        path,
+        output_path=output_path,
+        config=current_runtime_config(),
+        cancel_event=cancel_event,
     )
 
 
@@ -455,9 +464,13 @@ def media_check() -> bool:
     if not files:
         print("Nenhum MP4 no cache. Execute sync.")
         return False
+    if len(files) == 1:
+        results = [media_validate(files[0])]
+    else:
+        with ThreadPoolExecutor(max_workers=min(4, len(files))) as pool:
+            results = list(pool.map(media_validate, files))
     okay = True
-    for path in files:
-        issues = media_validate(path)
+    for path, issues in zip(files, results, strict=True):
         print(
             ("ERRO " if issues else "OK   ")
             + path.name

@@ -300,6 +300,20 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
         self.diag_tab.wait()
         self._worker_pool.wait_all(None if wait_for_completion else 2000)
 
+    def request_quit(self, app: QApplication) -> bool:
+        """Encerra o aplicativo após confirmar alterações não salvas na aba Configuração."""
+        self.allow_quit = True
+        if self.config_tab.has_unsaved_changes() and not self.isVisible():
+            self.show_tab("config")
+        if not self.close():
+            self.allow_quit = False
+            return False
+        if self._tray is not None:
+            self._tray.hide()
+        self.shutdown_workers(wait_for_completion=True)
+        app.quit()
+        return True
+
     def closeEvent(self, event) -> None:
         if (
             not self.allow_quit
@@ -312,6 +326,7 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
             self.hide()
             return
         if not self._confirm_close_with_unsaved_config():
+            self.allow_quit = False
             event.ignore()
             return
         self.shutdown_workers()

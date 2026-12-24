@@ -244,6 +244,7 @@ class ActionBanner(QFrame):
     ) -> None:
         color_map = {
             "attention": PALETTE["attention"],
+            "danger": PALETTE["danger"],
             "success": PALETTE["success"],
             "info": PALETTE["primary"],
         }
@@ -252,6 +253,11 @@ class ActionBanner(QFrame):
             self.setStyleSheet(
                 f"QFrame#CardAlt {{ background-color: {PALETTE['success_bg']}; "
                 f"border: 1px solid {PALETTE['success']}; border-radius: 10px; }}"
+            )
+        elif tone == "danger":
+            self.setStyleSheet(
+                f"QFrame#CardAlt {{ background-color: {PALETTE['danger_bg']}; "
+                f"border: 1px solid {PALETTE['danger']}; border-radius: 10px; }}"
             )
         else:
             self.setStyleSheet("")

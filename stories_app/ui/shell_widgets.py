@@ -102,9 +102,9 @@ class FooterBar(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("Card")
-        foot_lay = QHBoxLayout(self)
-        foot_lay.setContentsMargins(16, 12, 16, 12)
-        foot_lay.setSpacing(12)
+        foot_lay = QVBoxLayout(self)
+        foot_lay.setContentsMargins(16, 10, 16, 10)
+        foot_lay.setSpacing(8)
 
         self.lbl_schedule = QLabel("Agendamento do Windows: consultando…")
         self.lbl_schedule.setObjectName("Muted")
@@ -112,16 +112,22 @@ class FooterBar(QFrame):
         self.lbl_schedule.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
         )
-        foot_lay.addWidget(self.lbl_schedule, 1)
+        foot_lay.addWidget(self.lbl_schedule)
+
+        controls_row = QHBoxLayout()
+        controls_row.setContentsMargins(0, 0, 0, 0)
+        controls_row.setSpacing(12)
 
         self.btn_register_task = QPushButton("Ativar agendamento")
         self.btn_register_task.setAccessibleName("Ativar agendamento diário no Windows")
         self.btn_register_task.setVisible(False)
-        foot_lay.addWidget(self.btn_register_task)
+        controls_row.addWidget(self.btn_register_task)
 
         self.chk_startup = QCheckBox("Iniciar painel na bandeja com o Windows")
         self.chk_startup.setAccessibleName("Iniciar painel na bandeja com o Windows")
-        foot_lay.addWidget(self.chk_startup)
+        controls_row.addWidget(self.chk_startup)
+        controls_row.addStretch(1)
+        foot_lay.addLayout(controls_row)
 
         self.btn_register_task.clicked.connect(self.register_task_requested.emit)
         self.chk_startup.toggled.connect(self.startup_toggled.emit)
@@ -353,11 +359,7 @@ def setup_tray(win: MainWindow, app: QApplication) -> QSystemTrayIcon:
         win.diag_tab.run_all()
 
     def _quit_app() -> None:
-        win.allow_quit = True
-        tray.hide()
-        win.shutdown_workers(wait_for_completion=True)
-        win.close()
-        app.quit()
+        win.request_quit(app)
 
     act_open.triggered.connect(win.show_and_focus)
     act_sync.triggered.connect(win.trigger_sync)

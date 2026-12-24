@@ -423,12 +423,6 @@ class NextTab(QWidget):
         self._pixmap_cache[key] = pm
         return pm, key, None
 
-    def load_cached_pixmap(
-        self, thumb_file: object
-    ) -> tuple[QPixmap | None, ThumbKey | None]:
-        pm, key, _err = self.load_cached_pixmap_with_error(thumb_file)
-        return pm, key
-
     def _get_scaled_pixmap(
         self,
         pixmap: QPixmap,

@@ -163,6 +163,10 @@ class UiAccessibilityLayoutTests(unittest.TestCase):
         self.assertRegex(
             APP_QSS, r"QSlider::handle:horizontal:focus\s*\{[^}]*border:\s*2px solid "
         )
+        self.assertRegex(
+            APP_QSS,
+            r"QPushButton#PrimaryButton:focus,\s*QPushButton#PrimaryButton:focus:hover\s*\{[^}]*border:\s*2px solid ",
+        )
 
         with (
             patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
@@ -177,6 +181,7 @@ class UiAccessibilityLayoutTests(unittest.TestCase):
             for widget in (
                 win.header.btn_pause,
                 win.header.btn_sync,
+                win.next_tab.btn_publish,
                 win.footer.chk_startup,
             ):
                 before = widget.size()
@@ -702,6 +707,117 @@ class UiAccessibilityLayoutTests(unittest.TestCase):
         self.assertEqual(
             rdlg.info_lbl.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Ignored
         )
+
+    def test_diagnostics_two_tier_row_login_banner_and_two_row_footer_at_min_size(
+        self,
+    ) -> None:
+        with (
+            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(
+                stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
+            ),
+        ):
+            win = self._make_window()
+            win.resize(760, 560)
+            self.app.processEvents()
+
+            # FooterBar uses two vertical rows when timezone_mismatch=True and btn_register_task is visible
+            win.footer.update_from_snapshot(
+                {
+                    "schedule": {
+                        "supported": True,
+                        "exists": True,
+                        "enabled": False,
+                        "last_run_at": "2026-12-01 09:00",
+                        "next_run_at": "2026-12-03 09:00",
+                        "timezone_mismatch": True,
+                        "start_with_windows": False,
+                    }
+                }
+            )
+            self.app.processEvents()
+            self.assertTrue(win.footer.btn_register_task.isVisible())
+            self.assertGreater(
+                win.footer.btn_register_task.y(), win.footer.lbl_schedule.y()
+            )
+            self.assertLessEqual(
+                win.footer.btn_register_task.geometry().right(), win.footer.width()
+            )
+            self.assertLessEqual(
+                win.footer.chk_startup.geometry().right(), win.footer.width()
+            )
+
+            # ConfirmPublishDialog PrimaryButton focus has zero geometry shift
+            cand = {
+                "filename": self.long_filename,
+                "account": "conta_demo",
+                "position": 1,
+                "total_in_cycle": 1,
+                "cycle_id": 1,
+                "sha256": "b" * 64,
+            }
+            cdlg = ConfirmPublishDialog(cand, QPixmap(90, 160))
+            self.addCleanup(cdlg.close)
+            cdlg.show()
+            self.app.processEvents()
+            before = cdlg.btn_confirm.size()
+            cdlg.btn_confirm.setFocus(Qt.FocusReason.TabFocusReason)
+            self.app.processEvents()
+            self.assertEqual(before, cdlg.btn_confirm.size())
+
+            # DiagnosticsTab 3-button row stacks buttons cleanly under wrapped text
+            win.show_tab("diagnostics")
+            diag: DiagnosticsTab = win.diag_tab
+            diag.wait()
+            row_item = health.CheckResult(
+                "ig_login",
+                "Login no Instagram com título longo para testar quebra de linha",
+                health.FAIL,
+                "Não foi possível autenticar com a sessão atual no dispositivo.",
+                "Revise a senha em Configuração ou tente entrar novamente pelo botão abaixo.",
+                tab="config",
+                action="login",
+                technical_detail="HTTP 401 unauthorized (trace id 12345)",
+            )
+            diag._show_results([row_item])
+            self.app.processEvents()
+            row_widget = diag._row_widgets["ig_login"]
+            row_buttons = row_widget.findChildren(QPushButton)
+            self.assertEqual(len(row_buttons), 3)
+            row_labels = [
+                lbl
+                for lbl in row_widget.findChildren(QLabel)
+                if "Login no Instagram" in lbl.text()
+            ]
+            self.assertTrue(row_labels)
+            title_lbl = row_labels[0]
+            self.assertEqual(
+                title_lbl.sizePolicy().horizontalPolicy(), QSizePolicy.Policy.Ignored
+            )
+            from PySide6.QtCore import QPoint
+
+            title_y = title_lbl.mapTo(row_widget, QPoint(0, 0)).y()
+            for btn in row_buttons:
+                btn_top = btn.mapTo(row_widget, QPoint(0, 0)).y()
+                btn_right = btn.mapTo(row_widget, QPoint(btn.width(), 0)).x()
+                self.assertGreater(btn_top, title_y)
+                self.assertLessEqual(btn_right, row_widget.width())
+
+            # _merge_login failure surfaces dismissible banner with Entrar button
+            diag._merge_login(row_item)
+            self.app.processEvents()
+            self.assertTrue(diag.login_error_banner.isVisible())
+            self.assertEqual(diag.login_error_banner.btn_action.text(), "Entrar")
+            self.assertTrue(diag.login_error_banner.btn_action.accessibleName())
+
+            # _merge_login OK hides the banner
+            diag._merge_login(
+                health.CheckResult(
+                    "ig_login", "Login no Instagram", health.OK, "Sessão válida."
+                )
+            )
+            self.app.processEvents()
+            self.assertFalse(diag.login_error_banner.isVisible())
 
 
 if __name__ == "__main__":

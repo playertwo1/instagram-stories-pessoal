@@ -23,6 +23,9 @@ _LIGHT = {
     "primary": "#005FCC",
     "primary_text": "#FFFFFF",
     "primary_hover": "#004CA6",
+    "focus_ring": "#000000",
+    "primary_focus_bg": "#005FCC",
+    "primary_focus_text": "#FFFFFF",
     "tint": "#E5F0FF",
     "attention": "#9A4D00",
     "attention_bg": "#FFF1DC",
@@ -49,6 +52,9 @@ _DARK = {
     "primary": "#6CB4FF",
     "primary_text": "#0B1220",
     "primary_hover": "#8AC4FF",
+    "focus_ring": "#FFFFFF",
+    "primary_focus_bg": "#1B63B8",
+    "primary_focus_text": "#FFFFFF",
     "tint": "#0F2A47",
     "attention": "#FFB340",
     "attention_bg": "#3A2A0B",
@@ -209,6 +215,12 @@ QPushButton#PrimaryButton {{
     font-weight: 600;
 }}
 QPushButton#PrimaryButton:hover {{ background-color: {c["primary_hover"]}; }}
+QPushButton#PrimaryButton:focus, QPushButton#PrimaryButton:focus:hover {{
+    outline: none;
+    border: 2px solid {c["focus_ring"]};
+    background-color: {c["primary_focus_bg"]};
+    color: {c["primary_focus_text"]};
+}}
 QPushButton#PrimaryButton:disabled {{ background-color: {c["surface_hover"]}; color: {c["text_muted"]}; }}
 QPushButton#DangerButton {{
     background-color: {c["danger_bg"]};

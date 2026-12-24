@@ -238,8 +238,25 @@ class HealthTests(unittest.TestCase):
             )
         )
         self.assertEqual(r.status, health.FAIL)
+        self.assertEqual(r.action, "login")
+        self.assertEqual(r.tab, "")
         self.assertNotIn("abc123", r.detail + r.fix)
         self.assertIn("app oficial", r.fix)
+
+        r_2fa = health.check_instagram_login(
+            lambda: (_ for _ in ()).throw(RuntimeError("TwoFactorRequired"))
+        )
+        self.assertEqual(r_2fa.status, health.FAIL)
+        self.assertEqual(r_2fa.action, "login")
+        self.assertEqual(r_2fa.tab, "")
+
+        r_cred = health.check_instagram_login(
+            lambda: (_ for _ in ()).throw(RuntimeError("bad_password"))
+        )
+        self.assertEqual(r_cred.status, health.FAIL)
+        self.assertEqual(r_cred.action, "login")
+        self.assertEqual(r_cred.tab, "config")
+
         self.assertEqual(
             health.check_instagram_login(lambda: object()).status, health.OK
         )

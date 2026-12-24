@@ -19,7 +19,7 @@ proc = subprocess.run(
         str(script),
     ],
     cwd=str(script.parent.parent),
-    check=False,
     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    check=False,
 )
 sys.exit(proc.returncode)

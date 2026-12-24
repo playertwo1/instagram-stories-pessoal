@@ -1,4 +1,3 @@
-# Dependências de desenvolvimento, formatação, lint, tipagem e testes.
 pytest==9.2.0
 ruff==0.17.8
 mypy==2.5.0

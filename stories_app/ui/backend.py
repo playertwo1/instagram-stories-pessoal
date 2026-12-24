@@ -388,12 +388,6 @@ class AppBackend:
         self.last_framed_thumb_error = "Não foi possível gerar a prévia da cópia 9:16."
         return None
 
-    def load_framed_thumb_result(
-        self, framed_copy: FramedCopyResult
-    ) -> tuple[str | None, str | None]:
-        thumb_file = self.load_framed_thumb(framed_copy)
-        return thumb_file, self.last_framed_thumb_error
-
     def protected_framed_hashes(self) -> set[str]:
         conn = self._connect()
         try:

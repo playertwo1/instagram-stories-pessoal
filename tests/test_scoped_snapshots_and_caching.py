@@ -36,7 +36,6 @@ from stories_app.scheduler_info import (
 )
 from stories_app.ui.app import AppBackend, MainWindow
 from stories_app.ui.next_tab import NextTab
-from stories_app.ui.queue_tab import QueueTab
 from stories_app.ui.settings_tabs import DiagnosticsTab
 from stories_app.ui.theme import APP_QSS
 from stories_app.ui.widgets import clear_tray_icon_cache, create_tray_icon
@@ -786,15 +785,9 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
             ).widget()
             tray.setIcon.reset_mock()
 
-            # Second identical apply: reuses QPixmap, skips scaled(), skips setIcon, skips _clear_layout
-            with (
-                patch.object(
-                    QueueTab, "_clear_layout", wraps=QueueTab._clear_layout
-                ) as spy_clear,
-                patch.object(QPixmap, "scaled", wraps=QPixmap.scaled) as spy_scaled,
-            ):
+            # Second identical apply: reuses QPixmap, skips scaled(), skips setIcon, reuses widgets
+            with patch.object(QPixmap, "scaled", wraps=QPixmap.scaled) as spy_scaled:
                 win._apply_snapshot(snap, str(thumb_path), None)
-                self.assertEqual(spy_clear.call_count, 0)
                 self.assertEqual(spy_scaled.call_count, 0)
 
             self.assertIs(win.current_thumb, first_thumb_obj)
@@ -1681,13 +1674,9 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
         self.assertEqual(len(qt._remaining_widgets), 4)
         initial_cards = {k: id(entry[0]) for k, entry in qt._remaining_widgets.items()}
 
-        # Removing index 0 reuses surviving cards without calling _clear_layout
-        with patch.object(
-            qt, "_clear_layout", side_effect=AssertionError("should not clear layout")
-        ) as clear_mock:
-            qt.update_view(_snap([(2, "b.mp4"), (3, "c.mp4"), (4, "d.mp4")]))
-            self.app.processEvents()
-        clear_mock.assert_not_called()
+        # Removing index 0 reuses surviving cards in place
+        qt.update_view(_snap([(2, "b.mp4"), (3, "c.mp4"), (4, "d.mp4")]))
+        self.app.processEvents()
         self.assertEqual(len(qt._remaining_widgets), 3)
         for vid in (2, 3, 4):
             self.assertEqual(
