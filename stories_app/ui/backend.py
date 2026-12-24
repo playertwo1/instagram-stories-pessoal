@@ -1,4 +1,5 @@
 """Ponte entre a interface gráfica e o motor SQLite/FFmpeg."""
+
 from __future__ import annotations
 
 import os
@@ -63,15 +64,17 @@ class AppBackend:
         self.db_path = db_path or stories.DB_PATH
         self.video_dir = video_dir or stories.VIDEO_DIR
         self.work_dir = work_dir or stories.WORK_DIR
-        self.thumb_dir = thumb_dir or (stories.STATE_DIR / 'ui_thumbs')
-        self.lock_path = lock_path or (stories.STATE_DIR / 'process.lock')
+        self.thumb_dir = thumb_dir or (stories.STATE_DIR / "ui_thumbs")
+        self.lock_path = lock_path or (stories.STATE_DIR / "process.lock")
         self.session_path = session_path or stories.SESSION_PATH
         self.clock = clock or Clock()
         self.drive_sync_fn = drive_sync_fn
         self.uploader = uploader
         self.schedule_inspector = schedule_inspector
         self.open_video_fn = open_video_fn or self._default_open_video
-        self.startup_toggle_fn = startup_toggle_fn or (lambda enabled: set_start_with_windows(enabled, stories.ROOT))
+        self.startup_toggle_fn = startup_toggle_fn or (
+            lambda enabled: set_start_with_windows(enabled, stories.ROOT)
+        )
         self.two_factor_code_provider = two_factor_code_provider
         self.register_task_fn = register_task_fn
         self.is_demo = is_demo
@@ -85,7 +88,7 @@ class AppBackend:
         """Serviço de configuração/diagnóstico; por padrão usa o .env e o ambiente reais."""
         if self._health_service is None:
             self._health_service = HealthService(
-                env_path=stories.ROOT / '.env',
+                env_path=stories.ROOT / ".env",
                 video_dir=self.video_dir,
                 state_dir=self.db_path.parent,
                 session_path=self.session_path,
@@ -93,7 +96,9 @@ class AppBackend:
                 stories_module=stories,
                 schedule_inspector=self.schedule_inspector or inspect_windows_task,
                 register_task_fn=self.register_task_fn,
-                login_fn=lambda: stories.auth_client(interactive=False, code_provider=self.two_factor_code_provider),
+                login_fn=lambda: stories.auth_client(
+                    interactive=False, code_provider=self.two_factor_code_provider
+                ),
                 app_root=stories.ROOT,
             )
         return self._health_service
@@ -102,16 +107,18 @@ class AppBackend:
         return stories.database(self.db_path)
 
     def _default_open_video(self, path: Path) -> None:
-        if os.name == 'nt':
+        if os.name == "nt":
             try:
                 os.startfile(str(path))  # type: ignore[attr-defined]
             except OSError as exc:
                 raise RuntimeError(
-                    f'Não foi possível abrir o vídeo no player padrão: {sanitize_text(str(exc))}'
+                    f"Não foi possível abrir o vídeo no player padrão: {sanitize_text(str(exc))}"
                 ) from exc
         else:
             if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
-                raise RuntimeError('Não foi possível abrir o vídeo no player padrão do sistema.')
+                raise RuntimeError(
+                    "Não foi possível abrir o vídeo no player padrão do sistema."
+                )
 
     def _tray_schedule_inspector(self) -> Callable[[], dict] | None:
         cached = self._cached_schedule
@@ -123,11 +130,12 @@ class AppBackend:
 
             return _cached_provider
         if self.schedule_inspector is not None:
+
             def _unknown_provider() -> dict:
                 return build_schedule_status(
-                    supported=os.name == 'nt',
+                    supported=os.name == "nt",
                     task_name=TASK_NAME,
-                    state='unknown',
+                    state="unknown",
                     stale=True,
                 )
 
@@ -158,7 +166,11 @@ class AppBackend:
             return (False, 0, 0)
 
     def _compute_state_fingerprint(self, conn: sqlite3.Connection) -> tuple:
-        env_path = self._health_service.env_path if self._health_service is not None else (stories.ROOT / '.env')
+        env_path = (
+            self._health_service.env_path
+            if self._health_service is not None
+            else (stories.ROOT / ".env")
+        )
         cache_version = (
             self._health_service.cache_version
             if (not self.is_demo and self._health_service is not None)
@@ -191,15 +203,20 @@ class AppBackend:
         try:
             if periodic:
                 fingerprint = self._compute_state_fingerprint(conn)
-                if self._last_snapshot_fingerprint is not None and fingerprint == self._last_snapshot_fingerprint:
+                if (
+                    self._last_snapshot_fingerprint is not None
+                    and fingerprint == self._last_snapshot_fingerprint
+                ):
                     status = get_tray_status_snapshot(
                         conn,
                         clock=self.clock,
                         schedule_inspector=self._tray_schedule_inspector(),
                         allow_schedule_subprocess=False,
                     )
-                    notif = IncidentTracker(conn, clock=self.clock).pending_notification(status)
-                    status['unchanged'] = True
+                    notif = IncidentTracker(
+                        conn, clock=self.clock
+                    ).pending_notification(status)
+                    status["unchanged"] = True
                     return status, None, notif
             elif not self.is_demo:
                 self.health_service.invalidate_cache()
@@ -220,41 +237,48 @@ class AppBackend:
                 include_history=include_history,
                 _dir_stats=dir_stats,
             )
-            if isinstance(snap.get('schedule'), dict):
-                self._cached_schedule = dict(snap['schedule'])
+            if isinstance(snap.get("schedule"), dict):
+                self._cached_schedule = dict(snap["schedule"])
             thumb_file: str | None = None
             thumb_error: str | None = None
-            cand = snap.get('next_candidate')
-            if cand and cand.get('file_exists', Path(cand['path']).is_file()):
-                target_thumb: Path | None = self.thumb_dir / f'{cand["sha256"][:16]}.jpg'
+            cand = snap.get("next_candidate")
+            if cand and cand.get("file_exists", Path(cand["path"]).is_file()):
+                target_thumb: Path | None = (
+                    self.thumb_dir / f"{cand['sha256'][:16]}.jpg"
+                )
                 if target_thumb is not None and not target_thumb.is_file():
                     try:
-                        stories.make_thumbnail(Path(cand['path']), output_path=target_thumb)
+                        stories.make_thumbnail(
+                            Path(cand["path"]), output_path=target_thumb
+                        )
                     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-                        thumb_error = sanitize_text(str(exc)) or 'Não foi possível gerar a prévia local do vídeo.'
+                        thumb_error = (
+                            sanitize_text(str(exc))
+                            or "Não foi possível gerar a prévia local do vídeo."
+                        )
                         target_thumb = None
                 if target_thumb and target_thumb.is_file():
                     thumb_file = str(target_thumb)
                 elif thumb_error is None:
-                    thumb_error = 'Não foi possível gerar a prévia local do vídeo.'
-            snap['thumb_error'] = thumb_error
+                    thumb_error = "Não foi possível gerar a prévia local do vídeo."
+            snap["thumb_error"] = thumb_error
             notif = IncidentTracker(conn, clock=self.clock).pending_notification(snap)
             if not self.is_demo:
                 service = self.health_service
                 cfg = service.settings()
                 errors = settings_store.validate(cfg)
-                username = cfg.get('IG_USERNAME', '').strip()
-                user_valid = bool(username) and 'IG_USERNAME' not in errors
+                username = cfg.get("IG_USERNAME", "").strip()
+                user_valid = bool(username) and "IG_USERNAME" not in errors
                 pwd_ok = user_valid and service.has_password(username=username)
-                snap['setup_state'] = {
-                    'username': username,
-                    'user_valid': user_valid,
-                    'has_password': pwd_ok,
-                    'mp4_count': dir_stats.get('mp4_count', 0),
-                    'post_time': cfg.get('POST_TIME') or '09:00',
+                snap["setup_state"] = {
+                    "username": username,
+                    "user_valid": user_valid,
+                    "has_password": pwd_ok,
+                    "mp4_count": dir_stats.get("mp4_count", 0),
+                    "post_time": cfg.get("POST_TIME") or "09:00",
                 }
             else:
-                snap['setup_state'] = None
+                snap["setup_state"] = None
             self._last_snapshot_fingerprint = self._compute_state_fingerprint(conn)
             return snap, thumb_file, notif
         finally:
@@ -294,7 +318,9 @@ class AppBackend:
         finally:
             conn.close()
 
-    def publish(self, candidate_identity: dict, *, allow_during_pause: bool = False) -> dict:
+    def publish(
+        self, candidate_identity: dict, *, allow_during_pause: bool = False
+    ) -> dict:
         conn = self._connect()
         try:
             return publish_confirmed(
@@ -343,25 +369,24 @@ class AppBackend:
     def load_framed_thumb(self, framed_copy: FramedCopyResult) -> str | None:
         self.last_framed_thumb_error = None
         if not framed_copy.copy_path.is_file():
-            self.last_framed_thumb_error = 'A cópia local 9:16 não foi encontrada para gerar a prévia.'
+            self.last_framed_thumb_error = (
+                "A cópia local 9:16 não foi encontrada para gerar a prévia."
+            )
             return None
-        target_thumb = self.thumb_dir / f'framed_{framed_copy.copy_sha256[:16]}.jpg'
+        target_thumb = self.thumb_dir / f"framed_{framed_copy.copy_sha256[:16]}.jpg"
         if not target_thumb.is_file():
             try:
                 stories.make_thumbnail(framed_copy.copy_path, output_path=target_thumb)
             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                 self.last_framed_thumb_error = (
-                    sanitize_text(str(exc)) or 'Não foi possível gerar a prévia da cópia 9:16.'
+                    sanitize_text(str(exc))
+                    or "Não foi possível gerar a prévia da cópia 9:16."
                 )
                 return None
         if target_thumb.is_file():
             return str(target_thumb)
-        self.last_framed_thumb_error = 'Não foi possível gerar a prévia da cópia 9:16.'
+        self.last_framed_thumb_error = "Não foi possível gerar a prévia da cópia 9:16."
         return None
-
-    def load_framed_thumb_result(self, framed_copy: FramedCopyResult) -> tuple[str | None, str | None]:
-        thumb_file = self.load_framed_thumb(framed_copy)
-        return thumb_file, self.last_framed_thumb_error
 
     def protected_framed_hashes(self) -> set[str]:
         conn = self._connect()

@@ -1,4 +1,5 @@
 """Workers Qt (QThread) e pool de ciclo de vida na thread principal."""
+
 from __future__ import annotations
 
 from collections.abc import Callable

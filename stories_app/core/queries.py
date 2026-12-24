@@ -1,4 +1,5 @@
 """Consultas SQL compartilhadas, esquema SQLite, controle de fila e parsing de datas UTC."""
+
 from __future__ import annotations
 
 import hashlib
@@ -20,14 +21,14 @@ _SCHEMA_CACHE_LOCK = threading.Lock()
 _SCHEMA_READY_CACHE: dict[str, tuple[int, int, int]] = {}
 
 _POSTED_FOR_DAY_ID_SQL = (
-    'SELECT id FROM ('
+    "SELECT id FROM ("
     "SELECT id FROM attempts WHERE status = 'posted' AND observed_local_day = ? "
-    'UNION ALL '
+    "UNION ALL "
     "SELECT id FROM attempts WHERE status = 'posted' AND observed_local_day IS NULL AND local_day = ? "
-    'UNION ALL '
+    "UNION ALL "
     "SELECT id FROM attempts WHERE status = 'posted' AND observed_local_day IS NULL "
-    'AND plausible_end_day IS NOT NULL AND plausible_end_day = ?'
-    ') ORDER BY id DESC LIMIT 1'
+    "AND plausible_end_day IS NOT NULL AND plausible_end_day = ?"
+    ") ORDER BY id DESC LIMIT 1"
 )
 
 
@@ -54,18 +55,18 @@ def utc_to_local_day(iso_utc: str, tz_name: str | None = None) -> str:
 
 def format_local_dt(iso_utc: str | None, tz_name: str) -> str | None:
     dt = parse_utc_iso_to_local(iso_utc, tz_name)
-    return dt.strftime('%d/%m/%Y %H:%M') if dt is not None else None
+    return dt.strftime("%d/%m/%Y %H:%M") if dt is not None else None
 
 
 def format_local_hhmm(iso_utc: str | None, tz_name: str) -> str | None:
     dt = parse_utc_iso_to_local(iso_utc, tz_name)
-    return dt.strftime('%H:%M') if dt is not None else None
+    return dt.strftime("%H:%M") if dt is not None else None
 
 
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
-    with path.open('rb') as fh:
-        for chunk in iter(lambda: fh.read(1024 * 1024), b''):
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
 
@@ -74,8 +75,8 @@ def copy_and_sha256(src: Path, dst: Path, *, chunk_size: int = 1024 * 1024) -> s
     """Copia `src` para `dst` em blocos de 1 MiB calculando SHA-256 em passagem única."""
     digest = hashlib.sha256()
     try:
-        with src.open('rb') as src_fh, dst.open('wb') as dst_fh:
-            for chunk in iter(lambda: src_fh.read(chunk_size), b''):
+        with src.open("rb") as src_fh, dst.open("wb") as dst_fh:
+            for chunk in iter(lambda: src_fh.read(chunk_size), b""):
                 dst_fh.write(chunk)
                 digest.update(chunk)
         shutil.copystat(src, dst)
@@ -93,7 +94,7 @@ def clear_schema_cache() -> None:
 
 def _is_special_sqlite_path(db_target: Path | str) -> bool:
     raw = str(db_target)
-    return raw == '' or raw == ':memory:' or raw.startswith('file:')
+    return raw == "" or raw == ":memory:" or raw.startswith("file:")
 
 
 def _db_file_identity(db_file: Path | str) -> tuple[str, tuple[int, int, int]] | None:
@@ -126,13 +127,16 @@ def _record_schema_cached(identity: tuple[str, tuple[int, int, int]] | None) -> 
         return
     resolved, stat_key = identity
     with _SCHEMA_CACHE_LOCK:
-        if resolved not in _SCHEMA_READY_CACHE and len(_SCHEMA_READY_CACHE) >= _SCHEMA_CACHE_MAX:
+        if (
+            resolved not in _SCHEMA_READY_CACHE
+            and len(_SCHEMA_READY_CACHE) >= _SCHEMA_CACHE_MAX
+        ):
             _SCHEMA_READY_CACHE.pop(next(iter(_SCHEMA_READY_CACHE)))
         _SCHEMA_READY_CACHE[resolved] = stat_key
 
 
 def _apply_schema_and_migrations(conn: sqlite3.Connection) -> None:
-    conn.executescript('''
+    conn.executescript("""
         CREATE TABLE IF NOT EXISTS videos (
             id INTEGER PRIMARY KEY,
             sha256 TEXT NOT NULL UNIQUE,
@@ -186,74 +190,80 @@ def _apply_schema_and_migrations(conn: sqlite3.Connection) -> None:
             last_error TEXT,
             stale INTEGER NOT NULL DEFAULT 0
         );
-    ''')
-    existing_video_cols = {row['name'] for row in conn.execute('PRAGMA table_info(videos)').fetchall()}
+    """)
+    existing_video_cols = {
+        row["name"] for row in conn.execute("PRAGMA table_info(videos)").fetchall()
+    }
     video_migrations = [
-        ('file_size', 'INTEGER'),
-        ('mtime_ns', 'INTEGER'),
+        ("file_size", "INTEGER"),
+        ("mtime_ns", "INTEGER"),
     ]
     for col_name, col_def in video_migrations:
         if col_name not in existing_video_cols:
-            conn.execute(f'ALTER TABLE videos ADD COLUMN {col_name} {col_def}')
-    existing_cols = {row['name'] for row in conn.execute('PRAGMA table_info(attempts)').fetchall()}
+            conn.execute(f"ALTER TABLE videos ADD COLUMN {col_name} {col_def}")
+    existing_cols = {
+        row["name"] for row in conn.execute("PRAGMA table_info(attempts)").fetchall()
+    }
     migrations = [
-        ('origin', "TEXT NOT NULL DEFAULT 'legacy'"),
-        ('observed_at', 'TEXT'),
-        ('observed_local_day', 'TEXT'),
-        ('plausible_end_day', 'TEXT'),
-        ('resolved_at', 'TEXT'),
-        ('resolution_note', 'TEXT'),
-        ('framed_copy_sha256', 'TEXT'),
-        ('framing_mode', 'TEXT'),
+        ("origin", "TEXT NOT NULL DEFAULT 'legacy'"),
+        ("observed_at", "TEXT"),
+        ("observed_local_day", "TEXT"),
+        ("plausible_end_day", "TEXT"),
+        ("resolved_at", "TEXT"),
+        ("resolution_note", "TEXT"),
+        ("framed_copy_sha256", "TEXT"),
+        ("framing_mode", "TEXT"),
     ]
     for col_name, col_def in migrations:
         if col_name not in existing_cols:
-            conn.execute(f'ALTER TABLE attempts ADD COLUMN {col_name} {col_def}')
-    conn.execute('''
+            conn.execute(f"ALTER TABLE attempts ADD COLUMN {col_name} {col_def}")
+    conn.execute("""
         CREATE UNIQUE INDEX IF NOT EXISTS uq_one_posted_per_observed_day
         ON attempts(observed_local_day)
         WHERE status = 'posted' AND observed_local_day IS NOT NULL
-    ''')
+    """)
     secondary_indexes = (
-        '''
+        """
         CREATE INDEX IF NOT EXISTS idx_cycles_open
         ON cycles(id DESC)
         WHERE completed_at IS NULL
-        ''',
-        '''
+        """,
+        """
         CREATE INDEX IF NOT EXISTS idx_cycle_items_cycle_pos
         ON cycle_items(cycle_id, position)
-        ''',
-        '''
+        """,
+        """
         CREATE INDEX IF NOT EXISTS idx_cycle_items_cycle_status_pos
         ON cycle_items(cycle_id, status, position)
-        ''',
-        '''
+        """,
+        """
         CREATE INDEX IF NOT EXISTS idx_attempts_status_id
         ON attempts(status, id DESC)
-        ''',
-        '''
+        """,
+        """
         CREATE INDEX IF NOT EXISTS idx_attempts_eff_day_id
         ON attempts(COALESCE(observed_local_day, local_day), id DESC)
-        ''',
-        '''
+        """,
+        """
         CREATE INDEX IF NOT EXISTS idx_attempts_posted_local_day
         ON attempts(local_day, id DESC)
         WHERE status = 'posted' AND observed_local_day IS NULL
-        ''',
-        '''
+        """,
+        """
         CREATE INDEX IF NOT EXISTS idx_attempts_posted_plausible_day
         ON attempts(plausible_end_day, id DESC)
         WHERE status = 'posted' AND observed_local_day IS NULL AND plausible_end_day IS NOT NULL
-        ''',
+        """,
     )
     for index_ddl in secondary_indexes:
         conn.execute(index_ddl)
-    conn.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
+    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.commit()
 
 
-def database(path: Path | None = None, *, config: RuntimeConfig | None = None) -> sqlite3.Connection:
+def database(
+    path: Path | None = None, *, config: RuntimeConfig | None = None
+) -> sqlite3.Connection:
     cfg = config or get_runtime_config()
     db_file: Path | str = path if path is not None else cfg.db_path
     is_special = _is_special_sqlite_path(db_file)
@@ -262,12 +272,12 @@ def database(path: Path | None = None, *, config: RuntimeConfig | None = None) -
     conn = sqlite3.connect(str(db_file), timeout=30)
     try:
         conn.row_factory = sqlite3.Row
-        conn.execute('PRAGMA foreign_keys = ON')
-        conn.execute('PRAGMA busy_timeout = 30000')
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA busy_timeout = 30000")
         identity = None if is_special else _db_file_identity(db_file)
         if _is_schema_cached(identity):
             return conn
-        row = conn.execute('PRAGMA user_version').fetchone()
+        row = conn.execute("PRAGMA user_version").fetchone()
         current_version = int(row[0]) if row is not None else 0
         if current_version >= SCHEMA_VERSION:
             _record_schema_cached(identity)
@@ -282,18 +292,20 @@ def database(path: Path | None = None, *, config: RuntimeConfig | None = None) -
 
 
 def current_cycle(conn: sqlite3.Connection) -> int | None:
-    row = conn.execute('SELECT id FROM cycles WHERE completed_at IS NULL ORDER BY id DESC LIMIT 1').fetchone()
-    return row['id'] if row else None
+    row = conn.execute(
+        "SELECT id FROM cycles WHERE completed_at IS NULL ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    return row["id"] if row else None
 
 
 def finish_cycle_if_done(conn: sqlite3.Connection, cycle_id: int) -> None:
     remaining = conn.execute(
         "SELECT count(*) AS n FROM cycle_items WHERE cycle_id=? AND status IN ('pending', 'claimed')",
         (cycle_id,),
-    ).fetchone()['n']
+    ).fetchone()["n"]
     if remaining == 0:
         conn.execute(
-            'UPDATE cycles SET completed_at=COALESCE(completed_at, ?) WHERE id=?',
+            "UPDATE cycles SET completed_at=COALESCE(completed_at, ?) WHERE id=?",
             (now_utc(), cycle_id),
         )
 
@@ -302,13 +314,13 @@ def ensure_cycle(conn: sqlite3.Connection) -> int | None:
     current = current_cycle(conn)
     if current is not None:
         return current
-    rows = conn.execute('SELECT id FROM videos WHERE active=1 ORDER BY id').fetchall()
+    rows = conn.execute("SELECT id FROM videos WHERE active=1 ORDER BY id").fetchall()
     # Uma nova permutação realmente aleatória, persistida no banco para estabilidade.
-    ids = [row['id'] for row in rows]
+    ids = [row["id"] for row in rows]
     secrets.SystemRandom().shuffle(ids)
     if not ids:
         return None
-    cur = conn.execute('INSERT INTO cycles(started_at) VALUES(?)', (now_utc(),))
+    cur = conn.execute("INSERT INTO cycles(started_at) VALUES(?)", (now_utc(),))
     cycle_id = cur.lastrowid
     for position, video_id in enumerate(ids, 1):
         conn.execute(
@@ -320,20 +332,22 @@ def ensure_cycle(conn: sqlite3.Connection) -> int | None:
 
 def next_video(conn: sqlite3.Connection, cycle_id: int):
     return conn.execute(
-        '''SELECT ci.cycle_id, ci.video_id, v.filename, v.sha256, ci.position, v.file_size, v.mtime_ns
+        """SELECT ci.cycle_id, ci.video_id, v.filename, v.sha256, ci.position, v.file_size, v.mtime_ns
            FROM cycle_items ci JOIN videos v ON v.id=ci.video_id
            WHERE ci.cycle_id=? AND ci.status='pending' AND v.active=1
-           ORDER BY ci.position LIMIT 1''',
+           ORDER BY ci.position LIMIT 1""",
         (cycle_id,),
     ).fetchone()
 
 
 def get_pause_until(conn: sqlite3.Connection, profile: str | None = None) -> str | None:
     prof = profile or current_profile_name()
-    row = conn.execute('SELECT pause_until_day FROM profile_settings WHERE profile=?', (prof,)).fetchone()
-    if not row or not row['pause_until_day']:
+    row = conn.execute(
+        "SELECT pause_until_day FROM profile_settings WHERE profile=?", (prof,)
+    ).fetchone()
+    if not row or not row["pause_until_day"]:
         return None
-    return str(row['pause_until_day'])
+    return str(row["pause_until_day"])
 
 
 def find_posted_for_day(
@@ -344,14 +358,13 @@ def find_posted_for_day(
 ) -> sqlite3.Row | None:
     if include_video:
         return conn.execute(
-            'SELECT a.*, v.filename '
-            'FROM attempts a JOIN videos v ON v.id = a.video_id '
-            f'WHERE a.id = ({_POSTED_FOR_DAY_ID_SQL})',
+            "SELECT a.*, v.filename "
+            "FROM attempts a JOIN videos v ON v.id = a.video_id "
+            f"WHERE a.id = ({_POSTED_FOR_DAY_ID_SQL})",
             (day, day, day),
         ).fetchone()
     return conn.execute(
-        'SELECT * FROM attempts '
-        f'WHERE id = ({_POSTED_FOR_DAY_ID_SQL})',
+        f"SELECT * FROM attempts WHERE id = ({_POSTED_FOR_DAY_ID_SQL})",
         (day, day, day),
     ).fetchone()
 
@@ -360,20 +373,24 @@ def has_posted_for_day(conn: sqlite3.Connection, day: str) -> bool:
     return find_posted_for_day(conn, day, include_video=False) is not None
 
 
-def find_stuck_attempt(conn: sqlite3.Connection, *, include_video: bool = False) -> sqlite3.Row | None:
+def find_stuck_attempt(
+    conn: sqlite3.Connection, *, include_video: bool = False
+) -> sqlite3.Row | None:
     if include_video:
         return conn.execute(
-            '''SELECT a.*, v.filename
+            """SELECT a.*, v.filename
                FROM attempts a JOIN videos v ON v.id = a.video_id
                WHERE a.status IN ('claimed', 'unknown')
-               ORDER BY a.id DESC LIMIT 1'''
+               ORDER BY a.id DESC LIMIT 1"""
         ).fetchone()
     return conn.execute(
         "SELECT id, local_day, status FROM attempts WHERE status IN ('claimed', 'unknown') ORDER BY id DESC LIMIT 1"
     ).fetchone()
 
 
-def find_resolvable_attempt(conn: sqlite3.Connection, attempt_id: int | None = None) -> sqlite3.Row | None:
+def find_resolvable_attempt(
+    conn: sqlite3.Connection, attempt_id: int | None = None
+) -> sqlite3.Row | None:
     if attempt_id is not None:
         return conn.execute(
             "SELECT * FROM attempts WHERE id=? AND status IN ('claimed', 'unknown')",
@@ -399,13 +416,13 @@ def claim_one(
     """Reserva o próximo vídeo. Se a aplicação cair, a reserva bloqueará novos posts
     até o usuário conferir o Story e resolver o estado incerto.
     """
-    conn.execute('BEGIN IMMEDIATE')
+    conn.execute("BEGIN IMMEDIATE")
     try:
         stuck = find_stuck_attempt(conn)
         if stuck:
             raise RuntimeError(
-                f'Publicação {stuck["id"]} ({stuck["local_day"]}) '
-                f'está {stuck["status"]}. Confira no Instagram e use resolve.'
+                f"Publicação {stuck['id']} ({stuck['local_day']}) "
+                f"está {stuck['status']}. Confira no Instagram e use resolve."
             )
         pause_until = get_pause_until(conn, profile=profile)
         if pause_until and day < pause_until:
@@ -414,14 +431,14 @@ def claim_one(
                 return None
             if not allow_during_pause:
                 raise RuntimeError(
-                    f'Agendamento pausado até {pause_until}. Confirme explicitamente o envio durante a pausa.'
+                    f"Agendamento pausado até {pause_until}. Confirme explicitamente o envio durante a pausa."
                 )
         if has_posted_for_day(conn, day):
             conn.commit()
             return None
         if scheduled:
             existing_today = conn.execute(
-                'SELECT id FROM attempts WHERE local_day=? OR observed_local_day=? LIMIT 1',
+                "SELECT id FROM attempts WHERE local_day=? OR observed_local_day=? LIMIT 1",
                 (day, day),
             ).fetchone()
             if existing_today:
@@ -437,16 +454,24 @@ def claim_one(
             finish_cycle_if_done(conn, cycle_id)
             conn.commit()
             return None
-        resolved_origin = origin or ('scheduled' if scheduled else 'manual')
+        resolved_origin = origin or ("scheduled" if scheduled else "manual")
         cur = conn.execute(
-            '''INSERT INTO attempts(
+            """INSERT INTO attempts(
                    local_day, cycle_id, video_id, status, started_at, origin, framed_copy_sha256, framing_mode
-               ) VALUES(?,?,?,'claimed',?,?,?,?)''',
-            (day, cycle_id, item['video_id'], started_at or now_utc(), resolved_origin, framed_copy_sha256, framing_mode),
+               ) VALUES(?,?,?,'claimed',?,?,?,?)""",
+            (
+                day,
+                cycle_id,
+                item["video_id"],
+                started_at or now_utc(),
+                resolved_origin,
+                framed_copy_sha256,
+                framing_mode,
+            ),
         )
         conn.execute(
             "UPDATE cycle_items SET status='claimed' WHERE cycle_id=? AND video_id=? AND status='pending'",
-            (cycle_id, item['video_id']),
+            (cycle_id, item["video_id"]),
         )
         conn.commit()
         return cur.lastrowid, item
@@ -470,48 +495,58 @@ def mark_result(
     resolution_note: str | None = None,
     timezone_name: str | None = None,
 ) -> None:
-    if status not in ('posted', 'failed', 'unknown'):
-        raise ValueError('Estado inválido')
+    if status not in ("posted", "failed", "unknown"):
+        raise ValueError("Estado inválido")
     with conn:
-        attempt = conn.execute('SELECT * FROM attempts WHERE id=?', (attempt_id,)).fetchone()
-        if not attempt or attempt['status'] not in ('claimed', 'unknown'):
-            raise ValueError('Tentativa inexistente ou já resolvida')
+        attempt = conn.execute(
+            "SELECT * FROM attempts WHERE id=?", (attempt_id,)
+        ).fetchone()
+        if not attempt or attempt["status"] not in ("claimed", "unknown"):
+            raise ValueError("Tentativa inexistente ou já resolvida")
         fin_at = finished_at or now_utc()
-        obs_at = attempt['observed_at']
-        obs_day = attempt['observed_local_day']
-        plaus_day = plausible_end_day if plausible_end_day is not None else attempt['plausible_end_day']
-        if status == 'posted' and (observed_at is not None or observed_local_day is not None):
+        obs_at = attempt["observed_at"]
+        obs_day = attempt["observed_local_day"]
+        plaus_day = (
+            plausible_end_day
+            if plausible_end_day is not None
+            else attempt["plausible_end_day"]
+        )
+        if status == "posted" and (
+            observed_at is not None or observed_local_day is not None
+        ):
             obs_at = observed_at or fin_at
-            obs_day = observed_local_day or utc_to_local_day(obs_at, tz_name=timezone_name)
+            obs_day = observed_local_day or utc_to_local_day(
+                obs_at, tz_name=timezone_name
+            )
         conn.execute(
-            '''UPDATE attempts
+            """UPDATE attempts
                SET status=?, finished_at=?, story_pk=?, error=?,
                    observed_at=?, observed_local_day=?, plausible_end_day=?,
                    resolved_at=COALESCE(?, resolved_at),
                    resolution_note=COALESCE(?, resolution_note)
-               WHERE id=?''',
+               WHERE id=?""",
             (
                 status,
                 fin_at,
                 story_pk,
-                (error or '')[:1000],
+                (error or "")[:1000],
                 obs_at,
                 obs_day,
                 plaus_day,
                 resolved_at,
-                (resolution_note or '')[:500] if resolution_note is not None else None,
+                (resolution_note or "")[:500] if resolution_note is not None else None,
                 attempt_id,
             ),
         )
-        if status == 'posted':
+        if status == "posted":
             conn.execute(
                 "UPDATE cycle_items SET status='posted', posted_at=? WHERE cycle_id=? AND video_id=?",
-                (obs_at or fin_at, attempt['cycle_id'], attempt['video_id']),
+                (obs_at or fin_at, attempt["cycle_id"], attempt["video_id"]),
             )
-            finish_cycle_if_done(conn, attempt['cycle_id'])
-        elif status == 'failed':
+            finish_cycle_if_done(conn, attempt["cycle_id"])
+        elif status == "failed":
             conn.execute(
                 "UPDATE cycle_items SET status='pending' WHERE cycle_id=? AND video_id=?",
-                (attempt['cycle_id'], attempt['video_id']),
+                (attempt["cycle_id"], attempt["video_id"]),
             )
         # unknown mantém 'claimed': nenhuma repetição até resolução manual.
