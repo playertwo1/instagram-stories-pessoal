@@ -1,4 +1,5 @@
 """Sincronização do Google Drive, inventário local e registro de metadados de sync."""
+
 from __future__ import annotations
 
 import os
@@ -28,37 +29,45 @@ def sync_drive(config: RuntimeConfig | None = None) -> None:
     cfg = config or get_runtime_config()
     if not cfg.drive_enabled:
         return
-    if ':' not in cfg.drive_remote or not cfg.drive_remote.split(':', 1)[1].strip():
-        raise RuntimeError('DRIVE_REMOTE precisa apontar para uma pasta, ex: gdrive:InstagramStories/Entrada')
+    if ":" not in cfg.drive_remote or not cfg.drive_remote.split(":", 1)[1].strip():
+        raise RuntimeError(
+            "DRIVE_REMOTE precisa apontar para uma pasta, ex: gdrive:InstagramStories/Entrada"
+        )
     target = cfg.video_dir.resolve()
-    if target != (cfg.root / 'data' / 'cache').resolve():
-        raise RuntimeError('Destino do rclone precisa ser o cache dedicado do projeto.')
+    if target != (cfg.root / "data" / "cache").resolve():
+        raise RuntimeError("Destino do rclone precisa ser o cache dedicado do projeto.")
     target.mkdir(parents=True, exist_ok=True)
     cmd = [
-        'rclone',
-        'sync',
+        "rclone",
+        "sync",
         cfg.drive_remote,
         str(target),
-        '--include',
-        '*.mp4',
-        '--include',
-        '*.MP4',
-        '--retries',
-        '1',
-        '--transfers',
-        '2',
-        '--checkers',
-        '4',
-        '--fast-list',
+        "--include",
+        "*.mp4",
+        "--include",
+        "*.MP4",
+        "--retries",
+        "1",
+        "--transfers",
+        "2",
+        "--checkers",
+        "4",
+        "--fast-list",
     ]
     try:
-        result = subprocess.run(cmd, check=False, text=True, capture_output=True, timeout=1800)
+        result = subprocess.run(
+            cmd, check=False, text=True, capture_output=True, timeout=1800
+        )
     except FileNotFoundError as exc:
-        raise RuntimeError('rclone não encontrado. Instale e coloque rclone.exe no PATH.') from exc
+        raise RuntimeError(
+            "rclone não encontrado. Instale e coloque rclone.exe no PATH."
+        ) from exc
     except subprocess.TimeoutExpired as exc:
-        raise RuntimeError('Tempo esgotado ao sincronizar Google Drive.') from exc
+        raise RuntimeError("Tempo esgotado ao sincronizar Google Drive.") from exc
     if result.returncode != 0:
-        raise RuntimeError('Falha no rclone; fila não foi atualizada: ' + result.stderr[-800:])
+        raise RuntimeError(
+            "Falha no rclone; fila não foi atualizada: " + result.stderr[-800:]
+        )
 
 
 def sync_files(
@@ -77,16 +86,22 @@ def sync_files(
     target_folder.mkdir(parents=True, exist_ok=True)
     hash_file = sha256_fn or sha256_file
     files = sorted(
-        (p for p in target_folder.iterdir() if p.is_file() and p.suffix.lower() == '.mp4'),
+        (
+            p
+            for p in target_folder.iterdir()
+            if p.is_file() and p.suffix.lower() == ".mp4"
+        ),
         key=lambda p: p.name.lower(),
     )
     existing_rows = conn.execute(
-        'SELECT filename, sha256, file_size, mtime_ns FROM videos ORDER BY active DESC, id DESC'
+        "SELECT filename, sha256, file_size, mtime_ns FROM videos ORDER BY active DESC, id DESC"
     ).fetchall()
     cached_hashes: dict[tuple[str, int, int], str] = {}
     for row in existing_rows:
-        if row['file_size'] is not None and row['mtime_ns'] is not None:
-            cached_hashes.setdefault((row['filename'], row['file_size'], row['mtime_ns']), row['sha256'])
+        if row["file_size"] is not None and row["mtime_ns"] is not None:
+            cached_hashes.setdefault(
+                (row["filename"], row["file_size"], row["mtime_ns"]), row["sha256"]
+            )
 
     records: list[tuple[str, str, int, int]] = []
     for path in files:
@@ -99,24 +114,24 @@ def sync_files(
         records.append((digest, path.name, file_size, mtime_ns))
 
     with conn:
-        conn.execute('UPDATE videos SET active=0')
+        conn.execute("UPDATE videos SET active=0")
         seen_at = now_utc()
         for digest, filename, file_size, mtime_ns in records:
             conn.execute(
-                '''INSERT INTO videos(sha256, filename, active, first_seen_at, file_size, mtime_ns)
+                """INSERT INTO videos(sha256, filename, active, first_seen_at, file_size, mtime_ns)
                    VALUES(?,?,1,?,?,?) ON CONFLICT(sha256) DO UPDATE
                    SET filename=excluded.filename,
                        active=1,
                        file_size=excluded.file_size,
-                       mtime_ns=excluded.mtime_ns''',
+                       mtime_ns=excluded.mtime_ns""",
                 (digest, filename, seen_at, file_size, mtime_ns),
             )
         cycle_id = current_cycle(conn)
         if cycle_id is not None:
             conn.execute(
-                '''UPDATE cycle_items SET status='skipped'
+                """UPDATE cycle_items SET status='skipped'
                    WHERE cycle_id=? AND status='pending' AND video_id IN
-                   (SELECT id FROM videos WHERE active=0)''',
+                   (SELECT id FROM videos WHERE active=0)""",
                 (cycle_id,),
             )
             finish_cycle_if_done(conn, cycle_id)
@@ -134,24 +149,24 @@ def record_sync_status(
     with conn:
         if success:
             conn.execute(
-                '''INSERT INTO sync_metadata(id, last_attempt_at, last_success_at, last_error, stale)
+                """INSERT INTO sync_metadata(id, last_attempt_at, last_success_at, last_error, stale)
                    VALUES(1, ?, ?, NULL, 0)
                    ON CONFLICT(id) DO UPDATE SET
                      last_attempt_at=excluded.last_attempt_at,
                      last_success_at=excluded.last_success_at,
                      last_error=NULL,
-                     stale=0''',
+                     stale=0""",
                 (ts, ts),
             )
         else:
             conn.execute(
-                '''INSERT INTO sync_metadata(id, last_attempt_at, last_success_at, last_error, stale)
+                """INSERT INTO sync_metadata(id, last_attempt_at, last_success_at, last_error, stale)
                    VALUES(1, ?, NULL, ?, 1)
                    ON CONFLICT(id) DO UPDATE SET
                      last_attempt_at=excluded.last_attempt_at,
                      last_error=excluded.last_error,
-                     stale=1''',
-                (ts, (error or '')[:500]),
+                     stale=1""",
+                (ts, (error or "")[:500]),
             )
 
 
@@ -187,4 +202,6 @@ def run_sync_sequence(
         record_sync_status(conn, False, recorded_error, when_utc=ts_fn())
         if reraise:
             raise
-        return SyncResult(ok=False, error_code=code, error_message=msg, raw_error=str(exc))
+        return SyncResult(
+            ok=False, error_code=code, error_message=msg, raw_error=str(exc)
+        )
