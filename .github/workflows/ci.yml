@@ -96,3 +96,13 @@ jobs:
           if ($zipFiles.Count -eq 0) {
             throw 'Missing expected release ZIP archive in release_dist\'
           }
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          if-no-files-found: error
+          path: |
+            release_dist/*.exe
+            release_dist/*.zip
+            release_dist/SHA256SUMS.txt
