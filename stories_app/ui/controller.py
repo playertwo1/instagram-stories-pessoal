@@ -1,4 +1,5 @@
 """Coordenador compartilhado de estado ocupado, feedback e confirmação de login da UI desktop."""
+
 from __future__ import annotations
 
 from PySide6.QtCore import QObject, Signal
@@ -9,9 +10,9 @@ def confirm_instagram_login(parent: QWidget | None = None) -> bool:
     """Confirmação compartilhada antes de executar um login real no Instagram."""
     ans = QMessageBox.question(
         parent,
-        'Entrar no Instagram',
-        'Isso faz um login real no Instagram com o usuário e a senha guardados e salva a sessão. '
-        'Não publica nada. Logins repetidos podem gerar verificação de segurança; faça só quando precisar.\n\nContinuar?',
+        "Entrar no Instagram",
+        "Isso faz um login real no Instagram com o usuário e a senha guardados e salva a sessão. "
+        "Não publica nada. Logins repetidos podem gerar verificação de segurança; faça só quando precisar.\n\nContinuar?",
     )
     return ans == QMessageBox.StandardButton.Yes
 
@@ -26,7 +27,7 @@ class UIStateController(QObject):
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._active_op: str | None = None
-        self._status_text: str = ''
+        self._status_text: str = ""
         self._pill_label: str | None = None
         self._tray_state: str | None = None
         self._tray_label: str | None = None
@@ -64,7 +65,7 @@ class UIStateController(QObject):
     def begin_operation(
         self,
         op_id: str,
-        status_text: str = '',
+        status_text: str = "",
         *,
         pill_label: str | None = None,
         tray_state: str | None = None,
@@ -93,20 +94,20 @@ class UIStateController(QObject):
         if op_id is not None and self._active_op != op_id:
             return
         self._active_op = None
-        self._status_text = ''
+        self._status_text = ""
         self._pill_label = None
         self._tray_state = None
         self._tray_label = None
         self._show_main_progress = False
         self._update_subtitle = True
         self.busy_changed.emit(False)
-        self.operation_changed.emit(False, '', '')
+        self.operation_changed.emit(False, "", "")
 
     def notify_feedback(
         self,
         message: str,
         *,
-        tone: str = 'success',
+        tone: str = "success",
         timeout_ms: int = 6000,
     ) -> None:
         """Publica mensagem breve não bloqueante para o banner superior compartilhado."""

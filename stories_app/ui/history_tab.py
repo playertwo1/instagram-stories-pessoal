@@ -1,4 +1,5 @@
 """Aba Histórico: filtros por situação/data, paginação e resolução de tentativas."""
+
 from __future__ import annotations
 
 import copy
@@ -38,7 +39,9 @@ class HistoryTab(QWidget):
     resolve_requested = Signal(dict)
     goto_next_requested = Signal()
 
-    def __init__(self, parent: QWidget | None = None, *, initial_date: date | None = None) -> None:
+    def __init__(
+        self, parent: QWidget | None = None, *, initial_date: date | None = None
+    ) -> None:
         super().__init__(parent)
         self.page = 1
         self._total_pages = 1
@@ -57,35 +60,39 @@ class HistoryTab(QWidget):
         layout.setSpacing(10)
 
         filter_bar = QFrame()
-        filter_bar.setObjectName('Card')
+        filter_bar.setObjectName("Card")
         self.filter_bar = filter_bar
         filters = QVBoxLayout(filter_bar)
         filters.setContentsMargins(12, 8, 12, 8)
         filters.setSpacing(8)
-        self.lbl_status_filter = QLabel('Situação:')
+        self.lbl_status_filter = QLabel("Situação:")
         self.cmb_status = QComboBox()
-        self.cmb_status.setAccessibleName('Filtrar histórico por situação')
+        self.cmb_status.setAccessibleName("Filtrar histórico por situação")
         self.lbl_status_filter.setBuddy(self.cmb_status)
-        self.cmb_status.addItem('Todas as situações', 'all')
-        self.cmb_status.addItem('Publicado', 'posted')
-        self.cmb_status.addItem('Falhou antes do envio', 'failed')
-        self.cmb_status.addItem('Resultado incerto', 'unknown')
-        self.cmb_status.addItem('Em andamento', 'claimed')
-        self.chk_date_filter = QCheckBox('Filtrar por data')
-        self.chk_date_filter.setAccessibleName('Ativar filtro por data no histórico')
-        self.lbl_date_filter = QLabel('Data:')
+        self.cmb_status.addItem("Todas as situações", "all")
+        self.cmb_status.addItem("Publicado", "posted")
+        self.cmb_status.addItem("Falhou antes do envio", "failed")
+        self.cmb_status.addItem("Resultado incerto", "unknown")
+        self.cmb_status.addItem("Em andamento", "claimed")
+        self.chk_date_filter = QCheckBox("Filtrar por data")
+        self.chk_date_filter.setAccessibleName("Ativar filtro por data no histórico")
+        self.lbl_date_filter = QLabel("Data:")
         self.date_filter_edit = QDateEdit()
         self.date_filter_edit.setCalendarPopup(True)
-        self.date_filter_edit.setDisplayFormat('dd/MM/yyyy')
-        self.date_filter_edit.setLocale(QLocale(QLocale.Language.Portuguese, QLocale.Country.Brazil))
+        self.date_filter_edit.setDisplayFormat("dd/MM/yyyy")
+        self.date_filter_edit.setLocale(
+            QLocale(QLocale.Language.Portuguese, QLocale.Country.Brazil)
+        )
         today = initial_date or date.today()
         self.date_filter_edit.setDate(QDate(today.year, today.month, today.day))
         self.date_filter_edit.setEnabled(False)
-        self.date_filter_edit.setAccessibleName('Filtrar histórico por data, formato dd/MM/aaaa')
+        self.date_filter_edit.setAccessibleName(
+            "Filtrar histórico por data, formato dd/MM/aaaa"
+        )
         self.lbl_date_filter.setBuddy(self.date_filter_edit)
         self.date_filter_edit.setMaximumWidth(150)
-        self.btn_clear_filters = QPushButton('Limpar filtros')
-        self.btn_clear_filters.setAccessibleName('Limpar filtros do histórico')
+        self.btn_clear_filters = QPushButton("Limpar filtros")
+        self.btn_clear_filters.setAccessibleName("Limpar filtros do histórico")
         self.btn_clear_filters.setEnabled(False)
         row_status = QHBoxLayout()
         row_status.setContentsMargins(0, 0, 0, 0)
@@ -109,14 +116,14 @@ class HistoryTab(QWidget):
         loading_layout = QVBoxLayout(self.loading_strip)
         loading_layout.setContentsMargins(2, 0, 2, 0)
         loading_layout.setSpacing(4)
-        self.lbl_loading = QLabel('Carregando histórico…')
-        self.lbl_loading.setObjectName('Subtle')
+        self.lbl_loading = QLabel("Carregando histórico…")
+        self.lbl_loading.setObjectName("Subtle")
         self.loading_progress = QProgressBar()
         self.loading_progress.setRange(0, 100)
         self.loading_progress.setValue(0)
         self.loading_progress.setTextVisible(False)
         self.loading_progress.setFixedHeight(4)
-        self.loading_progress.setAccessibleName('Carregando histórico')
+        self.loading_progress.setAccessibleName("Carregando histórico")
         loading_layout.addWidget(self.lbl_loading)
         loading_layout.addWidget(self.loading_progress)
         self.loading_strip.setVisible(False)
@@ -132,14 +139,14 @@ class HistoryTab(QWidget):
         layout.addWidget(scroll, 1)
 
         pager = QHBoxLayout()
-        self.btn_prev_page = QPushButton('← Anterior')
-        self.btn_prev_page.setAccessibleName('Página anterior do histórico')
+        self.btn_prev_page = QPushButton("← Anterior")
+        self.btn_prev_page.setAccessibleName("Página anterior do histórico")
         self.btn_prev_page.setEnabled(False)
-        self.lbl_page = QLabel('Página 1')
-        self.lbl_page.setObjectName('Muted')
-        self.lbl_page.setAccessibleName('Indicador de página do histórico')
-        self.btn_next_page = QPushButton('Próxima →')
-        self.btn_next_page.setAccessibleName('Próxima página do histórico')
+        self.lbl_page = QLabel("Página 1")
+        self.lbl_page.setObjectName("Muted")
+        self.lbl_page.setAccessibleName("Indicador de página do histórico")
+        self.btn_next_page = QPushButton("Próxima →")
+        self.btn_next_page.setAccessibleName("Próxima página do histórico")
         self.btn_next_page.setEnabled(False)
         pager.addStretch(1)
         pager.addWidget(self.btn_prev_page)
@@ -155,16 +162,16 @@ class HistoryTab(QWidget):
         self.btn_next_page.clicked.connect(self._next_page)
 
     def status_filter(self) -> str:
-        return str(self.cmb_status.currentData() or 'all')
+        return str(self.cmb_status.currentData() or "all")
 
     def date_filter(self) -> str:
         if not self.chk_date_filter.isChecked():
-            return ''
+            return ""
         qd = self.date_filter_edit.date()
         return date(qd.year(), qd.month(), qd.day()).isoformat()
 
     def has_active_filters(self) -> bool:
-        return self.status_filter() != 'all' or self.chk_date_filter.isChecked()
+        return self.status_filter() != "all" or self.chk_date_filter.isChecked()
 
     def is_loading(self) -> bool:
         return self._loading
@@ -176,10 +183,16 @@ class HistoryTab(QWidget):
         controls_enabled = not self._loading
         self.cmb_status.setEnabled(controls_enabled)
         self.chk_date_filter.setEnabled(controls_enabled)
-        self.date_filter_edit.setEnabled(controls_enabled and self.chk_date_filter.isChecked())
-        self.btn_clear_filters.setEnabled(controls_enabled and self.has_active_filters())
+        self.date_filter_edit.setEnabled(
+            controls_enabled and self.chk_date_filter.isChecked()
+        )
+        self.btn_clear_filters.setEnabled(
+            controls_enabled and self.has_active_filters()
+        )
         self.btn_prev_page.setEnabled(controls_enabled and self.page > 1)
-        self.btn_next_page.setEnabled(controls_enabled and self.page < self._total_pages)
+        self.btn_next_page.setEnabled(
+            controls_enabled and self.page < self._total_pages
+        )
         resolve_enabled = not (self._busy or self._loading)
         for btn in self._history_resolve_buttons:
             btn.setEnabled(resolve_enabled)
@@ -245,11 +258,11 @@ class HistoryTab(QWidget):
 
     def update_view(self, snap: dict, *, busy: bool = False) -> None:
         self._busy = bool(busy)
-        hist = snap.get('history') or {}
-        items = hist.get('items') or []
-        has_filter = self.status_filter() != 'all' or bool(self.date_filter())
-        total = int(hist.get('total') or 0)
-        psize = max(1, int(hist.get('page_size') or 10))
+        hist = snap.get("history") or {}
+        items = hist.get("items") or []
+        has_filter = self.status_filter() != "all" or bool(self.date_filter())
+        total = int(hist.get("total") or 0)
+        psize = max(1, int(hist.get("page_size") or 10))
         self._total_pages = max(1, (total + psize - 1) // psize)
         history_sig = (items, total, psize, self.page, has_filter)
         if history_sig == self._last_history_sig:
@@ -268,90 +281,104 @@ class HistoryTab(QWidget):
         if not items:
             if has_filter:
                 empty_card = EmptyStateCard(
-                    'Nenhuma tentativa encontrada para este filtro.',
-                    'Ajuste a situação ou a data selecionada, ou limpe os filtros para ver todo o histórico.',
-                    actions=[('Limpar filtros', self.clear_filters, False)],
+                    "Nenhuma tentativa encontrada para este filtro.",
+                    "Ajuste a situação ou a data selecionada, ou limpe os filtros para ver todo o histórico.",
+                    actions=[("Limpar filtros", self.clear_filters, False)],
                 )
             else:
                 empty_card = EmptyStateCard(
-                    'Nenhuma tentativa registrada ainda.',
-                    'Quando um Story for publicado ou tentado, o histórico aparecerá aqui.',
+                    "Nenhuma tentativa registrada ainda.",
+                    "Quando um Story for publicado ou tentado, o histórico aparecerá aqui.",
                 )
             self.history_list_layout.insertWidget(0, empty_card)
         for row_idx, item in enumerate(items):
             card = QFrame()
-            card.setObjectName('CardAlt')
+            card.setObjectName("CardAlt")
             lay = QVBoxLayout(card)
             top = QHBoxLayout()
-            st = item['status']
-            if st == 'posted':
-                fg, bg = PALETTE['success'], PALETTE['success_bg']
-            elif st in ('unknown', 'claimed'):
-                fg, bg = PALETTE['attention'], PALETTE['attention_bg']
-            elif st == 'failed':
-                fg, bg = PALETTE['danger'], PALETTE['danger_bg']
+            st = item["status"]
+            if st == "posted":
+                fg, bg = PALETTE["success"], PALETTE["success_bg"]
+            elif st in ("unknown", "claimed"):
+                fg, bg = PALETTE["attention"], PALETTE["attention_bg"]
+            elif st == "failed":
+                fg, bg = PALETTE["danger"], PALETTE["danger_bg"]
             else:
-                fg, bg = PALETTE['text_secondary'], PALETTE['surface']
-            top.addWidget(make_badge(item['status_label'], fg, bg))
+                fg, bg = PALETTE["text_secondary"], PALETTE["surface"]
+            top.addWidget(make_badge(item["status_label"], fg, bg))
             top.addStretch(1)
             ts_lbl = QLabel(
-                f'{item["origin_label"]} · {item.get("observed_at_local") or item.get("started_at_local") or item["local_day"]}'
+                f"{item['origin_label']} · {item.get('observed_at_local') or item.get('started_at_local') or item['local_day']}"
             )
-            ts_lbl.setObjectName('Muted')
+            ts_lbl.setObjectName("Muted")
             ts_lbl.setWordWrap(True)
             top.addWidget(ts_lbl)
             lay.addLayout(top)
 
-            fname_lbl = QLabel(item['filename'])
-            fname_lbl.setStyleSheet('font-weight: 600;')
+            fname_lbl = QLabel(item["filename"])
+            fname_lbl.setStyleSheet("font-weight: 600;")
             fname_lbl.setWordWrap(True)
-            fname_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            fname_lbl.setSizePolicy(
+                QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+            )
             lay.addWidget(fname_lbl)
 
-            if item.get('error_message'):
-                err_lbl = QLabel(item['error_message'])
-                err_lbl.setObjectName('Muted')
+            if item.get("error_message"):
+                err_lbl = QLabel(item["error_message"])
+                err_lbl.setObjectName("Muted")
                 err_lbl.setWordWrap(True)
                 lay.addWidget(err_lbl)
-            elif st == 'posted':
-                is_manual_confirmed = item.get('story_pk') == MANUAL_POSTED_STORY_PK
-                posted_lbl = QLabel('Confirmado manualmente' if is_manual_confirmed else 'Publicado no Instagram')
-                posted_lbl.setObjectName('Muted')
+            elif st == "posted":
+                is_manual_confirmed = item.get("story_pk") == MANUAL_POSTED_STORY_PK
+                posted_lbl = QLabel(
+                    "Confirmado manualmente"
+                    if is_manual_confirmed
+                    else "Publicado no Instagram"
+                )
+                posted_lbl.setObjectName("Muted")
                 posted_lbl.setWordWrap(True)
                 lay.addWidget(posted_lbl)
 
-            if st in ('unknown', 'claimed'):
-                btn_res = QPushButton('Registrar verificação →')
-                btn_res.setObjectName('PrimaryButton')
-                btn_res.setAccessibleName(f'Registrar verificação de {item["filename"]} (registro {item["id"]})')
+            if st in ("unknown", "claimed"):
+                btn_res = QPushButton("Registrar verificação →")
+                btn_res.setObjectName("PrimaryButton")
+                btn_res.setAccessibleName(
+                    f"Registrar verificação de {item['filename']} (registro {item['id']})"
+                )
                 btn_res.setEnabled(not (self._busy or self._loading))
-                btn_res.clicked.connect(lambda _=False, att=item: self.resolve_requested.emit(att))
+                btn_res.clicked.connect(
+                    lambda _=False, att=item: self.resolve_requested.emit(att)
+                )
                 self._history_resolve_buttons.append(btn_res)
                 lay.addWidget(btn_res, 0, Qt.AlignmentFlag.AlignLeft)
-            elif item.get('can_retry_manual'):
-                btn_retry = QPushButton('Ir para Próximo (nova confirmação)')
-                btn_retry.setAccessibleName(f'Ir para Próximo para {item["filename"]} (registro {item["id"]})')
+            elif item.get("can_retry_manual"):
+                btn_retry = QPushButton("Ir para Próximo (nova confirmação)")
+                btn_retry.setAccessibleName(
+                    f"Ir para Próximo para {item['filename']} (registro {item['id']})"
+                )
                 btn_retry.clicked.connect(self.goto_next_requested.emit)
                 lay.addWidget(btn_retry, 0, Qt.AlignmentFlag.AlignLeft)
 
-            tech_parts = [f'Registro {item["id"]}']
-            if item.get('framing_mode'):
-                fmode = 'Encaixar' if item['framing_mode'] == 'fit' else 'Preencher'
-                tech_parts.append(f'Cópia local 9:16 aplicada ({fmode})')
-            if item.get('story_pk'):
-                if item['story_pk'] == MANUAL_POSTED_STORY_PK:
-                    tech_parts.append('Confirmação manual registrada')
+            tech_parts = [f"Registro {item['id']}"]
+            if item.get("framing_mode"):
+                fmode = "Encaixar" if item["framing_mode"] == "fit" else "Preencher"
+                tech_parts.append(f"Cópia local 9:16 aplicada ({fmode})")
+            if item.get("story_pk"):
+                if item["story_pk"] == MANUAL_POSTED_STORY_PK:
+                    tech_parts.append("Confirmação manual registrada")
                 else:
-                    tech_parts.append(f'Story ID: {item["story_pk"]}')
+                    tech_parts.append(f"Story ID: {item['story_pk']}")
             lay.addWidget(
                 TechnicalDetailsDisclosure(
-                    ' · '.join(tech_parts),
+                    " · ".join(tech_parts),
                     align_right=True,
-                    accessible_name=f'Detalhes técnicos de {item["filename"]}',
+                    accessible_name=f"Detalhes técnicos de {item['filename']}",
                 )
             )
 
             self.history_list_layout.insertWidget(row_idx, card)
 
-        self.lbl_page.setText(f'Página {self.page} de {self._total_pages} ({total} itens)')
+        self.lbl_page.setText(
+            f"Página {self.page} de {self._total_pages} ({total} itens)"
+        )
         self._sync_controls_enabled()

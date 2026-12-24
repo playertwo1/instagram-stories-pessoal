@@ -1,4 +1,5 @@
 """Orquestração assíncrona de atualização de snapshot e histórico do MainWindow."""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -92,13 +93,17 @@ class WindowRefreshMixin:
     def _on_poll_timer(self) -> None:
         self.refresh_snapshot(light_poll=not self.isVisible(), periodic=True)
 
-    def refresh_snapshot(self, *, light_poll: bool = False, periodic: bool = False) -> int:
+    def refresh_snapshot(
+        self, *, light_poll: bool = False, periodic: bool = False
+    ) -> int:
         self._snapshot_seq += 1
         req_id = self._snapshot_seq
         if self._snapshot_worker is not None and self._snapshot_worker.isRunning():
             self._snapshot_pending = True
             self._snapshot_pending_light = (
-                light_poll if self._snapshot_pending_light is None else (self._snapshot_pending_light and light_poll)
+                light_poll
+                if self._snapshot_pending_light is None
+                else (self._snapshot_pending_light and light_poll)
             )
             self._snapshot_pending_periodic = (
                 periodic
@@ -132,7 +137,11 @@ class WindowRefreshMixin:
         )
         worker.loaded.connect(
             lambda rid, snap, thumb, notif, lp: self._apply_snapshot(
-                snap, thumb, notif, request_id=rid, light_poll=lp,
+                snap,
+                thumb,
+                notif,
+                request_id=rid,
+                light_poll=lp,
             )
         )
         worker.failed.connect(self._on_snapshot_failed)
@@ -143,7 +152,11 @@ class WindowRefreshMixin:
     def _on_snapshot_worker_finished(self) -> None:
         if self._snapshot_worker is not None and not self._snapshot_worker.isRunning():
             self._snapshot_worker = None
-        if self._snapshot_pending and not self._shutting_down and self._snapshot_worker is None:
+        if (
+            self._snapshot_pending
+            and not self._shutting_down
+            and self._snapshot_worker is None
+        ):
             self._start_snapshot_worker(
                 self._snapshot_seq,
                 light_poll=bool(self._snapshot_pending_light),
@@ -154,13 +167,20 @@ class WindowRefreshMixin:
         if request_id < self._snapshot_seq:
             return
         if not self._busy:
-            self.header.lbl_subtitle.setText(f'Erro ao ler painel: {msg}')
-            update_badge(self.header.lbl_status_pill, 'Erro ao atualizar', PALETTE['attention'], PALETTE['attention_bg'])
-            self._update_tray_appearance('needs_attention', 'Stories Pessoal — Erro ao atualizar')
+            self.header.lbl_subtitle.setText(f"Erro ao ler painel: {msg}")
+            update_badge(
+                self.header.lbl_status_pill,
+                "Erro ao atualizar",
+                PALETTE["attention"],
+                PALETTE["attention_bg"],
+            )
+            self._update_tray_appearance(
+                "needs_attention", "Stories Pessoal — Erro ao atualizar"
+            )
         self.banners.banner.show_message(
-            f'Não foi possível atualizar o painel: {msg}',
-            tone='attention',
-            action_text='Tentar novamente',
+            f"Não foi possível atualizar o painel: {msg}",
+            tone="attention",
+            action_text="Tentar novamente",
             on_action=self.refresh_snapshot,
         )
 
@@ -196,15 +216,19 @@ class WindowRefreshMixin:
         self._applied_history_seq = request_id
         self._history_dirty = False
         if self.snapshot:
-            self.snapshot['history'] = hist
+            self.snapshot["history"] = hist
         else:
-            self.snapshot = {'history': hist}
-        self._update_history_tab({'history': hist})
+            self.snapshot = {"history": hist}
+        self._update_history_tab({"history": hist})
 
     def _on_history_worker_finished(self) -> None:
         if self._history_worker is not None and not self._history_worker.isRunning():
             self._history_worker = None
-        if self._history_pending and not self._shutting_down and self._history_worker is None:
+        if (
+            self._history_pending
+            and not self._shutting_down
+            and self._history_worker is None
+        ):
             self._start_history_worker(self._history_seq)
         elif self._history_worker is None and not self._history_pending:
             self.history_tab.set_loading(False)
@@ -213,8 +237,8 @@ class WindowRefreshMixin:
         if request_id < self._history_seq:
             return
         self.banners.banner.show_message(
-            f'Não foi possível atualizar o histórico: {msg}',
-            tone='attention',
-            action_text='Tentar novamente',
+            f"Não foi possível atualizar o histórico: {msg}",
+            tone="attention",
+            action_text="Tentar novamente",
             on_action=self.refresh_history,
         )

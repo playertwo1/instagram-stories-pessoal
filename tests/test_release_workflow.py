@@ -85,7 +85,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("id-token: write", before_publish)
         self.assertNotIn("attestations: write", before_publish)
 
-    def test_release_workflow_avoids_unsafe_expression_interpolation_in_run_blocks(self) -> None:
+    def test_release_workflow_avoids_unsafe_expression_interpolation_in_run_blocks(
+        self,
+    ) -> None:
         text = RELEASE_WORKFLOW.read_text(encoding="utf-8")
         run_blocks = _extract_run_blocks(text)
         self.assertGreater(len(run_blocks), 0)
