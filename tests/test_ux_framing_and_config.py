@@ -317,17 +317,37 @@ class UxFramingAndConfigTests(unittest.TestCase):
             win.show()
             pump_until(lambda: bool(win.snapshot))
 
-            # Launcher error warns user
+            # Launcher error shows inline action_error_banner
             with patch.object(QMessageBox, "warning") as warn_mock:
                 win._open_local_video()
-                warn_mock.assert_called_once()
+                warn_mock.assert_not_called()
+            self.assertTrue(win.banners.action_error_banner.isVisible())
+            self.assertIn(
+                "player falhou", win.banners.action_error_banner.lbl_message.text()
+            )
 
-            # Apply framed copy -> btn_discard_framed visible -> click reverts and runs cleanup
+            # Apply framed copy -> btn_discard_framed visible -> cancel keeps copy, confirm reverts and runs cleanup
             win.active_framed_copy = missing_copy
             win.framed_thumb = QPixmap(thumb)
             win._update_next_tab(win.snapshot)
             self.assertTrue(win.next_tab.btn_discard_framed.isVisible())
-            win.next_tab.btn_discard_framed.click()
+            # Cancelar ("Manter cópia 9:16") preserva a cópia enquadrada
+            with patch.object(QMessageBox, "exec", return_value=0):
+                win.next_tab.btn_discard_framed.click()
+            self.assertIs(win.active_framed_copy, missing_copy)
+            self.assertTrue(win.next_tab.btn_discard_framed.isVisible())
+            cleanup_mock.assert_not_called()
+
+            # Confirmar ("Descartar e usar original") descarta e executa limpeza
+            def _click_discard(box_self: QMessageBox) -> int:
+                for btn in box_self.buttons():
+                    if "Descartar" in btn.text():
+                        btn.click()
+                        break
+                return 0
+
+            with patch.object(QMessageBox, "exec", _click_discard):
+                win.next_tab.btn_discard_framed.click()
             pump_until(lambda: not win._framing_busy and cleanup_mock.called)
             self.assertIsNone(win.active_framed_copy)
             self.assertFalse(win.next_tab.btn_discard_framed.isVisible())

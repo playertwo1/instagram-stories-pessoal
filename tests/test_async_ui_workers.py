@@ -954,6 +954,10 @@ class AsyncUiWorkersTests(unittest.TestCase):
 
         cfg = ConfigTab(svc, task_time_fn=ok_task_time)
         self.addCleanup(cfg.wait)
+        feedback_events: list[tuple[str, str]] = []
+        cfg.controller.feedback_requested.connect(
+            lambda msg, tone, _ms: feedback_events.append((msg, tone))
+        )
         cfg.saved.connect(
             lambda: (
                 busy_on_saved.append(cfg.controller.is_busy),
@@ -975,9 +979,11 @@ class AsyncUiWorkersTests(unittest.TestCase):
             self.assertEqual(busy_on_saved, [False])
             self.assertTrue(cfg.lbl_pwd_error.isVisible())
             self.assertIn("keyring bloqueado", cfg.lbl_pwd_error.text())
-            self.assertTrue(cfg.lbl_feedback.isVisible())
-            self.assertIn("10:30", cfg.lbl_feedback.text())
-            self.assertNotIn("Configuração e senha salvas", cfg.lbl_feedback.text())
+            self.assertFalse(cfg.lbl_feedback.isVisible())
+            self.assertEqual(len(feedback_events), 1)
+            self.assertEqual(feedback_events[0][1], "attention")
+            self.assertIn("10:30", feedback_events[0][0])
+            self.assertIn("senha não foi guardada", feedback_events[0][0])
 
             # 2. Password fails and task_time_fn returns (False, detail)
             def fail_task_time(hhmm: str) -> tuple[bool, str]:
@@ -1689,7 +1695,10 @@ class AsyncUiWorkersTests(unittest.TestCase):
             cfg._save()
             pump_until(lambda: not cfg._saving)
         self.assertFalse(cfg.lbl_pwd_error.isHidden())
-        cfg._revert()
+        with patch(
+            "stories_app.ui.config_tab.confirm_revert_config", return_value=True
+        ):
+            cfg._revert()
         self.assertTrue(cfg.lbl_pwd_error.isHidden())
         cfg.wait()
         self.app.processEvents()
@@ -1703,7 +1712,8 @@ class AsyncUiWorkersTests(unittest.TestCase):
         cfg.ed_time.setText("99:99")
         cfg._save()
         self.assertTrue(cfg.lbl_pwd_error.isHidden())
-        self.assertFalse(cfg.lbl_error.isHidden())
+        self.assertFalse(cfg.lbl_time_error.isHidden())
+        self.assertEqual(cfg.ed_time.property("invalid"), "true")
 
         # 4) Saving username + password together updates lbl_pwd immediately
         cfg.ed_time.setText("09:00")
@@ -2139,7 +2149,10 @@ class AsyncUiWorkersTests(unittest.TestCase):
         self.assertIn("FFmpeg falhou", dlg.status_label.text())
         self.assertIn("color:", dlg.status_label.styleSheet())
 
-        # 2) Closing dialog mid-reload cancels cooperatively and safely reaps detached worker
+        # 2) Closing dialog mid-reload cancels cooperatively and safely reaps via WorkerPool
+        from stories_app.ui.workers import WorkerPool
+
+        pool = WorkerPool(self.app)
         entered2 = threading.Event()
         release2 = threading.Event()
         observed_cancel: list[threading.Event] = []
@@ -2151,6 +2164,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             release2.wait(timeout=5)
             return None, "Cancelado"
 
+        self.assertFalse(hasattr(fd_mod, "_DETACHED_RELOAD_WORKERS"))
         dlg2 = FramingDialog(
             video,
             "clip.mp4",
@@ -2160,6 +2174,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             out_dir=self.base / "framed",
             preview_error="Prévia indisponível",
             reload_preview_fn=slow_cancel_reload,
+            worker_pool=pool,
         )
         dlg2.show()
         self.app.processEvents()
@@ -2168,7 +2183,48 @@ class AsyncUiWorkersTests(unittest.TestCase):
         dlg2.reject()
         self.assertTrue(observed_cancel and observed_cancel[0].is_set())
         release2.set()
-        pump_until(lambda: not fd_mod._DETACHED_RELOAD_WORKERS)
+        pump_until(lambda: not pool.workers)
+
+        # 3) Reload completion during an active render keeps offset_slider locked and preserves result_copy
+        entered3 = threading.Event()
+        release3 = threading.Event()
+
+        def slow_reload_during_render(
+            cancel_event: threading.Event,
+        ) -> tuple[None, str]:
+            entered3.set()
+            release3.wait(timeout=5)
+            return None, "Falha de prévia"
+
+        dlg3 = FramingDialog(
+            video,
+            "clip.mp4",
+            "a" * 64,
+            meta,
+            None,
+            out_dir=self.base / "framed",
+            preview_error="Prévia indisponível",
+            reload_preview_fn=slow_reload_during_render,
+            worker_pool=pool,
+        )
+        self.addCleanup(dlg3.close)
+        dlg3.show()
+        self.app.processEvents()
+        dlg3.btn_reload_preview.click()
+        self.assertTrue(entered3.wait(timeout=3))
+        # Simulate active render state + existing result_copy
+        sentinel_copy = object()
+        dlg3.result_copy = sentinel_copy  # type: ignore[assignment]
+        dlg3._render_worker = object()  # type: ignore[assignment]
+        dlg3._set_controls_locked(True)
+        self.assertFalse(dlg3.offset_slider.isEnabled())
+        release3.set()
+        pump_until(lambda: dlg3._reload_worker is None)
+        self.assertFalse(dlg3.offset_slider.isEnabled())
+        self.assertIs(dlg3.result_copy, sentinel_copy)
+        dlg3._render_worker = None
+        dlg3._set_controls_locked(False)
+        pool.wait_all()
 
 
 if __name__ == "__main__":

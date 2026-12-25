@@ -180,6 +180,7 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
         self.diag_tab.finished.connect(self._on_diagnostics_finished)
         self.config_tab.saved.connect(self._on_config_saved)
         self.config_tab.dirty_changed.connect(self._on_config_dirty_changed)
+        self.config_tab.open_video_folder_requested.connect(self._open_video_folder)
 
         for widget, label in (
             (self.next_tab, "Próximo"),
@@ -490,6 +491,7 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
             self.footer.chk_startup,
         ):
             w.setEnabled(not busy)
+        self.banners.action_error_banner.set_actions_enabled(not busy)
         self._sync_tray_actions_enabled(busy)
         self.next_tab.set_busy(busy)
         self.queue_tab.set_busy(busy)

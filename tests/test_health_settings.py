@@ -618,7 +618,10 @@ class SettingsUiTests(unittest.TestCase):
             cfg.ed_user.setText("conta_demo")
             cfg.ed_time.setText("99:99")
             cfg._save()
-            self.assertIn("HH:MM", cfg.lbl_error.text())
+            self.assertIn("HH:MM", cfg.lbl_time_error.text())
+            self.assertFalse(cfg.lbl_time_error.isHidden())
+            self.assertEqual(cfg.ed_time.property("invalid"), "true")
+            self.assertEqual(cfg.lbl_error.text(), "")
             self.assertFalse((Path(d) / ".env").exists())
             cfg.ed_time.setText("07:45")
             cfg.chk_drive.setChecked(False)
@@ -641,6 +644,18 @@ class SettingsUiTests(unittest.TestCase):
             self.assertEqual(len(levels), 1)
             self.assertTrue(diag.results)
             self.assertIn(levels[0], ("ok", "warn", "fail"))
+
+    def test_dir_cache_check_includes_resolved_video_dir_and_health_package_caps(self):
+        with tempfile.TemporaryDirectory() as d:
+            svc = _svc(Path(d))
+            results = {r.id: r for r in svc.offline(include_schedule=False)}
+            self.assertIn("dir_cache", results)
+            self.assertIn(str(svc.video_dir), results["dir_cache"].detail)
+        health_dir = Path(health.__file__).resolve().parent
+        for py in health_dir.glob("*.py"):
+            src = py.read_text(encoding="utf-8")
+            self.assertNotIn("PySide6", src)
+            self.assertLessEqual(len(src.splitlines()), 350, f"{py.name} > 350 lines")
 
 
 if __name__ == "__main__":

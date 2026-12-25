@@ -167,6 +167,7 @@ class ActionBanner(QFrame):
         super().__init__(parent)
         self.setObjectName("CardAlt")
         self._on_action: Callable[[], object] | None = None
+        self._on_secondary: Callable[[], object] | None = None
         self._dismissible = dismissible
 
         lay = QHBoxLayout(self)
@@ -178,6 +179,8 @@ class ActionBanner(QFrame):
         self.lbl_message.setStyleSheet(
             f"color: {PALETTE['attention']}; font-weight: 600;"
         )
+        self.btn_secondary = QPushButton("")
+        self.btn_secondary.setVisible(False)
         self.btn_action = QPushButton("")
         self.btn_action.setObjectName("PrimaryButton")
         self.btn_action.setVisible(False)
@@ -193,9 +196,11 @@ class ActionBanner(QFrame):
         self.btn_dismiss.setVisible(False)
 
         lay.addWidget(self.lbl_message, 1)
+        lay.addWidget(self.btn_secondary)
         lay.addWidget(self.btn_action)
         lay.addWidget(self.btn_dismiss)
 
+        self.btn_secondary.clicked.connect(self._handle_secondary)
         self.btn_action.clicked.connect(self._handle_action)
         self.btn_dismiss.clicked.connect(self._handle_dismiss)
         self.setVisible(False)
@@ -207,6 +212,8 @@ class ActionBanner(QFrame):
         tone: str = "attention",
         action_text: str | None = None,
         on_action: Callable[[], object] | None = None,
+        secondary_text: str | None = None,
+        on_secondary: Callable[[], object] | None = None,
     ) -> None:
         color_map = {
             "attention": PALETTE["attention"],
@@ -230,21 +237,28 @@ class ActionBanner(QFrame):
         self.lbl_message.setStyleSheet(f"color: {fg}; font-weight: 600;")
         self.lbl_message.setText(text)
         self._on_action = on_action
+        self._on_secondary = on_secondary
+        self.btn_secondary.setVisible(bool(secondary_text and on_secondary is not None))
+        if secondary_text and on_secondary is not None:
+            self.btn_secondary.setText(secondary_text)
+        self.btn_action.setVisible(bool(action_text and on_action is not None))
         if action_text and on_action is not None:
             self.btn_action.setText(action_text)
-            self.btn_action.setVisible(True)
-        else:
-            self.btn_action.setVisible(False)
         self.btn_dismiss.setVisible(self._dismissible)
         self.setVisible(True)
 
     def hide_banner(self) -> None:
-        self._on_action = None
+        self._on_action = self._on_secondary = None
         self.lbl_message.setText("")
+        self.btn_secondary.setVisible(False)
         self.btn_action.setVisible(False)
         self.btn_dismiss.setVisible(False)
         self.setStyleSheet("")
         self.setVisible(False)
+
+    def _handle_secondary(self) -> None:
+        if self._on_secondary is not None:
+            self._on_secondary()
 
     def _handle_action(self) -> None:
         if self._on_action is not None:
