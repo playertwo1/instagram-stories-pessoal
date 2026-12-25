@@ -24,9 +24,9 @@ import stories
 from stories_app import health, scheduler_info
 from stories_app.engine import Clock
 from stories_app.ui.app import AppBackend, MainWindow
-from stories_app.ui.settings_tabs import ConfigTab
+from stories_app.ui.config_tab import ConfigTab
+from stories_app.ui.dialogs import TwoFactorBridge, TwoFactorDialog
 from stories_app.ui.theme import APP_QSS
-from stories_app.ui.widgets import TwoFactorBridge, TwoFactorDialog
 
 TZ = ZoneInfo("America/Sao_Paulo")
 
