@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib.util
+import sys
 from dataclasses import dataclass
 
 OK, WARN, FAIL, SKIP = "ok", "warn", "fail", "skip"
@@ -26,6 +28,23 @@ _TOOL_LABELS: dict[str, str] = {
     "ffprobe": "Leitor de vídeo",
     "rclone": "Conector do Google Drive",
 }
+
+_REQUIRED_PACKAGES: tuple[str, ...] = (
+    "dotenv",
+    "filelock",
+    "instagrapi",
+    "keyring",
+    "tzdata",
+)
+
+
+def _has_package(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except ImportError:
+        return False
+    except ValueError:
+        return sys.modules.get(name) is not None
 
 
 def _r(

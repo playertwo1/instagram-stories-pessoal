@@ -2,6 +2,7 @@
 
 Devolve o mesmo código de saída do run_daily.ps1, para o Agendador e o Diagnóstico verem falhas.
 """
+
 import subprocess
 import sys
 from pathlib import Path

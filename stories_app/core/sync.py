@@ -94,47 +94,91 @@ def sync_files(
         key=lambda p: p.name.lower(),
     )
     existing_rows = conn.execute(
-        "SELECT filename, sha256, file_size, mtime_ns FROM videos ORDER BY active DESC, id DESC"
+        "SELECT id, filename, sha256, active, file_size, mtime_ns FROM videos ORDER BY active DESC, id DESC"
     ).fetchall()
-    cached_hashes: dict[tuple[str, int, int], str] = {}
+    existing_by_path: dict[tuple[str, int, int], str] = {}
+    existing_by_sha: dict[str, sqlite3.Row] = {}
     for row in existing_rows:
+        existing_by_sha[row["sha256"]] = row
         if row["file_size"] is not None and row["mtime_ns"] is not None:
-            cached_hashes.setdefault(
+            existing_by_path.setdefault(
                 (row["filename"], row["file_size"], row["mtime_ns"]), row["sha256"]
             )
 
-    records: list[tuple[str, str, int, int]] = []
+    desired_by_sha: dict[str, tuple[str, int, int]] = {}
     for path in files:
         st = os.stat(path)
         file_size = st.st_size
         mtime_ns = st.st_mtime_ns
-        digest = cached_hashes.get((path.name, file_size, mtime_ns))
+        digest = existing_by_path.get((path.name, file_size, mtime_ns))
         if digest is None:
             digest = hash_file(path)
-        records.append((digest, path.name, file_size, mtime_ns))
+        desired_by_sha[digest] = (path.name, file_size, mtime_ns)
+
+    to_deactivate: list[tuple[int]] = [
+        (row["id"],)
+        for sha, row in existing_by_sha.items()
+        if row["active"] and sha not in desired_by_sha
+    ]
+    seen_at: str | None = None
+    to_upsert: list[tuple[str, str, str, int, int]] = []
+    for digest, (filename, file_size, mtime_ns) in desired_by_sha.items():
+        existing = existing_by_sha.get(digest)
+        if (
+            existing is None
+            or existing["active"] != 1
+            or existing["filename"] != filename
+            or existing["file_size"] != file_size
+            or existing["mtime_ns"] != mtime_ns
+        ):
+            if seen_at is None:
+                seen_at = now_utc()
+            to_upsert.append((digest, filename, seen_at, file_size, mtime_ns))
+
+    has_stale_pending = False
+    if not to_deactivate:
+        cycle_id = current_cycle(conn)
+        if cycle_id is not None:
+            has_stale_pending = (
+                conn.execute(
+                    """SELECT 1 FROM cycle_items
+                       WHERE cycle_id=? AND status='pending' AND video_id IN
+                       (SELECT id FROM videos WHERE active=0)
+                       LIMIT 1""",
+                    (cycle_id,),
+                ).fetchone()
+                is not None
+            )
+
+    if not to_deactivate and not to_upsert and not has_stale_pending:
+        return len(files)
 
     with conn:
-        conn.execute("UPDATE videos SET active=0")
-        seen_at = now_utc()
-        for digest, filename, file_size, mtime_ns in records:
-            conn.execute(
+        if to_deactivate:
+            conn.executemany(
+                "UPDATE videos SET active=0 WHERE id=?",
+                to_deactivate,
+            )
+        if to_upsert:
+            conn.executemany(
                 """INSERT INTO videos(sha256, filename, active, first_seen_at, file_size, mtime_ns)
                    VALUES(?,?,1,?,?,?) ON CONFLICT(sha256) DO UPDATE
                    SET filename=excluded.filename,
                        active=1,
                        file_size=excluded.file_size,
                        mtime_ns=excluded.mtime_ns""",
-                (digest, filename, seen_at, file_size, mtime_ns),
+                to_upsert,
             )
-        cycle_id = current_cycle(conn)
-        if cycle_id is not None:
-            conn.execute(
-                """UPDATE cycle_items SET status='skipped'
-                   WHERE cycle_id=? AND status='pending' AND video_id IN
-                   (SELECT id FROM videos WHERE active=0)""",
-                (cycle_id,),
-            )
-            finish_cycle_if_done(conn, cycle_id)
+        if to_deactivate or has_stale_pending:
+            cycle_id = current_cycle(conn)
+            if cycle_id is not None:
+                conn.execute(
+                    """UPDATE cycle_items SET status='skipped'
+                       WHERE cycle_id=? AND status='pending' AND video_id IN
+                       (SELECT id FROM videos WHERE active=0)""",
+                    (cycle_id,),
+                )
+                finish_cycle_if_done(conn, cycle_id)
     return len(files)
 
 

@@ -14,7 +14,18 @@ from .active import (
     check_instagram_login,
     run_active_checks,
 )
-from .models import _TOOL_LABELS, FAIL, OK, SKIP, WARN, CheckResult, _r, summarize
+from .models import (
+    _REQUIRED_PACKAGES,
+    _TOOL_LABELS,
+    FAIL,
+    OK,
+    SKIP,
+    WARN,
+    CheckResult,
+    _has_package,
+    _r,
+    summarize,
+)
 from .offline import (
     _cache_media_check,
     _db_check,
@@ -31,12 +42,14 @@ __all__ = [
     "WARN",
     "CheckResult",
     "HealthService",
+    "_REQUIRED_PACKAGES",
     "_TOOL_LABELS",
     "_cache_media_check",
     "_check_drive_list",
     "_check_probe_sample",
     "_check_tool_run",
     "_db_check",
+    "_has_package",
     "_r",
     "_schedule_check",
     "_writable",

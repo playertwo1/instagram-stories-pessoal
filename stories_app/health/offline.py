@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .. import settings_store as ss
 from ..sanitizer import sanitize_text
+from . import models as _hm
 from .models import _TOOL_LABELS, FAIL, OK, SKIP, WARN, CheckResult, _r
 
 
@@ -131,25 +132,27 @@ def _check_tools(
 
 
 def _check_dependencies() -> CheckResult:
-    try:
-        import dotenv  # noqa: F401
-        import filelock  # noqa: F401
-        import instagrapi  # noqa: F401
-        import keyring  # noqa: F401
-        import tzdata  # noqa: F401
-
+    missing_deps = [pkg for pkg in _hm._REQUIRED_PACKAGES if not _hm._has_package(pkg)]
+    if not missing_deps:
         return CheckResult(
             "deps", "Componentes internos do aplicativo", OK, "Presentes."
         )
-    except ImportError as exc:
-        return CheckResult(
-            "deps",
-            "Componentes internos do aplicativo",
-            FAIL,
-            "Faltam componentes necessários para o aplicativo funcionar.",
-            "Reinstale pelo pacote oficial do aplicativo.",
-            technical_detail=f"{sanitize_text(str(exc))}\nComando técnico: pip install -r requirements.txt",
-        )
+    missing_detail = (
+        f"No module named '{missing_deps[0]}'"
+        if len(missing_deps) == 1
+        else f"No module named: {', '.join(missing_deps)}"
+    )
+    return CheckResult(
+        "deps",
+        "Componentes internos do aplicativo",
+        FAIL,
+        "Faltam componentes necessários para o aplicativo funcionar.",
+        "Reinstale pelo pacote oficial do aplicativo.",
+        technical_detail=(
+            f"{sanitize_text(missing_detail)}\n"
+            "Comando técnico: pip install -r requirements.txt"
+        ),
+    )
 
 
 def _check_credentials_and_session(
