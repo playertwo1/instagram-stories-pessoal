@@ -2,5 +2,14 @@ repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.17.8
     hooks:
-      - id: ruff
+      - id: ruff-check
       - id: ruff-format
+  - repo: local
+    hooks:
+      - id: mypy
+        name: mypy
+        entry: mypy stories.py stories_app/
+        language: python
+        additional_dependencies: [mypy==2.5.0]
+        files: ^(stories\.py|stories_app/.*\.py|pyproject\.toml)$
+        pass_filenames: false
