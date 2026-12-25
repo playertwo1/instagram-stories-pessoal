@@ -26,6 +26,7 @@ from stories_app.ui.theme import PALETTE
 from stories_app.ui.widgets import (
     ActionBanner,
     AsyncProgressBar,
+    TechnicalDetailsDisclosure,
     create_tray_icon,
     make_badge,
     update_badge,
@@ -164,8 +165,131 @@ class FooterBar(QFrame):
         self.chk_startup.blockSignals(False)
 
 
+class ActionErrorBanner(QFrame):
+    """Faixa inline descartável de erro de ação com recuperação e detalhes técnicos opcionais."""
+
+    dismissed = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("CardAlt")
+        self._on_primary: Callable[[], object] | None = None
+        self._on_secondary: Callable[[], object] | None = None
+        self.details_disclosure: TechnicalDetailsDisclosure | None = None
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 10, 14, 10)
+        outer.setSpacing(6)
+
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(10)
+
+        self.lbl_message = QLabel("")
+        self.lbl_message.setWordWrap(True)
+        self.lbl_message.setStyleSheet(f"color: {PALETTE['danger']}; font-weight: 600;")
+
+        self.btn_secondary = QPushButton("")
+        self.btn_secondary.setVisible(False)
+        self.btn_action = QPushButton("")
+        self.btn_action.setObjectName("PrimaryButton")
+        self.btn_action.setVisible(False)
+        self.btn_dismiss = QPushButton("✕")
+        self.btn_dismiss.setAccessibleName("Fechar aviso de erro")
+        self.btn_dismiss.setFixedSize(28, 28)
+        self.btn_dismiss.setStyleSheet(
+            f"QPushButton {{ background: transparent; color: {PALETTE['text_secondary']}; "
+            "border: 2px solid transparent; border-radius: 6px; padding: 0px; font-weight: 600; }"
+            f"QPushButton:hover {{ color: {PALETTE['text']}; }}"
+            f"QPushButton:focus {{ border: 2px solid {PALETTE['primary']}; }}"
+        )
+
+        row.addWidget(self.lbl_message, 1)
+        row.addWidget(self.btn_secondary)
+        row.addWidget(self.btn_action)
+        row.addWidget(self.btn_dismiss)
+        outer.addLayout(row)
+
+        self._details_slot = QVBoxLayout()
+        self._details_slot.setContentsMargins(0, 0, 0, 0)
+        outer.addLayout(self._details_slot)
+
+        self.btn_action.clicked.connect(self._handle_primary)
+        self.btn_secondary.clicked.connect(self._handle_secondary)
+        self.btn_dismiss.clicked.connect(self._handle_dismiss)
+        self.setVisible(False)
+
+    def _clear_details(self) -> None:
+        if self.details_disclosure is not None:
+            self._details_slot.removeWidget(self.details_disclosure)
+            self.details_disclosure.setParent(None)
+            self.details_disclosure.deleteLater()
+            self.details_disclosure = None
+
+    def show_error(
+        self,
+        text: str,
+        *,
+        action_text: str | None = None,
+        on_action: Callable[[], object] | None = None,
+        secondary_text: str | None = None,
+        on_secondary: Callable[[], object] | None = None,
+        technical_details: str | None = None,
+    ) -> None:
+        self.setStyleSheet(
+            f"QFrame#CardAlt {{ background-color: {PALETTE['danger_bg']}; "
+            f"border: 1px solid {PALETTE['danger']}; border-radius: 10px; }}"
+        )
+        self.lbl_message.setText(text)
+        self._on_primary = on_action
+        self._on_secondary = on_secondary
+        self.btn_action.setVisible(bool(action_text and on_action is not None))
+        if action_text and on_action is not None:
+            self.btn_action.setText(action_text)
+        self.btn_secondary.setVisible(bool(secondary_text and on_secondary is not None))
+        if secondary_text and on_secondary is not None:
+            self.btn_secondary.setText(secondary_text)
+        self._clear_details()
+        if technical_details and technical_details.strip():
+            self.details_disclosure = TechnicalDetailsDisclosure(
+                technical_details.strip(),
+                accessible_name="Detalhes técnicos do erro da ação",
+            )
+            self._details_slot.addWidget(self.details_disclosure)
+        self.setVisible(True)
+
+    def hide_banner(self) -> None:
+        self._on_primary = self._on_secondary = None
+        self.lbl_message.setText("")
+        self.btn_action.setVisible(False)
+        self.btn_secondary.setVisible(False)
+        self._clear_details()
+        self.setStyleSheet("")
+        self.setVisible(False)
+
+    def set_actions_enabled(self, enabled: bool) -> None:
+        self.btn_action.setEnabled(enabled)
+        self.btn_secondary.setEnabled(enabled)
+
+    def _handle_primary(self) -> None:
+        cb = self._on_primary
+        self.hide_banner()
+        if cb is not None:
+            cb()
+
+    def _handle_secondary(self) -> None:
+        cb = self._on_secondary
+        self.hide_banner()
+        if cb is not None:
+            cb()
+
+    def _handle_dismiss(self) -> None:
+        self.hide_banner()
+        self.dismissed.emit()
+
+
 class ShellBanners(QWidget):
-    """Agrupa banner de aviso, banner de confirmação breve e barra de progresso compartilhada."""
+    """Agrupa banner de aviso, banner de erro de ação, confirmação breve e progresso."""
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -177,6 +301,9 @@ class ShellBanners(QWidget):
         self.lbl_banner = self.banner.lbl_message
         self.btn_banner_action = self.banner.btn_action
         lay.addWidget(self.banner)
+
+        self.action_error_banner = ActionErrorBanner()
+        lay.addWidget(self.action_error_banner)
 
         self.feedback_banner = ActionBanner(dismissible=True)
         lay.addWidget(self.feedback_banner)
@@ -193,6 +320,30 @@ class ShellBanners(QWidget):
 
     def stop_timers(self) -> None:
         self._feedback_timer.stop()
+
+    def show_action_error(
+        self,
+        message: str,
+        *,
+        action_text: str | None = None,
+        on_action: Callable[[], object] | None = None,
+        secondary_text: str | None = None,
+        on_secondary: Callable[[], object] | None = None,
+        technical_details: str | None = None,
+    ) -> None:
+        if not message:
+            return
+        self.action_error_banner.show_error(
+            message,
+            action_text=action_text,
+            on_action=on_action,
+            secondary_text=secondary_text,
+            on_secondary=on_secondary,
+            technical_details=technical_details,
+        )
+
+    def clear_action_error(self) -> None:
+        self.action_error_banner.hide_banner()
 
     def show_feedback(
         self, message: str, tone: str = "success", timeout_ms: int = 6000
@@ -331,6 +482,7 @@ def setup_tray(win: MainWindow, app: QApplication) -> QSystemTrayIcon:
     tray = QSystemTrayIcon(create_tray_icon("ready"), parent=win)
     menu = QMenu(win)
     act_open, act_sync = QAction("Abrir painel", menu), QAction("Atualizar fila", menu)
+    act_folder = QAction("Abrir pasta de vídeos", menu)
     act_pause_status, act_pause = (
         QAction("Pausado até …", menu),
         QAction("Pausar até…", menu),
@@ -343,6 +495,7 @@ def setup_tray(win: MainWindow, app: QApplication) -> QSystemTrayIcon:
     for item in (
         act_open,
         act_sync,
+        act_folder,
         None,
         act_config,
         act_test,
@@ -363,6 +516,7 @@ def setup_tray(win: MainWindow, app: QApplication) -> QSystemTrayIcon:
 
     act_open.triggered.connect(win.show_and_focus)
     act_sync.triggered.connect(win.trigger_sync)
+    act_folder.triggered.connect(win._open_video_folder)
     act_pause.triggered.connect(win.trigger_pause_or_resume)
     act_config.triggered.connect(lambda: win.show_tab("config"))
     act_test.triggered.connect(_open_diagnostics)

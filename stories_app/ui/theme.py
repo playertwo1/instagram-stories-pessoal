@@ -263,6 +263,7 @@ QComboBox, QLineEdit, QDateEdit {{
     selection-color: {c["primary_text"]};
 }}
 QComboBox:focus, QLineEdit:focus, QDateEdit:focus {{ border: 2px solid {c["primary"]}; }}
+QComboBox[invalid="true"], QLineEdit[invalid="true"] {{ border: 2px solid {c["danger"]}; }}
 QComboBox:disabled, QLineEdit:disabled, QDateEdit:disabled {{ color: {c["text_muted"]}; }}
 
 QProgressBar {{
