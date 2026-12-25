@@ -9,9 +9,7 @@ from PySide6.QtCore import QSignalBlocker, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QFormLayout,
     QFrame,
-    QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
@@ -22,8 +20,15 @@ from PySide6.QtWidgets import (
 )
 
 from .. import health, settings_store
+from .config_helpers import (
+    build_account_card,
+    build_schedule_card,
+    build_status_and_action_bars,
+    confirm_revert_config,
+    run_config_save,
+    set_field_invalid,
+)
 from .controller import UIStateController
-from .theme import PALETTE
 from .widgets import AsyncProgressBar
 from .workers import CallableWorker, WorkerPool
 
@@ -31,6 +36,7 @@ from .workers import CallableWorker, WorkerPool
 class ConfigTab(QWidget):
     saved = Signal()
     dirty_changed = Signal(bool)
+    open_video_folder_requested = Signal()
 
     def __init__(
         self,
@@ -71,67 +77,48 @@ class ConfigTab(QWidget):
         self.scroll_area.setWidget(body)
         root.addWidget(self.scroll_area, 1)
 
-        account_card = QFrame()
-        account_card.setObjectName("Card")
-        account_form = QFormLayout(account_card)
-        account_form.setContentsMargins(18, 16, 18, 16)
-        account_form.setSpacing(12)
-        account_form.setVerticalSpacing(12)
+        self.ed_user: QLineEdit
+        self.lbl_user_error: QLabel
+        self.lbl_pwd: QLabel
+        self.ed_pwd: QLineEdit
+        self.btn_toggle_pwd: QPushButton
+        self.lbl_pwd_error: QLabel
+        self.chk_drive: QCheckBox
+        self.ed_remote: QLineEdit
+        self.lbl_remote_error: QLabel
+        self.ed_time: QLineEdit
+        self.lbl_time_hint: QLabel
+        self.lbl_time_error: QLabel
+        self.cmb_tz: QComboBox
+        self.lbl_tz_error: QLabel
+        self.btn_open_folder: QPushButton
+        self.lbl_video_dir: QLabel
+        self.progress_bar: AsyncProgressBar
+        self.save_progress_box: AsyncProgressBar
+        self.lbl_save_status: QLabel
+        self.save_progress: object
+        self.lbl_feedback: QLabel
+        self.error_banner: QFrame
+        self.lbl_error: QLabel
+        self.btn_retry_load: QPushButton
+        self.lbl_dirty_status: QLabel
+        self.btn_revert: QPushButton
+        self.btn_save: QPushButton
 
-        self.ed_user = QLineEdit()
-        self.ed_user.setAccessibleName("Usuário do Instagram, sem arroba")
-        self.ed_user.setPlaceholderText("seu_usuario (sem @)")
-        self.lbl_pwd = QLabel("")
-        self.lbl_pwd.setWordWrap(True)
-        self.ed_pwd = QLineEdit()
-        self.ed_pwd.setEchoMode(QLineEdit.EchoMode.Password)
-        self.ed_pwd.setAccessibleName("Senha do Instagram")
-        self.ed_pwd.setPlaceholderText(
-            "Digite para guardar ou trocar junto com a configuração"
-        )
-        self.lbl_pwd_error = QLabel("")
-        self.lbl_pwd_error.setWordWrap(True)
-        self.lbl_pwd_error.setStyleSheet(
-            f"color: {PALETTE['danger']}; font-weight: 600;"
-        )
-        self.lbl_pwd_error.setVisible(False)
-        note = QLabel(
-            "A senha vai direto para o Gerenciador de Credenciais do Windows. "
-            "Ela não é salva nos arquivos de configuração nem aparece depois."
-        )
-        note.setObjectName("Muted")
-        note.setWordWrap(True)
-
-        account_form.addRow("Usuário do Instagram", self.ed_user)
-        account_form.addRow("Senha", self.lbl_pwd)
-        account_form.addRow("", self.ed_pwd)
-        account_form.addRow("", self.lbl_pwd_error)
-        account_form.addRow("", note)
-
-        schedule_card = QFrame()
-        schedule_card.setObjectName("Card")
-        form = QFormLayout(schedule_card)
-        form.setContentsMargins(18, 16, 18, 16)
-        form.setSpacing(12)
-        form.setVerticalSpacing(14)
-
-        self.chk_drive = QCheckBox(
-            "Sincronizar vídeos do Google Drive (somente leitura)"
-        )
-        self.ed_remote = QLineEdit()
-        self.ed_remote.setAccessibleName("Pasta sincronizada no Google Drive")
-        self.ed_remote.setPlaceholderText("Ex.: MeuDrive:InstagramStories/Entrada")
-        self.ed_time = QLineEdit()
-        self.ed_time.setAccessibleName("Horário de publicação, HH:MM")
-        self.ed_time.setMaximumWidth(110)
-        self.cmb_tz = QComboBox()
-        self.cmb_tz.setAccessibleName("Fuso horário")
-        self._populate_timezones()
-
-        form.addRow("", self.chk_drive)
-        form.addRow("Pasta no Drive", self.ed_remote)
-        form.addRow("Horário diário", self.ed_time)
-        form.addRow("Fuso horário", self.cmb_tz)
+        account_card = build_account_card(self)
+        schedule_card = build_schedule_card(self)
+        self._field_widgets: dict[str, QWidget] = {
+            "IG_USERNAME": self.ed_user,
+            "DRIVE_REMOTE": self.ed_remote,
+            "POST_TIME": self.ed_time,
+            "TIMEZONE": self.cmb_tz,
+        }
+        self._field_errors: dict[str, QLabel] = {
+            "IG_USERNAME": self.lbl_user_error,
+            "DRIVE_REMOTE": self.lbl_remote_error,
+            "POST_TIME": self.lbl_time_error,
+            "TIMEZONE": self.lbl_tz_error,
+        }
 
         outer.addWidget(self._group_title("Conta do Instagram"))
         outer.addWidget(account_card)
@@ -139,77 +126,29 @@ class ConfigTab(QWidget):
         outer.addWidget(schedule_card)
         outer.addStretch(1)
 
-        status_box = QWidget()
-        status_lay = QVBoxLayout(status_box)
-        status_lay.setContentsMargins(0, 0, 0, 0)
-        status_lay.setSpacing(6)
-
-        self.progress_bar = AsyncProgressBar()
-        self.save_progress_box = self.progress_bar
-        self.lbl_save_status = self.progress_bar.lbl_status
-        self.save_progress = self.progress_bar.progress
-        status_lay.addWidget(self.progress_bar)
-
-        self.lbl_feedback = QLabel("")
-        self.lbl_feedback.setWordWrap(True)
-        self.lbl_feedback.setStyleSheet(
-            f"color: {PALETTE['success']}; font-weight: 600;"
-        )
-        self.lbl_feedback.setVisible(False)
-        status_lay.addWidget(self.lbl_feedback)
-
-        self.error_banner = QFrame()
-        self.error_banner.setObjectName("CardAlt")
-        self.error_banner.setStyleSheet(
-            f"QFrame#CardAlt {{ background-color: {PALETTE['danger_bg']}; "
-            f"border: 1px solid {PALETTE['danger']}; border-radius: 10px; }}"
-        )
-        err_lay = QHBoxLayout(self.error_banner)
-        err_lay.setContentsMargins(14, 10, 14, 10)
-        err_lay.setSpacing(10)
-        self.lbl_error = QLabel("")
-        self.lbl_error.setWordWrap(True)
-        self.lbl_error.setStyleSheet(f"color: {PALETTE['danger']}; font-weight: 600;")
-        self.lbl_error.setVisible(False)
-        self.btn_retry_load = QPushButton("Tentar novamente")
-        self.btn_retry_load.setAccessibleName("Tentar carregar configuração novamente")
-        self.btn_retry_load.setVisible(False)
-        self.btn_retry_load.clicked.connect(self.load)
-        err_lay.addWidget(self.lbl_error, 1)
-        err_lay.addWidget(self.btn_retry_load)
-        self.error_banner.setVisible(False)
-        status_lay.addWidget(self.error_banner)
+        status_box, action_bar = build_status_and_action_bars(self)
         root.addWidget(status_box)
-
-        action_bar = QFrame()
-        action_bar.setObjectName("Card")
-        bar_lay = QHBoxLayout(action_bar)
-        bar_lay.setContentsMargins(16, 10, 16, 10)
-        bar_lay.setSpacing(10)
-        self.lbl_dirty_status = QLabel("")
-        self.lbl_dirty_status.setObjectName("Muted")
-        self.lbl_dirty_status.setWordWrap(True)
-        self.btn_revert = QPushButton("Descartar alterações")
-        self.btn_save = QPushButton("Salvar configuração")
-        self.btn_save.setObjectName("PrimaryButton")
-        bar_lay.addWidget(self.lbl_dirty_status, 1)
-        bar_lay.addWidget(self.btn_revert)
-        bar_lay.addWidget(self.btn_save)
         root.addWidget(action_bar)
 
         for w in (self.ed_user, self.ed_remote, self.ed_time, self.cmb_tz, self.ed_pwd):
             w.setMinimumHeight(36)
-        for b in (self.btn_save, self.btn_revert):
-            b.setMinimumHeight(38)
+        for b in (self.btn_save, self.btn_revert, self.btn_toggle_pwd):
+            b.setMinimumHeight(36)
 
         self._apply_loaded_settings(self._cached_settings)
         self.btn_save.clicked.connect(self.save)
         self.btn_revert.clicked.connect(self._revert)
         self.ed_user.textChanged.connect(self._on_user_text_changed)
         self.chk_drive.toggled.connect(self._on_drive_toggled)
-        self.ed_remote.textChanged.connect(self._on_form_changed)
-        self.ed_time.textChanged.connect(self._on_form_changed)
-        self.cmb_tz.currentIndexChanged.connect(self._on_form_changed)
+        self.ed_remote.textChanged.connect(
+            functools.partial(self._on_field_changed, "DRIVE_REMOTE")
+        )
+        self.ed_time.textChanged.connect(
+            functools.partial(self._on_field_changed, "POST_TIME")
+        )
+        self.cmb_tz.currentIndexChanged.connect(
+            functools.partial(self._on_field_changed, "TIMEZONE")
+        )
         self.ed_pwd.textChanged.connect(self._on_pwd_text_changed)
         self.controller.busy_changed.connect(self._on_busy_changed)
         self.load()
@@ -234,15 +173,70 @@ class ConfigTab(QWidget):
     def _mark_user_edited(self, *_args: object) -> None:
         self._request_seq += 1
 
+    def _toggle_password_visibility(self) -> None:
+        showing = self.ed_pwd.echoMode() == QLineEdit.EchoMode.Normal
+        self.ed_pwd.setEchoMode(
+            QLineEdit.EchoMode.Password if showing else QLineEdit.EchoMode.Normal
+        )
+        self.btn_toggle_pwd.setText("Mostrar" if showing else "Ocultar")
+
+    def _clear_password_input(self) -> None:
+        with QSignalBlocker(self.ed_pwd):
+            self.ed_pwd.clear()
+        self.ed_pwd.setEchoMode(QLineEdit.EchoMode.Password)
+        self.btn_toggle_pwd.setText("Mostrar")
+
+    def _clear_field_error(self, key: str) -> None:
+        lbl = self._field_errors.get(key)
+        if lbl is not None:
+            lbl.setText("")
+            lbl.setVisible(False)
+        widget = self._field_widgets.get(key)
+        if widget is not None:
+            set_field_invalid(widget, False)
+
+    def _clear_all_field_errors(self) -> None:
+        for key in self._field_errors:
+            self._clear_field_error(key)
+
+    def _show_field_errors(self, errors: dict[str, str]) -> None:
+        self._clear_all_field_errors()
+        first_widget: QWidget | None = None
+        fallback_msgs: list[str] = []
+        for key, msg in errors.items():
+            lbl = self._field_errors.get(key)
+            widget = self._field_widgets.get(key)
+            if lbl is not None and widget is not None:
+                lbl.setText(msg)
+                lbl.setVisible(True)
+                set_field_invalid(widget, True)
+                if first_widget is None:
+                    first_widget = widget
+            else:
+                fallback_msgs.append(msg)
+        if fallback_msgs:
+            self._show_error("\n".join(fallback_msgs))
+        if first_widget is not None:
+            first_widget.setFocus()
+            self.scroll_area.ensureWidgetVisible(first_widget)
+
     def _on_user_text_changed(self, _text: str) -> None:
+        self._clear_field_error("IG_USERNAME")
         self._mark_user_edited()
         self._update_controls_state()
 
     def _on_drive_toggled(self, _checked: bool) -> None:
+        self._clear_field_error("DRIVE_REMOTE")
+        self._mark_user_edited()
+        self._update_controls_state()
+
+    def _on_field_changed(self, key: str, *_args: object) -> None:
+        self._clear_field_error(key)
         self._mark_user_edited()
         self._update_controls_state()
 
     def _on_pwd_text_changed(self, _text: str) -> None:
+        self._mark_user_edited()
         self._show_pwd_error("")
         self._update_controls_state()
 
@@ -281,6 +275,7 @@ class ConfigTab(QWidget):
             self._populate_timezones(tz)
             idx = self.cmb_tz.findData(tz)
             self.cmb_tz.setCurrentIndex(idx if idx >= 0 else 0)
+        self._clear_all_field_errors()
         self.lbl_error.setText("")
         self.lbl_error.setVisible(False)
         self.error_banner.setVisible(False)
@@ -318,7 +313,12 @@ class ConfigTab(QWidget):
     def _revert(self) -> None:
         if self._saving or self._loading:
             return
-        self.ed_pwd.clear()
+        if self.has_unsaved_changes() and not confirm_revert_config(
+            self, has_password_input=bool(self.ed_pwd.text())
+        ):
+            return
+        self._clear_password_input()
+        self._clear_all_field_errors()
         self._show_error("")
         self._show_pwd_error("")
         self._show_feedback("")
@@ -348,7 +348,7 @@ class ConfigTab(QWidget):
                 self._session_saved_password_users.add(loaded_user)
             else:
                 self._session_saved_password_users.discard(loaded_user)
-        self.ed_pwd.clear()
+        self._clear_password_input()
         self._apply_loaded_settings(self._cached_settings)
 
     def _on_load_failed(self, req_id: int, detail: str) -> None:
@@ -396,6 +396,7 @@ class ConfigTab(QWidget):
         self.ed_time.setEnabled(not locked)
         self.cmb_tz.setEnabled(not locked)
         self.ed_pwd.setEnabled(not locked)
+        self.btn_toggle_pwd.setEnabled(not locked)
         self.btn_save.setEnabled((not locked) and dirty)
         self.btn_revert.setEnabled((not locked) and dirty)
         self.btn_retry_load.setEnabled(not (self.controller.is_busy or self._loading))
@@ -472,13 +473,14 @@ class ConfigTab(QWidget):
             return
         from ..settings_store import normalize, validate
 
+        self._clear_all_field_errors()
         self._show_feedback("")
         self._show_error("")
         self._show_pwd_error("")
         values = self._values()
         errors = validate(values)
         if errors:
-            self._show_error("\n".join(errors.values()))
+            self._show_field_errors(errors)
             return
         norm = normalize(values)
         pwd_to_store = self.ed_pwd.text()
@@ -498,47 +500,10 @@ class ConfigTab(QWidget):
             status_msg = "Salvando configuração…"
         self._set_saving(True, status_msg)
 
-        def _do_save() -> dict[str, object]:
-            old_time = self.service.settings()["POST_TIME"]
-            saved = self.service.save(values)
-            pwd_saved = False
-            pwd_error = ""
-            if pwd_to_store:
-                try:
-                    self.service.save_password(
-                        pwd_to_store, username=saved["IG_USERNAME"]
-                    )
-                    pwd_saved = True
-                except Exception as exc:  # noqa: BLE001  # UI boundary: show inline error on keyring save failure
-                    pwd_error = f"Configuração salva, mas não foi possível guardar a senha: {exc}"
-            has_pwd = (
-                True
-                if pwd_saved
-                else self.service.has_password(username=saved["IG_USERNAME"])
-            )
-            new_time = saved.get("POST_TIME", old_time)
-            task_time_ran = False
-            task_time_result: object = None
-            task_time_error = ""
-            if new_time != old_time and task_fn is not None:
-                task_time_ran = True
-                try:
-                    task_time_result = task_fn(new_time)
-                except Exception as exc:  # noqa: BLE001  # UI boundary: report schedule update error
-                    task_time_error = str(exc)
-            return {
-                "old_time": old_time,
-                "saved": saved,
-                "pwd_saved": pwd_saved,
-                "pwd_error": pwd_error,
-                "has_password": has_pwd,
-                "task_time_ran": task_time_ran,
-                "task_time_result": task_time_result,
-                "task_time_error": task_time_error,
-            }
-
         self._start_worker(
-            _do_save,
+            functools.partial(
+                run_config_save, self.service, values, pwd_to_store, task_fn
+            ),
             functools.partial(self._on_save_done, req_id),
             functools.partial(self._on_save_failed, req_id),
         )
@@ -565,7 +530,7 @@ class ConfigTab(QWidget):
             else:
                 self._session_saved_password_users.discard(saved_user)
         if pwd_saved:
-            self.ed_pwd.clear()
+            self._clear_password_input()
         if req_id == self._request_seq:
             self._apply_loaded_settings(self._cached_settings)
         else:
@@ -586,9 +551,13 @@ class ConfigTab(QWidget):
         new_time = saved.get("POST_TIME", old_time)
         if task_time_ran:
             if task_time_error:
-                self._on_task_time_failed(task_time_error, new_time, msg)
+                self._on_task_time_failed(
+                    task_time_error, new_time, msg, pwd_error=pwd_error
+                )
             else:
-                self._on_task_time_done(task_time_result, new_time, msg)
+                self._on_task_time_done(
+                    task_time_result, new_time, msg, pwd_error=pwd_error
+                )
             return
         if new_time != old_time and self.task_time_fn is None:
             msg += f" Lembre de ajustar o horário da tarefa agendada para {new_time}."
@@ -605,13 +574,25 @@ class ConfigTab(QWidget):
     def _set_saving_schedule(self, busy: bool, message: str = "") -> None:
         self._set_saving(busy, message or "Atualizando agendamento…")
 
-    def _on_task_time_done(self, result: object, new_time: str, base_msg: str) -> None:
+    def _on_task_time_done(
+        self, result: object, new_time: str, base_msg: str, *, pwd_error: str = ""
+    ) -> None:
         self._set_saving_schedule(False)
         ok, detail = (
             (bool(result[0]), str(result[1]))
             if isinstance(result, tuple) and len(result) == 2
             else (False, str(result))
         )
+        if ok and pwd_error:
+            self._show_error("")
+            self._show_feedback("")
+            partial_msg = (
+                f"Configuração salva e agendamento atualizado ({detail}), "
+                "mas a senha não foi guardada."
+            )
+            self.controller.notify_feedback(partial_msg, tone="attention")
+            self.saved.emit()
+            return
         msg = base_msg + (
             f" {detail}"
             if ok
@@ -630,10 +611,17 @@ class ConfigTab(QWidget):
             self.saved.emit()
             QMessageBox.warning(self, "Configuração salva", msg)
 
-    def _on_task_time_failed(self, detail: str, new_time: str, base_msg: str) -> None:
+    def _on_task_time_failed(
+        self, detail: str, new_time: str, base_msg: str, *, pwd_error: str = ""
+    ) -> None:
         self._set_saving_schedule(False)
+        prefix = (
+            "Configuração salva, mas a senha não foi guardada."
+            if pwd_error
+            else base_msg
+        )
         msg = (
-            f"{base_msg} Não consegui mudar o horário da tarefa agendada ({detail}). "
+            f"{prefix} Não consegui mudar o horário da tarefa agendada ({detail}). "
             f"Use Ativar agendamento para atualizar o agendamento diário para {new_time}."
         )
         self._show_feedback("")

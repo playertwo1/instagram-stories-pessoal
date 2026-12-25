@@ -187,6 +187,7 @@ class WindowRefreshMixin:
     def refresh_history(self) -> int:
         self._history_seq += 1
         req_id = self._history_seq
+        self.history_tab.clear_error()
         self.history_tab.set_loading(True)
         if self._history_worker is not None and self._history_worker.isRunning():
             self._history_pending = True
@@ -215,6 +216,7 @@ class WindowRefreshMixin:
             return
         self._applied_history_seq = request_id
         self._history_dirty = False
+        self.history_tab.clear_error()
         if self.snapshot:
             self.snapshot["history"] = hist
         else:
@@ -236,9 +238,7 @@ class WindowRefreshMixin:
     def _on_history_failed(self, request_id: int, msg: str) -> None:
         if request_id < self._history_seq:
             return
-        self.banners.banner.show_message(
+        self.history_tab.show_error(
             f"Não foi possível atualizar o histórico: {msg}",
-            tone="attention",
-            action_text="Tentar novamente",
-            on_action=self.refresh_history,
+            on_retry=self.refresh_history,
         )

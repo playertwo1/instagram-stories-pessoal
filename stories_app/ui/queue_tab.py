@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QFrame,
@@ -15,9 +17,39 @@ from PySide6.QtWidgets import (
 )
 
 from stories_app.ui.theme import PALETTE
-from stories_app.ui.widgets import EmptyStateCard
+from stories_app.ui.widgets import (
+    ActionBanner,
+    EmptyStateCard,
+    make_badge,
+    update_badge,
+)
 
-_RemainingRecord = tuple[QFrame, QLabel, QLabel, QLabel, tuple[int, str, bool, bool]]
+_RemainingRecord = tuple[
+    QFrame,
+    QLabel,
+    QLabel,
+    QLabel,
+    QPushButton,
+    tuple[int, str, bool, bool],
+]
+_UnavailState = tuple[int, str, str, bool, bool]
+_UnavailRecord = tuple[QFrame, QLabel, QLabel, _UnavailState]
+
+
+def _unavailable_cause(
+    status: str, active: bool, file_exists: bool
+) -> tuple[str, str, str]:
+    if status == "skipped":
+        return (
+            "Pulado nesta rodada",
+            PALETTE["text_secondary"],
+            PALETTE["surface_alt"],
+        )
+    if not file_exists:
+        return ("Removido da pasta", PALETTE["attention"], PALETTE["attention_bg"])
+    if not active:
+        return ("Inativo", PALETTE["text_secondary"], PALETTE["surface_alt"])
+    return ("Indisponível", PALETTE["text_secondary"], PALETTE["surface_alt"])
 
 
 class QueueTab(QWidget):
@@ -32,7 +64,7 @@ class QueueTab(QWidget):
         self._last_queue_list_sig: object = None
         self._queue_sync_buttons: list[QPushButton] = []
         self._remaining_widgets: dict[object, _RemainingRecord] = {}
-        self._unavail_widgets: dict[object, tuple[QLabel, tuple[int, str]]] = {}
+        self._unavail_widgets: dict[object, _UnavailRecord] = {}
         self._pending_widgets: dict[object, tuple[QLabel, str]] = {}
         self._unavail_hdr: QLabel | None = None
         self._pending_hdr: QLabel | None = None
@@ -47,10 +79,24 @@ class QueueTab(QWidget):
         self.queue_layout.setContentsMargins(14, 14, 14, 14)
         self.queue_layout.setSpacing(10)
 
+        toolbar = QHBoxLayout()
+        toolbar.setContentsMargins(0, 0, 0, 0)
+        toolbar.setSpacing(10)
         self.lbl_queue_header = QLabel("Ordem da rodada, sem reordenar.")
         self.lbl_queue_header.setObjectName("Muted")
         self.lbl_queue_header.setWordWrap(True)
-        self.queue_layout.addWidget(self.lbl_queue_header)
+        self.lbl_queue_header.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.btn_open_folder = QPushButton("Abrir pasta de vídeos")
+        self.btn_open_folder.setAccessibleName("Abrir pasta local de vídeos")
+        self.btn_open_folder.clicked.connect(self.open_video_folder_requested.emit)
+        toolbar.addWidget(self.lbl_queue_header, 1)
+        toolbar.addWidget(self.btn_open_folder)
+        self.queue_layout.addLayout(toolbar)
+
+        self.missing_banner = ActionBanner()
+        self.queue_layout.addWidget(self.missing_banner)
 
         self.queue_list_container = QVBoxLayout()
         self.queue_layout.addLayout(self.queue_list_container)
@@ -62,6 +108,7 @@ class QueueTab(QWidget):
     def set_busy(self, busy: bool) -> None:
         for btn in self._queue_sync_buttons:
             btn.setEnabled(not busy)
+        self.missing_banner.btn_action.setEnabled(not busy)
 
     @staticmethod
     def _make_item_key(
@@ -89,6 +136,7 @@ class QueueTab(QWidget):
         pos_lbl: QLabel,
         name_lbl: QLabel,
         status_lbl: QLabel,
+        btn_folder: QPushButton,
         *,
         position: int,
         filename: str,
@@ -112,11 +160,20 @@ class QueueTab(QWidget):
             or prev_state[2] != file_exists
             or prev_state[3] != is_first
         ):
-            status_lbl.setText(
-                "Próximo"
-                if is_first
-                else ("No cache" if file_exists else "Arquivo ausente")
-            )
+            if not file_exists:
+                status_lbl.setObjectName("")
+                update_badge(
+                    status_lbl,
+                    "Arquivo ausente",
+                    PALETTE["attention"],
+                    PALETTE["attention_bg"],
+                )
+                btn_folder.setVisible(True)
+            else:
+                status_lbl.setObjectName("Muted")
+                status_lbl.setStyleSheet("")
+                status_lbl.setText("Próximo" if is_first else "No cache")
+                btn_folder.setVisible(False)
         return new_state
 
     @classmethod
@@ -127,6 +184,7 @@ class QueueTab(QWidget):
         filename: str,
         file_exists: bool,
         is_first: bool,
+        on_open_folder: Callable[[], object],
     ) -> _RemainingRecord:
         card = QFrame()
         card.setObjectName("CardAlt")
@@ -135,22 +193,59 @@ class QueueTab(QWidget):
         name_lbl = QLabel()
         name_lbl.setWordWrap(True)
         name_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        status_lbl = QLabel()
-        status_lbl.setObjectName("Muted")
+        status_lbl = make_badge(
+            "Arquivo ausente", PALETTE["attention"], PALETTE["attention_bg"]
+        )
+        btn_folder = QPushButton("Abrir pasta")
+        btn_folder.setAccessibleName(f"Abrir pasta de vídeos para {filename}")
+        btn_folder.clicked.connect(lambda _=False: on_open_folder())
         lay.addWidget(pos_lbl)
         lay.addWidget(name_lbl, 1)
         lay.addWidget(status_lbl)
+        lay.addWidget(btn_folder)
         state = cls._style_remaining_card(
             pos_lbl,
             name_lbl,
             status_lbl,
+            btn_folder,
             position=position,
             filename=filename,
             file_exists=file_exists,
             is_first=is_first,
             prev_state=None,
         )
-        return (card, pos_lbl, name_lbl, status_lbl, state)
+        return (card, pos_lbl, name_lbl, status_lbl, btn_folder, state)
+
+    @staticmethod
+    def _create_unavail_row(state: _UnavailState) -> _UnavailRecord:
+        pos, fname, status, active, file_exists = state
+        row = QFrame()
+        row.setObjectName("Row")
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(6, 2, 6, 2)
+        lay.setSpacing(8)
+        text_lbl = QLabel(f"{pos:02d} · {fname}")
+        text_lbl.setObjectName("Muted")
+        text_lbl.setWordWrap(True)
+        text_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        cause_text, fg, bg = _unavailable_cause(status, active, file_exists)
+        badge_lbl = make_badge(cause_text, fg, bg)
+        lay.addWidget(text_lbl, 1)
+        lay.addWidget(badge_lbl)
+        return (row, text_lbl, badge_lbl, state)
+
+    @staticmethod
+    def _update_unavail_row(
+        rec: _UnavailRecord, state: _UnavailState
+    ) -> _UnavailRecord:
+        row, text_lbl, badge_lbl, prev = rec
+        if prev == state:
+            return rec
+        pos, fname, status, active, file_exists = state
+        text_lbl.setText(f"{pos:02d} · {fname}")
+        cause_text, fg, bg = _unavailable_cause(status, active, file_exists)
+        update_badge(badge_lbl, cause_text, fg, bg)
+        return (row, text_lbl, badge_lbl, state)
 
     @staticmethod
     def _create_muted_row(text: str) -> QLabel:
@@ -208,7 +303,14 @@ class QueueTab(QWidget):
             for item in remaining
         )
         unavail_sig = tuple(
-            (item.get("video_id"), item["position"], item["filename"])
+            (
+                item.get("video_id"),
+                item["position"],
+                item["filename"],
+                str(item.get("status") or ""),
+                bool(item.get("active", True)),
+                bool(item.get("file_exists", True)),
+            )
             for item in unavail
         )
         pending_sig = tuple(
@@ -219,6 +321,25 @@ class QueueTab(QWidget):
             self.set_busy(busy)
             return
         self._last_queue_list_sig = queue_list_sig
+
+        missing_count = sum(1 for item in remaining if not bool(item["file_exists"]))
+        if missing_count:
+            plural = (
+                "1 vídeo da fila não foi encontrado na pasta local."
+                if missing_count == 1
+                else f"{missing_count} vídeos da fila não foram encontrados na pasta local."
+            )
+            self.missing_banner.show_message(
+                f"{plural} Restaure os arquivos ou atualize a fila.",
+                tone="attention",
+                action_text="Atualizar fila",
+                on_action=self.sync_requested.emit,
+                secondary_text="Abrir pasta de vídeos",
+                on_secondary=self.open_video_folder_requested.emit,
+            )
+            self.missing_banner.btn_action.setEnabled(not busy)
+        else:
+            self.missing_banner.hide_banner()
 
         self._scroll_container.setUpdatesEnabled(False)
         try:
@@ -238,24 +359,26 @@ class QueueTab(QWidget):
                         filename=fname,
                         file_exists=exists,
                         is_first=is_first,
+                        on_open_folder=self.open_video_folder_requested.emit,
                     )
                 else:
-                    card, pos_lbl, name_lbl, status_lbl, prev_state = rec
+                    card, pos_lbl, name_lbl, status_lbl, btn_folder, prev_state = rec
                     state = self._style_remaining_card(
                         pos_lbl,
                         name_lbl,
                         status_lbl,
+                        btn_folder,
                         position=pos,
                         filename=fname,
                         file_exists=exists,
                         is_first=is_first,
                         prev_state=prev_state,
                     )
-                    rec = (card, pos_lbl, name_lbl, status_lbl, state)
+                    rec = (card, pos_lbl, name_lbl, status_lbl, btn_folder, state)
                 new_remaining[key] = rec
                 desired_widgets.append(rec[0])
 
-            new_unavail: dict[object, tuple[QLabel, tuple[int, str]]] = {}
+            new_unavail: dict[object, _UnavailRecord] = {}
             if unavail:
                 if self._unavail_hdr is None:
                     self._unavail_hdr = QLabel("Indisponíveis nesta rodada:")
@@ -264,20 +387,21 @@ class QueueTab(QWidget):
                 seen_unav: dict[object, int] = {}
                 for item in unavail:
                     key = self._make_item_key(item, seen_unav)
-                    state_u = (int(item["position"]), str(item["filename"]))
+                    state_u: _UnavailState = (
+                        int(item["position"]),
+                        str(item["filename"]),
+                        str(item.get("status") or ""),
+                        bool(item.get("active", True)),
+                        bool(item.get("file_exists", True)),
+                    )
                     existing_u = self._unavail_widgets.get(key)
-                    if existing_u is None:
-                        lbl = self._create_muted_row(
-                            f"  {state_u[0]:02d} · {state_u[1]} (indisponível)"
-                        )
-                    else:
-                        lbl, prev_u = existing_u
-                        if prev_u != state_u:
-                            lbl.setText(
-                                f"  {state_u[0]:02d} · {state_u[1]} (indisponível)"
-                            )
-                    new_unavail[key] = (lbl, state_u)
-                    desired_widgets.append(lbl)
+                    rec_u = (
+                        self._create_unavail_row(state_u)
+                        if existing_u is None
+                        else self._update_unavail_row(existing_u, state_u)
+                    )
+                    new_unavail[key] = rec_u
+                    desired_widgets.append(rec_u[0])
             else:
                 self._unavail_hdr = None
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable
 from datetime import date
 
 from PySide6.QtCore import QDate, QLocale, Qt, QTimer, Signal
@@ -24,6 +25,7 @@ from PySide6.QtWidgets import (
 from stories_app.core.publish import MANUAL_POSTED_STORY_PK
 from stories_app.ui.theme import PALETTE
 from stories_app.ui.widgets import (
+    ActionBanner,
     EmptyStateCard,
     TechnicalDetailsDisclosure,
     make_badge,
@@ -112,6 +114,9 @@ class HistoryTab(QWidget):
         filters.addLayout(row_date)
         layout.addWidget(filter_bar)
 
+        self.error_banner = ActionBanner(dismissible=True)
+        layout.addWidget(self.error_banner)
+
         self.loading_strip = QWidget()
         loading_layout = QVBoxLayout(self.loading_strip)
         loading_layout.setContentsMargins(2, 0, 2, 0)
@@ -197,6 +202,19 @@ class HistoryTab(QWidget):
         for btn in self._history_resolve_buttons:
             btn.setEnabled(resolve_enabled)
 
+    def show_error(
+        self, message: str, *, on_retry: Callable[[], object] | None = None
+    ) -> None:
+        self.error_banner.show_message(
+            message,
+            tone="attention",
+            action_text="Tentar novamente" if on_retry is not None else None,
+            on_action=on_retry,
+        )
+
+    def clear_error(self) -> None:
+        self.error_banner.hide_banner()
+
     def set_loading(self, loading: bool) -> None:
         self._loading = bool(loading)
         if self._loading:
@@ -264,6 +282,11 @@ class HistoryTab(QWidget):
         total = int(hist.get("total") or 0)
         psize = max(1, int(hist.get("page_size") or 10))
         self._total_pages = max(1, (total + psize - 1) // psize)
+        raw_page = hist.get("page")
+        if raw_page is not None:
+            self.page = max(1, min(self._total_pages, int(raw_page)))
+        else:
+            self.page = max(1, min(self._total_pages, self.page))
         history_sig = (items, total, psize, self.page, has_filter)
         if history_sig == self._last_history_sig:
             self._sync_controls_enabled()

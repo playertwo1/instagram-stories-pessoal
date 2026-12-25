@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QObject, QThread, Signal
 
+from stories_app.sanitizer import sanitize_text
+
 if TYPE_CHECKING:
     from stories_app.ui.backend import AppBackend
 
@@ -25,7 +27,7 @@ class CallableWorker(QThread):
         try:
             self.completed.emit(self._fn())
         except Exception as exc:  # noqa: BLE001  # UI boundary: surface worker error without crashing thread
-            self.failed.emit(str(exc))
+            self.failed.emit(sanitize_text(str(exc)) or "Falha operacional.")
 
 
 class SnapshotWorker(QThread):

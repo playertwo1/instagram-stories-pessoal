@@ -258,7 +258,11 @@ class V1UiIntegrityTests(unittest.TestCase):
                 ConfirmPublishDialog, "exec", return_value=QDialog.DialogCode.Accepted
             ):
                 win.next_tab.btn_publish.click()
-                self._pump_until(lambda: not win._busy and len(warnings) == 1)
+                self._pump_until(
+                    lambda: (
+                        not win._busy and win.banners.action_error_banner.isVisible()
+                    )
+                )
                 self._pump_until(
                     lambda: (
                         win.next_tab.lbl_next_title.text()
@@ -267,7 +271,11 @@ class V1UiIntegrityTests(unittest.TestCase):
                 )
 
             self.assertEqual(len(self.upload_calls), scen["expectedUploadCalls"])
-            self.assertIn("mudou após a prévia", warnings[0])
+            self.assertEqual(warnings, [])
+            self.assertIn(
+                "mudou após a prévia",
+                win.banners.action_error_banner.lbl_message.text(),
+            )
             self.assertEqual(
                 win.next_tab.lbl_next_title.text(), f"{scen['headAfterSync']}.mp4"
             )

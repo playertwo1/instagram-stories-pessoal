@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import inspect
 import threading
 from collections.abc import Callable
@@ -31,9 +32,16 @@ from stories_app.framing import FramedCopyResult, render_framed_copy
 from stories_app.sanitizer import sanitize_text
 from stories_app.ui.framing_preview import FramingPreviewWidget as FramingPreviewWidget
 from stories_app.ui.theme import PALETTE
-from stories_app.ui.workers import CallableWorker
+from stories_app.ui.workers import CallableWorker, WorkerPool
 
-_DETACHED_RELOAD_WORKERS: set[CallableWorker] = set()
+_DEFAULT_RELOAD_POOL: WorkerPool | None = None
+
+
+def _get_default_reload_pool() -> WorkerPool:
+    global _DEFAULT_RELOAD_POOL
+    if _DEFAULT_RELOAD_POOL is None:
+        _DEFAULT_RELOAD_POOL = WorkerPool()
+    return _DEFAULT_RELOAD_POOL
 
 
 class _RenderWorker(QThread):
@@ -94,6 +102,7 @@ class FramingDialog(QDialog):
             [str | None, str | None], tuple[QPixmap | None, str | None]
         ]
         | None = None,
+        worker_pool: WorkerPool | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -120,8 +129,12 @@ class FramingDialog(QDialog):
         self._closing_confirmed = False
         self._cancel_event: threading.Event | None = None
         self._worker: _RenderWorker | None = None
+        self._reload_worker_pool: WorkerPool = (
+            worker_pool if worker_pool is not None else _get_default_reload_pool()
+        )
         self._reload_cancel_event: threading.Event | None = None
         self._reload_worker: CallableWorker | None = None
+        self._reload_seq: int = 0
 
         root = QHBoxLayout(self)
         root.setSpacing(18)
@@ -271,6 +284,8 @@ class FramingDialog(QDialog):
         if self._reload_worker is not None and self._reload_worker.isRunning():
             return
         fn = self._reload_preview_fn
+        self._reload_seq += 1
+        req_id = self._reload_seq
         cancel_event = threading.Event()
         self._reload_cancel_event = cancel_event
         self.btn_reload_preview.setEnabled(False)
@@ -281,11 +296,12 @@ class FramingDialog(QDialog):
         worker = CallableWorker(
             (lambda: fn(cancel_event)) if accepts_cancel else (lambda: fn()),
         )
-        worker.completed.connect(self._on_reload_preview_done)
-        worker.failed.connect(self._on_reload_preview_failed)
-        worker.finished.connect(worker.deleteLater)
+        worker.completed.connect(
+            functools.partial(self._on_reload_preview_done, req_id)
+        )
+        worker.failed.connect(functools.partial(self._on_reload_preview_failed, req_id))
         self._reload_worker = worker
-        worker.start()
+        self._reload_worker_pool.start(worker)
 
     def _finish_reload_ui(self) -> None:
         self._reload_worker = None
@@ -295,7 +311,17 @@ class FramingDialog(QDialog):
         self.btn_reload_preview.setText("Recarregar prévia")
         self.btn_reload_preview.setEnabled(True)
 
-    def _on_reload_preview_done(self, result: object) -> None:
+    def _sync_preview_after_reload(self) -> None:
+        mode = self._current_mode()
+        offset = self._current_offset()
+        self.preview.set_framing(mode, offset)
+        render_running = self._worker is not None and self._worker.isRunning()
+        if not render_running:
+            self.offset_slider.setEnabled(mode == "fill" and self.preview.has_pixmap())
+
+    def _on_reload_preview_done(self, req_id: int, result: object) -> None:
+        if req_id != self._reload_seq:
+            return
         self._finish_reload_ui()
         raw_first, raw_err = result if isinstance(result, tuple) else (None, None)
         if self._apply_reloaded_preview_fn is not None:
@@ -306,13 +332,15 @@ class FramingDialog(QDialog):
             err = raw_err
         self.preview.set_preview(pm, err)
         self.btn_reload_preview.setVisible(not self.preview.has_pixmap())
-        self._on_controls_changed()
+        self._sync_preview_after_reload()
         if not self.preview.has_pixmap() and err:
             safe_err = sanitize_text(str(err))
             self.status_label.setText(safe_err)
             self.status_label.setStyleSheet(f"color: {PALETTE['danger']};")
 
-    def _on_reload_preview_failed(self, msg: str) -> None:
+    def _on_reload_preview_failed(self, req_id: int, msg: str) -> None:
+        if req_id != self._reload_seq:
+            return
         self._finish_reload_ui()
         safe_err = (
             sanitize_text(msg) or "Não foi possível recarregar a prévia local do vídeo."
@@ -323,6 +351,7 @@ class FramingDialog(QDialog):
         self.status_label.setStyleSheet(f"color: {PALETTE['danger']};")
 
     def _stop_reload_worker(self) -> None:
+        self._reload_seq += 1
         if self._reload_cancel_event is not None:
             self._reload_cancel_event.set()
         worker = self._reload_worker
@@ -335,13 +364,6 @@ class FramingDialog(QDialog):
                 sig.disconnect()
             except (RuntimeError, TypeError):
                 pass
-        if worker.isRunning():
-            worker.setParent(None)
-            _DETACHED_RELOAD_WORKERS.add(worker)
-            worker.finished.connect(
-                lambda w=worker: _DETACHED_RELOAD_WORKERS.discard(w)
-            )
-            worker.finished.connect(worker.deleteLater)
 
     def _reset_status_style(self) -> None:
         self.status_label.setStyleSheet("")

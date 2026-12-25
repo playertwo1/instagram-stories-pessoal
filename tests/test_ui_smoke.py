@@ -766,8 +766,12 @@ class UiSmokeTests(unittest.TestCase):
 
             self.assertEqual(calls, [True])
             self.assertFalse(win.footer.chk_startup.isChecked())
-            self.assertEqual(len(warnings), 1)
-            self.assertIn("acesso negado", warnings[0])
+            self.assertEqual(warnings, [])
+            self.assertTrue(win.banners.action_error_banner.isVisible())
+            self.assertIn(
+                "acesso negado",
+                win.banners.action_error_banner.lbl_message.text(),
+            )
             win.close()
 
     def test_async_pause_resume_and_resolve_sqlite_errors(self) -> None:
@@ -793,11 +797,17 @@ class UiSmokeTests(unittest.TestCase):
             ),
         ):
             win.trigger_pause_or_resume()
-            self._pump_until(lambda: not win._busy and len(warnings) == 1)
-        self.assertIn("db locked pause", warnings[0])
+            self._pump_until(
+                lambda: not win._busy and win.banners.action_error_banner.isVisible()
+            )
+        self.assertEqual(warnings, [])
+        self.assertIn(
+            "db locked pause", win.banners.action_error_banner.lbl_message.text()
+        )
         self.assertFalse(win.banners.progress_bar.isVisible())
 
         # Simula estado pausado e falha em resume()
+        win.banners.clear_action_error()
         win.snapshot["pause"] = {"active": True, "pause_until_display": "06/12/2026"}
         with (
             patch.object(
@@ -812,10 +822,16 @@ class UiSmokeTests(unittest.TestCase):
             ),
         ):
             win.trigger_pause_or_resume()
-            self._pump_until(lambda: not win._busy and len(warnings) == 2)
-        self.assertIn("db locked resume", warnings[1])
+            self._pump_until(
+                lambda: not win._busy and win.banners.action_error_banner.isVisible()
+            )
+        self.assertEqual(warnings, [])
+        self.assertIn(
+            "db locked resume", win.banners.action_error_banner.lbl_message.text()
+        )
 
         # Falha em resolve()
+        win.banners.clear_action_error()
         with (
             patch.object(
                 QMessageBox,
@@ -849,8 +865,19 @@ class UiSmokeTests(unittest.TestCase):
                     "origin_label": "Manual",
                 }
             )
-            self._pump_until(lambda: not win._busy and len(warnings) == 3)
-        self.assertIn("db locked resolve", warnings[2])
+            self._pump_until(
+                lambda: not win._busy and win.banners.action_error_banner.isVisible()
+            )
+        self.assertEqual(warnings, [])
+        self.assertTrue(win.banners.action_error_banner.isVisible())
+        self.assertIsNotNone(win.banners.action_error_banner.details_disclosure)
+        detail_texts = " ".join(
+            lbl.text()
+            for lbl in win.banners.action_error_banner.details_disclosure.findChildren(
+                QLabel
+            )
+        )
+        self.assertIn("db locked resolve", detail_texts)
         self.assertFalse(win._busy)
         win.close()
 

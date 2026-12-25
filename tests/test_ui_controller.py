@@ -522,7 +522,21 @@ class UiControllerTests(unittest.TestCase):
             self.assertTrue(cfg.btn_save.isEnabled())
             self.assertTrue(cfg.btn_revert.isEnabled())
 
-            cfg.btn_revert.click()
+            # Cancelar confirmação mantém alterações não salvas
+            with patch(
+                "stories_app.ui.config_tab.confirm_revert_config", return_value=False
+            ) as rev_mock:
+                cfg.btn_revert.click()
+            rev_mock.assert_called_once()
+            self.assertEqual(cfg.ed_user.text(), "outro_usuario")
+            self.assertTrue(cfg.btn_save.isEnabled())
+
+            # Confirmar descarta alterações
+            with patch(
+                "stories_app.ui.config_tab.confirm_revert_config", return_value=True
+            ) as rev_mock:
+                cfg.btn_revert.click()
+            rev_mock.assert_called_once()
             self.assertEqual(cfg.ed_user.text(), "conta_demo")
             self.assertFalse(cfg.btn_save.isEnabled())
             self.assertFalse(cfg.btn_revert.isEnabled())
@@ -531,7 +545,11 @@ class UiControllerTests(unittest.TestCase):
             self.assertTrue(cfg.btn_save.isEnabled())
             self.assertTrue(cfg.btn_revert.isEnabled())
 
-            cfg.btn_revert.click()
+            with patch(
+                "stories_app.ui.config_tab.confirm_revert_config", return_value=True
+            ) as rev_mock:
+                cfg.btn_revert.click()
+            rev_mock.assert_called_once_with(cfg, has_password_input=True)
             self.assertEqual(cfg.ed_pwd.text(), "")
             self.assertFalse(cfg.btn_save.isEnabled())
             self.assertFalse(cfg.btn_revert.isEnabled())

@@ -45,7 +45,7 @@ $env:QT_QPA_PLATFORM = "offscreen"
 
 #### Pre-commit Hooks
 
-Install and run the pinned Ruff hooks defined in `.pre-commit-config.yaml`:
+Install and run the pinned Ruff and `mypy` hooks defined in `.pre-commit-config.yaml`:
 
 - **Linux / macOS:**
   ```bash

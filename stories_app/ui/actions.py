@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import sys
 import threading
 from collections.abc import Callable
@@ -14,7 +15,7 @@ from PySide6.QtWidgets import QMessageBox, QWidget
 import stories
 from stories_app import health
 from stories_app.framing import FramedCopyResult, cleanup_abandoned_copies
-from stories_app.sanitizer import sanitize_text
+from stories_app.sanitizer import classify_error, sanitize_text
 from stories_app.ui.controller import UIStateController, confirm_instagram_login
 from stories_app.ui.dialogs import (
     ConfirmPublishDialog,
@@ -29,7 +30,7 @@ if TYPE_CHECKING:
     from stories_app.ui.config_tab import ConfigTab
     from stories_app.ui.diagnostics_tab import DiagnosticsTab
     from stories_app.ui.next_tab import NextTab
-    from stories_app.ui.shell_widgets import FooterBar
+    from stories_app.ui.shell_widgets import FooterBar, ShellBanners
     from stories_app.ui.workers import WorkerPool
 
 
@@ -58,7 +59,10 @@ class WindowActionsMixin:
         next_tab: NextTab
         config_tab: ConfigTab
         diag_tab: DiagnosticsTab
+        banners: ShellBanners
         footer: FooterBar
+        _last_action_op_id: str
+        _last_action_retry: Callable[[], object] | None
 
         @property
         def _busy(self) -> bool: ...
@@ -85,16 +89,66 @@ class WindowActionsMixin:
         op_id: str = "main",
         publishing: bool = False,
         syncing: bool = False,
+        on_retry: Callable[[], object] | None = None,
     ) -> bool:
         if not self._set_busy(
             True, status_text, op_id=op_id, publishing=publishing, syncing=syncing
         ):
             return False
+        self._last_action_op_id = op_id
+        self._last_action_retry = on_retry
+        self.banners.clear_action_error()
         worker = CallableWorker(fn)
         worker.completed.connect(on_done)
         worker.failed.connect(self._on_action_failed)
         self._worker_pool.start(worker)
         return True
+
+    def _show_action_error(
+        self,
+        raw_message: str,
+        *,
+        default_message: str,
+        action_text: str | None = None,
+        on_action: Callable[[], object] | None = None,
+        secondary_text: str | None = None,
+        on_secondary: Callable[[], object] | None = None,
+        classify: bool = True,
+        prefix: str = "",
+        technical_details: str | None = None,
+    ) -> None:
+        safe_raw = sanitize_text(raw_message)
+        code, friendly = (
+            classify_error(raw_message)
+            if (classify and raw_message)
+            else ("error", safe_raw)
+        )
+        display_msg = (
+            f"{prefix}{friendly}"
+            if (prefix and friendly)
+            else (friendly or default_message)
+        )
+        if code in ("session_expired", "two_factor_required"):
+            action_text = "Entrar no Instagram"
+            on_action = self.trigger_login
+            if secondary_text is None:
+                secondary_text = "Abrir Diagnóstico"
+                on_secondary = functools.partial(self.show_tab, "diagnostics")
+        elif code in ("rclone_missing", "media_tool_error") and on_action is None:
+            action_text = "Abrir Diagnóstico"
+            on_action = functools.partial(self.show_tab, "diagnostics")
+
+        safe_tech = sanitize_text(technical_details) if technical_details else ""
+        if not safe_tech and safe_raw and safe_raw != display_msg:
+            safe_tech = safe_raw
+        self.banners.show_action_error(
+            display_msg,
+            action_text=action_text,
+            on_action=on_action,
+            secondary_text=secondary_text,
+            on_secondary=on_secondary,
+            technical_details=safe_tech or None,
+        )
 
     def _parent_widget(self) -> QWidget | None:
         return self if isinstance(self, QWidget) else None
@@ -102,27 +156,43 @@ class WindowActionsMixin:
     def _on_startup_toggled(self, checked: bool) -> None:
         try:
             self.backend.startup_toggle_fn(checked)
+            self.banners.clear_action_error()
         except Exception as exc:  # noqa: BLE001  # UI boundary: warn user on startup preference error
             self.footer.chk_startup.blockSignals(True)
             self.footer.chk_startup.setChecked(not checked)
             self.footer.chk_startup.blockSignals(False)
-            msgbox = _app_symbol("QMessageBox", QMessageBox)
-            msgbox.warning(
-                self._parent_widget(),
-                "Inicialização",
-                f"Não foi possível alterar a preferência: {exc}",
+            self._show_action_error(
+                str(exc),
+                default_message="Não foi possível alterar a preferência de inicialização.",
+                prefix="Não foi possível alterar a preferência: ",
+                action_text="Tentar novamente",
+                on_action=functools.partial(self._retry_startup_toggle, checked),
+                secondary_text="Abrir Diagnóstico",
+                on_secondary=functools.partial(self.show_tab, "diagnostics"),
+                technical_details=str(exc),
             )
+
+    def _retry_startup_toggle(self, checked: bool) -> None:
+        self.footer.chk_startup.blockSignals(True)
+        self.footer.chk_startup.setChecked(checked)
+        self.footer.chk_startup.blockSignals(False)
+        self._on_startup_toggled(checked)
 
     def _open_video_folder(self) -> None:
         try:
             self.backend.video_dir.mkdir(parents=True, exist_ok=True)
             self.backend.open_video_fn(self.backend.video_dir)
+            self.banners.clear_action_error()
         except Exception as exc:  # noqa: BLE001  # UI boundary: warn user on video folder open failure
-            msgbox = _app_symbol("QMessageBox", QMessageBox)
-            msgbox.warning(
-                self._parent_widget(),
-                "Pasta de vídeos",
-                f"Não foi possível abrir a pasta de vídeos: {exc}",
+            self._show_action_error(
+                str(exc),
+                default_message="Não foi possível abrir a pasta de vídeos.",
+                prefix="Não foi possível abrir a pasta de vídeos: ",
+                action_text="Tentar novamente",
+                on_action=self._open_video_folder,
+                secondary_text="Abrir Diagnóstico",
+                on_secondary=lambda: self.show_tab("diagnostics"),
+                technical_details=str(exc),
             )
 
     def _open_local_video(self) -> None:
@@ -134,21 +204,34 @@ class WindowActionsMixin:
             if self.active_framed_copy
             else Path(cand["path"])
         )
-        msgbox = _app_symbol("QMessageBox", QMessageBox)
+        msgbox_cls = _app_symbol("QMessageBox", QMessageBox)
         if not target.is_file():
-            msgbox.warning(
-                self._parent_widget(),
-                "Ver vídeo",
-                "O arquivo de vídeo não foi encontrado no disco. Atualize a fila ou abra a pasta de vídeos.",
+            box = msgbox_cls(self._parent_widget())
+            box.setWindowTitle("Ver vídeo")
+            box.setIcon(QMessageBox.Icon.Warning)
+            box.setText(
+                "O arquivo de vídeo não foi encontrado no disco. Atualize a fila ou abra a pasta de vídeos."
             )
+            btn_folder = box.addButton(
+                "Abrir pasta de vídeos", QMessageBox.ButtonRole.ActionRole
+            )
+            box.addButton("Fechar", QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton() is btn_folder:
+                self._open_video_folder()
             return
         try:
             self.backend.open_video_fn(target)
         except Exception as exc:  # noqa: BLE001  # UI boundary: warn user on video playback launch failure
-            msgbox.warning(
-                self._parent_widget(),
-                "Ver vídeo",
-                f"Não foi possível abrir o vídeo no player padrão: {sanitize_text(str(exc))}",
+            self._show_action_error(
+                str(exc),
+                default_message="Não foi possível abrir o vídeo no player padrão.",
+                prefix="Não foi possível abrir o vídeo no player padrão: ",
+                action_text="Tentar novamente",
+                on_action=self._open_local_video,
+                secondary_text="Abrir pasta de vídeos",
+                on_secondary=self._open_video_folder,
+                technical_details=str(exc),
             )
 
     def _schedule_framed_cleanup(
@@ -168,6 +251,29 @@ class WindowActionsMixin:
 
     def _discard_framed_copy(self) -> None:
         if self._busy or self._framing_busy or self.active_framed_copy is None:
+            return
+        cand = self.snapshot.get("next_candidate") or {}
+        mc = cand.get("media_check") or {}
+        blocks_publish = mc.get("status") == "warning"
+        info_txt = (
+            "Ao voltar ao vídeo original, a publicação ficará bloqueada até gerar um novo enquadramento 9:16."
+            if blocks_publish
+            else "A cópia 9:16 aplicada será descartada e o painel voltará ao vídeo original."
+        )
+        msgbox_cls = _app_symbol("QMessageBox", QMessageBox)
+        box = msgbox_cls(self._parent_widget())
+        box.setWindowTitle("Descartar cópia 9:16?")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setText("Deseja descartar a cópia 9:16 e usar o vídeo original?")
+        box.setInformativeText(info_txt)
+        btn_keep = box.addButton("Manter cópia 9:16", QMessageBox.ButtonRole.RejectRole)
+        btn_discard = box.addButton(
+            "Descartar e usar original", QMessageBox.ButtonRole.DestructiveRole
+        )
+        box.setDefaultButton(btn_keep)
+        box.setEscapeButton(btn_keep)
+        box.exec()
+        if box.clickedButton() is not btn_discard:
             return
         self.active_framed_copy = None
         self.framed_thumb = None
@@ -299,6 +405,7 @@ class WindowActionsMixin:
                 self._regenerate_candidate_preview_file(cand, cancel_event=cancel_event)
             )
             kwargs["apply_reloaded_preview_fn"] = self._apply_reloaded_candidate_preview
+            kwargs["worker_pool"] = self._worker_pool
         dlg = framing_cls(
             Path(cand["path"]),
             cand["filename"],
@@ -333,16 +440,19 @@ class WindowActionsMixin:
     def _on_framing_postprocess_failed(self, msg: str) -> None:
         self._framing_busy = False
         self.next_tab.set_framing_busy(False)
-        self._framed_thumb_error = (
-            sanitize_text(msg) or "Não foi possível atualizar a prévia local."
-        )
+        safe_msg = sanitize_text(msg) or "Não foi possível atualizar a prévia local."
+        self._framed_thumb_error = safe_msg
         if self.snapshot:
             self._update_next_tab(self.snapshot)
-        msgbox = _app_symbol("QMessageBox", QMessageBox)
-        msgbox.warning(
-            self._parent_widget(),
-            "Prévia enquadrada",
-            f"Não foi possível atualizar a prévia local: {msg}",
+        self._show_action_error(
+            msg,
+            default_message="Não foi possível atualizar a prévia local.",
+            prefix="Não foi possível atualizar a prévia local: ",
+            action_text="Tentar novamente",
+            on_action=self._retry_preview,
+            secondary_text="Abrir Diagnóstico",
+            on_secondary=lambda: self.show_tab("diagnostics"),
+            technical_details=msg,
         )
 
     def _open_publish_confirmation(self) -> None:
@@ -395,6 +505,7 @@ class WindowActionsMixin:
             "Enviando vídeo confirmado…",
             op_id="publish",
             publishing=True,
+            on_retry=self._open_publish_confirmation,
         )
 
     def _on_publish_done(self, res: dict) -> None:
@@ -404,13 +515,18 @@ class WindowActionsMixin:
             self.framed_thumb = None
             self._framed_thumb_key = None
             self._framed_thumb_error = None
+            self.banners.clear_action_error()
             self.ui_controller.notify_feedback(res.get("message") or "Story publicado.")
         else:
-            msgbox = _app_symbol("QMessageBox", QMessageBox)
-            msgbox.warning(
-                self._parent_widget(),
-                "Atenção",
-                res.get("message") or "Não foi possível concluir a publicação.",
+            raw_msg = str(res.get("message") or "")
+            self._show_action_error(
+                raw_msg,
+                default_message="Não foi possível concluir a publicação.",
+                action_text="Tentar novamente",
+                on_action=self._open_publish_confirmation,
+                secondary_text="Abrir Diagnóstico",
+                on_secondary=lambda: self.show_tab("diagnostics"),
+                technical_details=raw_msg,
             )
         self.refresh_snapshot()
 
@@ -421,18 +537,24 @@ class WindowActionsMixin:
             "Atualizando fila…",
             op_id="sync",
             syncing=True,
+            on_retry=self.trigger_sync,
         )
 
     def _on_sync_done(self, res: dict) -> None:
         self._set_busy(False)
         if not res.get("ok"):
-            msgbox = _app_symbol("QMessageBox", QMessageBox)
-            msgbox.warning(
-                self._parent_widget(),
-                "Atualização da fila",
-                res.get("message") or "Falha ao atualizar fila.",
+            raw_msg = str(res.get("message") or "")
+            self._show_action_error(
+                raw_msg,
+                default_message="Falha ao atualizar fila.",
+                action_text="Tentar novamente",
+                on_action=self.trigger_sync,
+                secondary_text="Abrir Diagnóstico",
+                on_secondary=lambda: self.show_tab("diagnostics"),
+                technical_details=raw_msg,
             )
         else:
+            self.banners.clear_action_error()
             self.ui_controller.notify_feedback(
                 res.get("message") or "Fila atualizada com sucesso."
             )
@@ -491,18 +613,28 @@ class WindowActionsMixin:
             self._on_login_done,
             "Entrando no Instagram…",
             op_id="login",
+            on_retry=self.trigger_login,
         )
 
     def _on_login_done(self, result: object) -> None:
         self._set_busy(False)
         if isinstance(result, health.CheckResult) and result.status != health.OK:
-            msg = (
-                "\n\n".join(p for p in (result.detail, result.fix) if p)
-                or "Não foi possível entrar no Instagram."
+            parts = [p for p in (result.detail, result.fix) if p]
+            msg = " ".join(parts) or "Não foi possível entrar no Instagram."
+            sec_text = (
+                "Abrir Configuração" if result.tab == "config" else "Abrir Diagnóstico"
             )
-            msgbox = _app_symbol("QMessageBox", QMessageBox)
-            msgbox.warning(self._parent_widget(), "Login no Instagram", msg)
+            sec_tab = "config" if result.tab == "config" else "diagnostics"
+            self.banners.show_action_error(
+                sanitize_text(msg) or "Não foi possível entrar no Instagram.",
+                action_text="Entrar no Instagram",
+                on_action=self.trigger_login,
+                secondary_text=sec_text,
+                on_secondary=functools.partial(self.show_tab, sec_tab),
+                technical_details=sanitize_text(result.technical_detail) or None,
+            )
         else:
+            self.banners.clear_action_error()
             ok_msg = (
                 result.detail
                 if isinstance(result, health.CheckResult) and result.detail
@@ -518,6 +650,7 @@ class WindowActionsMixin:
             self._on_register_task_done,
             "Ativando agendamento diário no Windows…",
             op_id="register_task",
+            on_retry=self.trigger_register_task,
         )
 
     def _on_register_task_done(self, result: object) -> None:
@@ -528,13 +661,19 @@ class WindowActionsMixin:
             else (False, "Falha ao ativar agendamento.")
         )
         if ok:
+            self.banners.clear_action_error()
             self.ui_controller.notify_feedback(
                 str(message) or "Agendamento diário ativado no Windows."
             )
         else:
-            msgbox = _app_symbol("QMessageBox", QMessageBox)
-            msgbox.warning(
-                self._parent_widget(), "Agendamento do Windows", str(message)
+            self._show_action_error(
+                str(message),
+                default_message="Não foi possível ativar o agendamento diário.",
+                action_text="Tentar novamente",
+                on_action=self.trigger_register_task,
+                secondary_text="Abrir Diagnóstico",
+                on_secondary=lambda: self.show_tab("diagnostics"),
+                technical_details=str(message),
             )
         self.refresh_snapshot()
         self.diag_tab.run_offline(include_schedule=True)
@@ -573,26 +712,46 @@ class WindowActionsMixin:
                 self._on_resolve_done,
                 "Registrando verificação…",
                 op_id="resolve",
+                on_retry=self._open_blocking_resolution,
             )
 
     def _on_resolve_done(self, res: dict) -> None:
         self._set_busy(False)
         if isinstance(res, dict) and res.get("ok") is False:
-            msgbox = _app_symbol("QMessageBox", QMessageBox)
-            msgbox.warning(
-                self._parent_widget(),
-                "Verificação",
-                res.get("message") or "Não foi possível registrar a verificação.",
+            raw_msg = str(res.get("message") or "")
+            self._show_action_error(
+                raw_msg,
+                default_message="Não foi possível registrar a verificação.",
+                action_text="Tentar novamente",
+                on_action=self._open_blocking_resolution,
+                secondary_text="Abrir Diagnóstico",
+                on_secondary=lambda: self.show_tab("diagnostics"),
+                technical_details=raw_msg,
             )
         else:
+            self.banners.clear_action_error()
             msg = res.get("message") if isinstance(res, dict) else ""
             self.ui_controller.notify_feedback(msg or "Verificação registrada.")
         self.refresh_snapshot()
 
     def _on_action_failed(self, msg: str) -> None:
         self._set_busy(False)
-        msgbox = _app_symbol("QMessageBox", QMessageBox)
-        msgbox.warning(self._parent_widget(), "Erro", msg)
+        retry_cb = getattr(self, "_last_action_retry", None)
+        self._show_action_error(
+            msg,
+            default_message="Não foi possível concluir a ação solicitada.",
+            action_text="Tentar novamente"
+            if retry_cb is not None
+            else "Abrir Diagnóstico",
+            on_action=retry_cb
+            if retry_cb is not None
+            else (lambda: self.show_tab("diagnostics")),
+            secondary_text="Abrir Diagnóstico" if retry_cb is not None else None,
+            on_secondary=(lambda: self.show_tab("diagnostics"))
+            if retry_cb is not None
+            else None,
+            technical_details=msg,
+        )
         self.refresh_snapshot()
 
     def _confirm_close_with_unsaved_config(self) -> bool:
