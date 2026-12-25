@@ -270,22 +270,75 @@ class HealthTests(unittest.TestCase):
             self.assertEqual(r.status, health.FAIL)
 
     def test_deps_check_requires_dotenv_and_tzdata(self):
-        import builtins
+        import importlib.util
         from unittest.mock import patch
 
-        real_import = builtins.__import__
-        for missing in ("dotenv", "tzdata"):
+        real_find_spec = importlib.util.find_spec
+        for missing in ("dotenv", "tzdata", "instagrapi"):
             with self.subTest(missing=missing), tempfile.TemporaryDirectory() as d:
                 tmp = Path(d)
 
-                def blocked_import(name, *args, _missing=missing, **kwargs):
+                def missing_spec(name, *args, _missing=missing, **kwargs):
                     if name == _missing:
-                        raise ImportError(f"No module named {_missing!r}")
-                    return real_import(name, *args, **kwargs)
+                        return None
+                    return real_find_spec(name, *args, **kwargs)
 
-                with patch.object(builtins, "__import__", side_effect=blocked_import):
+                with patch.object(
+                    importlib.util, "find_spec", side_effect=missing_spec
+                ):
                     res = {r.id: r for r in _svc(tmp).offline()}
                 self.assertEqual(res["deps"].status, health.FAIL)
+                self.assertIn(missing, res["deps"].technical_detail)
+                self.assertIn(
+                    "Comando técnico: pip install -r requirements.txt",
+                    res["deps"].technical_detail,
+                )
+
+    def test_deps_check_handles_import_error_and_stub_modules(self):
+        import importlib.util
+        import types
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            with patch.dict(sys.modules, {"instagrapi": None}):
+                res_missing = {r.id: r for r in _svc(tmp).offline()}
+            self.assertEqual(res_missing["deps"].status, health.FAIL)
+            self.assertIn("instagrapi", res_missing["deps"].technical_detail)
+
+            stub = types.ModuleType("instagrapi")
+            stub.__spec__ = None
+            with patch.dict(sys.modules, {"instagrapi": stub}):
+                res_stub = {r.id: r for r in _svc(tmp).offline()}
+            self.assertEqual(res_stub["deps"].status, health.OK)
+
+        real_find_spec = importlib.util.find_spec
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+
+            def raising_spec(name, *args, **kwargs):
+                if name == "instagrapi":
+                    raise ImportError("blocked")
+                return real_find_spec(name, *args, **kwargs)
+
+            with patch.object(importlib.util, "find_spec", side_effect=raising_spec):
+                res_err = {r.id: r for r in _svc(tmp).offline()}
+            self.assertEqual(res_err["deps"].status, health.FAIL)
+            self.assertIn("instagrapi", res_err["deps"].technical_detail)
+
+    def test_offline_checks_do_not_import_instagrapi(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            with patch.dict(sys.modules):
+                for key in list(sys.modules):
+                    if key == "instagrapi" or key.startswith("instagrapi."):
+                        del sys.modules[key]
+                self.assertNotIn("instagrapi", sys.modules)
+                res = {r.id: r for r in _svc(tmp).offline()}
+                self.assertEqual(res["deps"].status, health.OK)
+                self.assertNotIn("instagrapi", sys.modules)
 
 
 class DoctorCliTests(unittest.TestCase):
