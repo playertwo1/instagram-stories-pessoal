@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 from .config import RuntimeConfig, current_profile_name, get_runtime_config, now_utc
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 _SCHEMA_CACHE_MAX = 256
 _SCHEMA_CACHE_LOCK = threading.Lock()
 _SCHEMA_READY_CACHE: dict[str, tuple[int, int, int]] = {}
@@ -253,6 +253,10 @@ def _apply_schema_and_migrations(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_attempts_posted_plausible_day
         ON attempts(plausible_end_day, id DESC)
         WHERE status = 'posted' AND observed_local_day IS NULL AND plausible_end_day IS NOT NULL
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS idx_videos_active_id
+        ON videos(active, id)
         """,
     )
     for index_ddl in secondary_indexes:
