@@ -1,10 +1,8 @@
-"""Componentes reutilizáveis, helpers de bandeja e re-exportações de compatibilidade."""
+"""Componentes reutilizáveis e helpers de bandeja."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from importlib import import_module
-from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
@@ -20,48 +18,16 @@ from PySide6.QtWidgets import (
 
 from stories_app.ui.theme import PALETTE
 
-if TYPE_CHECKING:
-    from stories_app.ui.dialogs import (
-        ConfirmPublishDialog,
-        PauseDialog,
-        ResolveAttemptDialog,
-        TwoFactorBridge,
-        TwoFactorDialog,
-    )
-    from stories_app.ui.framing_dialog import (
-        FramingDialog,
-        FramingPreviewWidget,
-        _RenderWorker,  # noqa: F401
-    )
-
 __all__ = [
     "ActionBanner",
     "AsyncProgressBar",
-    "ConfirmPublishDialog",
     "EmptyStateCard",
-    "FramingDialog",
-    "FramingPreviewWidget",
-    "PauseDialog",
-    "ResolveAttemptDialog",
     "TechnicalDetailsDisclosure",
-    "TwoFactorBridge",
-    "TwoFactorDialog",
     "clear_tray_icon_cache",
     "create_tray_icon",
     "make_badge",
     "update_badge",
 ]
-
-_COMPAT_REEXPORTS: dict[str, str] = {
-    "FramingPreviewWidget": "stories_app.ui.framing_dialog",
-    "_RenderWorker": "stories_app.ui.framing_dialog",
-    "FramingDialog": "stories_app.ui.framing_dialog",
-    "ConfirmPublishDialog": "stories_app.ui.dialogs",
-    "PauseDialog": "stories_app.ui.dialogs",
-    "ResolveAttemptDialog": "stories_app.ui.dialogs",
-    "TwoFactorDialog": "stories_app.ui.dialogs",
-    "TwoFactorBridge": "stories_app.ui.dialogs",
-}
 
 _TRAY_ICON_CACHE: dict[str, QIcon] = {}
 
@@ -429,12 +395,3 @@ class EmptyStateCard(QFrame):
     def set_content(self, title: str, description: str) -> None:
         self.lbl_title.setText(title)
         self.lbl_description.setText(description)
-
-
-def __getattr__(name: str) -> Any:
-    module_name = _COMPAT_REEXPORTS.get(name)
-    if module_name is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    value = getattr(import_module(module_name), name)
-    globals()[name] = value
-    return value

@@ -31,13 +31,12 @@ from stories_app.engine import Clock, inspect_media_file
 from stories_app.framing import FramedCopyResult
 from stories_app.sanitizer import classify_error
 from stories_app.ui.app import AppBackend, MainWindow
-from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
+from stories_app.ui.config_tab import ConfigTab
+from stories_app.ui.diagnostics_tab import DiagnosticsTab
+from stories_app.ui.dialogs import ConfirmPublishDialog
+from stories_app.ui.framing_dialog import FramingDialog
 from stories_app.ui.theme import APP_QSS
-from stories_app.ui.widgets import (
-    ConfirmPublishDialog,
-    FramingDialog,
-    TechnicalDetailsDisclosure,
-)
+from stories_app.ui.widgets import TechnicalDetailsDisclosure
 
 TZ = ZoneInfo("America/Sao_Paulo")
 

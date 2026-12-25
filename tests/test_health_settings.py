@@ -605,7 +605,8 @@ class SettingsUiTests(unittest.TestCase):
 
         from PySide6.QtWidgets import QMessageBox
 
-        from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
+        from stories_app.ui.config_tab import ConfigTab
+        from stories_app.ui.diagnostics_tab import DiagnosticsTab
 
         with tempfile.TemporaryDirectory() as d:
             svc = _svc(Path(d))

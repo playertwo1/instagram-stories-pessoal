@@ -23,10 +23,12 @@ from stories_app import health
 from stories_app.engine import Clock
 from stories_app.framing import FramedCopyResult
 from stories_app.ui.app import AppBackend, MainWindow, run_gui
-from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
+from stories_app.ui.config_tab import ConfigTab
+from stories_app.ui.diagnostics_tab import DiagnosticsTab
+from stories_app.ui.dialogs import PauseDialog, ResolveAttemptDialog
+from stories_app.ui.framing_dialog import FramingDialog
 from stories_app.ui.shell_widgets import setup_tray
 from stories_app.ui.theme import APP_QSS, PALETTE
-from stories_app.ui.widgets import FramingDialog, PauseDialog, ResolveAttemptDialog
 from stories_app.ui.workers import CallableWorker
 
 TZ = ZoneInfo("America/Sao_Paulo")
