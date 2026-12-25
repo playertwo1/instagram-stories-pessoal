@@ -12,7 +12,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence, QPixmap
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
     QLabel,
@@ -28,23 +27,9 @@ from stories_app.ui.app import AppBackend, MainWindow
 from stories_app.ui.settings_tabs import DiagnosticsTab
 from stories_app.ui.theme import APP_QSS
 from stories_app.ui.widgets import ConfirmPublishDialog, FramingDialog
+from tests._ui_helpers import probe_vertical_ok, pump_until
 
 TZ = ZoneInfo("America/Sao_Paulo")
-
-
-def _probe_vertical_ok() -> dict:
-    return {
-        "format": {"duration": "10.0", "size": "1048576"},
-        "streams": [
-            {
-                "codec_type": "video",
-                "codec_name": "h264",
-                "width": 1080,
-                "height": 1920,
-            },
-            {"codec_type": "audio", "codec_name": "aac"},
-        ],
-    }
 
 
 class UiAccessibilityLayoutTests(unittest.TestCase):
@@ -122,22 +107,12 @@ class UiAccessibilityLayoutTests(unittest.TestCase):
     def _on_sync(self) -> None:
         self.sync_calls += 1
 
-    def _pump_until(self, cond, timeout_ms: int = 5000) -> None:
-        elapsed = 0
-        while elapsed < timeout_ms:
-            self.app.processEvents()
-            if cond():
-                return
-            QTest.qWait(25)
-            elapsed += 25
-        self.fail("Timeout aguardando atualização assíncrona da UI")
-
     def _make_window(self) -> MainWindow:
         win = MainWindow(self.backend, tray_available=False)
         self.addCleanup(win.shutdown_workers)
         self.addCleanup(win.close)
         win.show()
-        self._pump_until(lambda: bool(win.snapshot))
+        pump_until(lambda: bool(win.snapshot))
         return win
 
     def test_theme_focus_rules_and_zero_geometry_shift(self) -> None:
@@ -169,7 +144,7 @@ class UiAccessibilityLayoutTests(unittest.TestCase):
         )
 
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -227,7 +202,7 @@ class UiAccessibilityLayoutTests(unittest.TestCase):
 
     def test_mainwindow_wrapping_and_footer_at_min_size(self) -> None:
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -357,7 +332,7 @@ class UiAccessibilityLayoutTests(unittest.TestCase):
         self.assertNotRegex(app_src, r"\btabs\.setCurrentIndex\(")
 
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -433,7 +408,7 @@ class UiAccessibilityLayoutTests(unittest.TestCase):
 
     def test_history_buddies_and_accessible_names(self) -> None:
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -666,7 +641,7 @@ class UiAccessibilityLayoutTests(unittest.TestCase):
         from stories_app.ui.dialogs import ResolveAttemptDialog
 
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -712,7 +687,7 @@ class UiAccessibilityLayoutTests(unittest.TestCase):
         self,
     ) -> None:
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),

@@ -15,7 +15,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QImage, QPixmap
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QSystemTrayIcon
 
 import stories
@@ -28,23 +27,9 @@ from stories_app.ui.shell_widgets import setup_tray
 from stories_app.ui.theme import APP_QSS, PALETTE
 from stories_app.ui.widgets import FramingDialog, PauseDialog, ResolveAttemptDialog
 from stories_app.ui.workers import CallableWorker
+from tests._ui_helpers import make_test_backend, probe_vertical_ok, pump_until
 
 TZ = ZoneInfo("America/Sao_Paulo")
-
-
-def _probe_vertical_ok() -> dict:
-    return {
-        "format": {"duration": "10.0", "size": "1048576"},
-        "streams": [
-            {
-                "codec_type": "video",
-                "codec_name": "h264",
-                "width": 1080,
-                "height": 1920,
-            },
-            {"codec_type": "audio", "codec_name": "aac"},
-        ],
-    }
 
 
 def _make_health_service(tmp: Path) -> health.HealthService:
@@ -96,45 +81,6 @@ class AsyncUiWorkersTests(unittest.TestCase):
         self.now = datetime(2026, 12, 2, 10, 0, tzinfo=TZ)
         self.clock = Clock(lambda: self.now)
 
-    def _pump_until(self, cond, timeout_ms: int = 5000) -> None:
-        elapsed = 0
-        while elapsed < timeout_ms:
-            self.app.processEvents()
-            if cond():
-                return
-            QTest.qWait(20)
-            elapsed += 20
-        self.fail("Timeout aguardando atualização assíncrona da UI")
-
-    def _make_backend(self, *, drive_sync_fn=None) -> AppBackend:
-        return AppBackend(
-            db_path=self.db_path,
-            video_dir=self.vdir,
-            work_dir=self.wdir,
-            thumb_dir=self.tdir,
-            lock_path=self.base / "process.lock",
-            session_path=self.session_path,
-            clock=self.clock,
-            drive_sync_fn=drive_sync_fn or (lambda: None),
-            uploader=lambda s, t, m: type("S", (), {"pk": "pk-1"})(),
-            schedule_inspector=lambda: {
-                "supported": True,
-                "task_name": "InstagramStoriesPessoal",
-                "exists": True,
-                "enabled": True,
-                "state": "Ready",
-                "last_run_at": None,
-                "next_run_at": "2026-12-03T09:00:00-03:00",
-                "last_result": 0,
-                "timezone_mismatch": False,
-                "stale": False,
-                "error": None,
-            },
-            startup_toggle_fn=lambda enabled: enabled,
-            health_service=_make_health_service(self.base),
-            is_demo=True,
-        )
-
     def test_config_tab_save_runs_task_time_fn_in_worker_with_progress_bar(
         self,
     ) -> None:
@@ -162,7 +108,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
         cfg = ConfigTab(svc, task_time_fn=slow_task_time)
         self.addCleanup(cfg.wait)
         cfg.show()
-        self._pump_until(lambda: cfg.ed_user.text() == "conta_demo")
+        pump_until(lambda: cfg.ed_user.text() == "conta_demo")
         cfg.ed_time.setText("11:30")
 
         with patch.object(QMessageBox, "information") as info_mock:
@@ -177,7 +123,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             self.assertFalse(cfg.ed_user.isEnabled())
             self.assertIn("11:30", cfg.lbl_save_status.text())
             release.set()
-            self._pump_until(
+            pump_until(
                 lambda: (
                     not cfg.save_progress_box.isVisible()
                     and cfg.lbl_feedback.isVisible()
@@ -244,7 +190,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             self.assertTrue(diag.body.isEnabled())
             self.assertTrue(all(not b.isEnabled() for b in diag._action_buttons))
             release.set()
-            self._pump_until(lambda: not diag.progress.isVisible())
+            pump_until(lambda: not diag.progress.isVisible())
 
         self.assertEqual(len(worker_tids), 1)
         self.assertNotEqual(worker_tids[0], main_tid)
@@ -320,7 +266,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             self.assertFalse(diag.progress_bar.btn_cancel.isVisible())
             self.assertIsNone(diag._cancel_event)
             release.set()
-            self._pump_until(lambda: not diag.progress_bar.isVisible())
+            pump_until(lambda: not diag.progress_bar.isVisible())
             self.assertTrue(diag.results)
 
         # 2. run_offline
@@ -340,7 +286,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             self.assertFalse(diag.progress_bar.btn_cancel.isVisible())
             self.assertIsNone(diag._cancel_event)
             release.set()
-            self._pump_until(lambda: not diag.progress_bar.isVisible())
+            pump_until(lambda: not diag.progress_bar.isVisible())
             self.assertTrue(diag.results)
 
         # 3 & 4. register_task + chained _after_register_task
@@ -373,14 +319,14 @@ class AsyncUiWorkersTests(unittest.TestCase):
             self.assertIsNone(diag._cancel_event)
             reg_release.set()
 
-            self._pump_until(after_entered.is_set)
+            pump_until(after_entered.is_set)
             self.app.processEvents()
             self.assertEqual(len(registered_signals), 1)
             self.assertTrue(diag.progress_bar.isVisible())
             self.assertFalse(diag.progress_bar.btn_cancel.isVisible())
             self.assertIsNone(diag._cancel_event)
             after_release.set()
-            self._pump_until(lambda: not diag.progress_bar.isVisible())
+            pump_until(lambda: not diag.progress_bar.isVisible())
 
         # 5. run_login
         login_entered = threading.Event()
@@ -403,7 +349,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             self.assertFalse(diag.progress_bar.btn_cancel.isVisible())
             self.assertIsNone(diag._cancel_event)
             login_release.set()
-            self._pump_until(lambda: not diag.progress_bar.isVisible())
+            pump_until(lambda: not diag.progress_bar.isVisible())
 
         self.assertEqual(len(login_signals), 1)
         self.assertTrue(
@@ -448,7 +394,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
 
             diag.progress_bar.btn_cancel.click()
             self.assertTrue(install_events[0].is_set())
-            self._pump_until(lambda: not diag.progress_bar.isVisible())
+            pump_until(lambda: not diag.progress_bar.isVisible())
 
             self.assertEqual(diag.summary.text(), "Operação cancelada.")
             mock_after_fix.assert_not_called()
@@ -484,7 +430,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
 
             diag.progress_bar.btn_cancel.click()
             self.assertTrue(drive_events[0].is_set())
-            self._pump_until(lambda: not diag.progress_bar.isVisible())
+            pump_until(lambda: not diag.progress_bar.isVisible())
 
             self.assertEqual(diag.summary.text(), "Operação cancelada.")
             mock_after_fix.assert_not_called()
@@ -504,10 +450,15 @@ class AsyncUiWorkersTests(unittest.TestCase):
             sync_entered.set()
             sync_release.wait(timeout=5)
 
-        backend = self._make_backend(drive_sync_fn=slow_sync)
+        backend = make_test_backend(
+            base_dir=self.base,
+            clock=self.clock,
+            drive_sync_fn=slow_sync,
+            health_service=_make_health_service(self.base),
+        )
 
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -516,7 +467,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             win = MainWindow(backend, tray_available=False)
             self.addCleanup(win.shutdown_workers)
             win.show()
-            self._pump_until(lambda: bool(win.snapshot))
+            pump_until(lambda: bool(win.snapshot))
 
             # 1. Sync shows busy progress card and disables conflicting actions including Ver vídeo
             win.trigger_sync()
@@ -533,7 +484,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             self.assertFalse(win.next_tab.btn_watch.isEnabled())
             self.assertFalse(win.footer.chk_startup.isEnabled())
             sync_release.set()
-            self._pump_until(lambda: not win._busy)
+            pump_until(lambda: not win._busy)
             self.assertFalse(win.banners.busy_bar_card.isVisible())
             self.assertNotEqual(sync_tids[0], main_tid)
 
@@ -563,7 +514,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
                 self.app.processEvents()
                 self.assertTrue(win.banners.busy_bar_card.isVisible())
                 pause_release.set()
-                self._pump_until(
+                pump_until(
                     lambda: (
                         not win._busy
                         and bool((win.snapshot.get("pause") or {}).get("active"))
@@ -589,7 +540,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
                 self.app.processEvents()
                 self.assertTrue(win.banners.busy_bar_card.isVisible())
                 resume_release.set()
-                self._pump_until(
+                pump_until(
                     lambda: (
                         not win._busy
                         and not bool((win.snapshot.get("pause") or {}).get("active"))
@@ -629,12 +580,16 @@ class AsyncUiWorkersTests(unittest.TestCase):
                 self.app.processEvents()
                 self.assertTrue(win.banners.busy_bar_card.isVisible())
                 resolve_release.set()
-                self._pump_until(lambda: not win._busy)
+                pump_until(lambda: not win._busy)
             self.assertNotEqual(resolve_tids[0], main_tid)
             win.close()
 
     def test_open_framing_dialog_postprocesses_in_worker_with_loading_bar(self) -> None:
-        backend = self._make_backend()
+        backend = make_test_backend(
+            base_dir=self.base,
+            clock=self.clock,
+            health_service=_make_health_service(self.base),
+        )
         main_tid = threading.get_ident()
         worker_tids: list[int] = []
         entered = threading.Event()
@@ -673,7 +628,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             return set()
 
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -685,7 +640,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             win = MainWindow(backend, tray_available=False)
             self.addCleanup(win.shutdown_workers)
             win.show()
-            self._pump_until(lambda: bool(win.snapshot))
+            pump_until(lambda: bool(win.snapshot))
 
             fake_dlg = type(
                 "FakeDlg",
@@ -707,7 +662,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             self.assertFalse(win.next_tab.btn_frame.isEnabled())
             self.assertFalse(win.next_tab.btn_publish.isEnabled())
             release.set()
-            self._pump_until(lambda: not win._framing_busy)
+            pump_until(lambda: not win._framing_busy)
 
             self.assertFalse(win.next_tab.framing_progress_box.isVisible())
             self.assertIsNotNone(win.framed_thumb)
@@ -717,7 +672,11 @@ class AsyncUiWorkersTests(unittest.TestCase):
             win.close()
 
     def test_snapshot_worker_coalescing_and_stale_request_id_dropped(self) -> None:
-        backend = self._make_backend()
+        backend = make_test_backend(
+            base_dir=self.base,
+            clock=self.clock,
+            health_service=_make_health_service(self.base),
+        )
         calls: list[tuple[int, str]] = []
         first_entered = threading.Event()
         first_release = threading.Event()
@@ -736,7 +695,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             )
 
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -761,7 +720,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             self.assertTrue(win._snapshot_pending)
 
             first_release.set()
-            self._pump_until(lambda: win._applied_snapshot_seq == req3)
+            pump_until(lambda: win._applied_snapshot_seq == req3)
 
             # Overlapping requests coalesced into just 2 load_snapshot calls total (initial + latest)
             self.assertEqual(len(calls), 2)
@@ -874,7 +833,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
                         self.assertFalse(diag.progress_bar.btn_cancel.isVisible())
                         _assert_neutral_summary()
                         release.set()
-                        self._pump_until(lambda: not diag.progress_bar.isVisible())
+                        pump_until(lambda: not diag.progress_bar.isVisible())
                         diag.wait()
                     finally:
                         if len(patch_ctx) == 3:
@@ -915,7 +874,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
                     self.assertTrue(diag.progress_bar.btn_cancel.isVisible())
                     _assert_neutral_summary()
                     diag.progress_bar.btn_cancel.click()
-                    self._pump_until(lambda: not diag.progress_bar.isVisible())
+                    pump_until(lambda: not diag.progress_bar.isVisible())
                     diag.wait()
                     self.assertEqual(len(seen_events), 1)
                     self.assertTrue(seen_events[0].is_set())
@@ -937,7 +896,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
         self.addCleanup(cfg.wait)
         cfg.show()
         # load() é assíncrono: espera o usuário carregado antes de salvar (senão a validação falha)
-        self._pump_until(lambda: cfg.ed_user.text() == "conta_demo")
+        pump_until(lambda: cfg.ed_user.text() == "conta_demo")
 
         # 1. task_time_fn returns (False, detail)
         cfg.ed_time.setText("10:15")
@@ -948,7 +907,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             side_effect=lambda *args: warnings.append(str(args[2])),
         ):
             cfg._save()
-            self._pump_until(lambda: len(warnings) == 1)
+            pump_until(lambda: len(warnings) == 1)
         self.assertTrue(cfg.lbl_error.isVisible())
         self.assertIn(PALETTE["danger"], cfg.lbl_error.styleSheet())
         self.assertIn("acesso negado", cfg.lbl_error.text())
@@ -965,7 +924,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             side_effect=lambda *args: warnings.append(str(args[2])),
         ):
             cfg._save()
-            self._pump_until(lambda: len(warnings) == 2)
+            pump_until(lambda: len(warnings) == 2)
         self.assertTrue(cfg.lbl_error.isVisible())
         self.assertIn(PALETTE["danger"], cfg.lbl_error.styleSheet())
         self.assertIn("schtasks falhou", cfg.lbl_error.text())
@@ -1000,7 +959,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             )
         )
         cfg.show()
-        self._pump_until(lambda: cfg.ed_user.text() == "conta_demo")
+        pump_until(lambda: cfg.ed_user.text() == "conta_demo")
 
         with patch.object(
             svc, "save_password", side_effect=RuntimeError("keyring bloqueado")
@@ -1009,7 +968,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             cfg.ed_time.setText("10:30")
             cfg.ed_pwd.setText("nova-senha")
             cfg._save()
-            self._pump_until(lambda: len(busy_on_saved) == 1 and not cfg._saving)
+            pump_until(lambda: len(busy_on_saved) == 1 and not cfg._saving)
             self.assertEqual(task_calls, ["10:30"])
             self.assertEqual(busy_on_saved, [False])
             self.assertTrue(cfg.lbl_pwd_error.isVisible())
@@ -1037,7 +996,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
                 ),
             ):
                 cfg._save()
-                self._pump_until(lambda: len(warnings) == 1 and not cfg._saving)
+                pump_until(lambda: len(warnings) == 1 and not cfg._saving)
             self.assertEqual(task_calls, ["10:30", "11:15"])
             self.assertEqual(busy_on_saved, [False, False])
             self.assertEqual(events, ["saved", "warning"])
@@ -1064,7 +1023,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
                 ),
             ):
                 cfg._save()
-                self._pump_until(lambda: len(warnings) == 2 and not cfg._saving)
+                pump_until(lambda: len(warnings) == 2 and not cfg._saving)
             self.assertEqual(task_calls, ["10:30", "11:15", "12:00"])
             self.assertEqual(busy_on_saved, [False, False, False])
             self.assertEqual(events, ["saved", "warning"])
@@ -1145,7 +1104,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             _assert_single_primary(dlg.btn_render)
 
             release.set()
-            self._pump_until(lambda: dlg.result_copy is not None)
+            pump_until(lambda: dlg.result_copy is not None)
 
         self.assertTrue(dlg.rb_fit.isEnabled())
         self.assertTrue(dlg.rb_fill.isEnabled())
@@ -1188,7 +1147,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             self.assertEqual(dlg.status_label.styleSheet(), "")
 
             release2.set()
-            self._pump_until(lambda: dlg.btn_render.isEnabled())
+            pump_until(lambda: dlg.btn_render.isEnabled())
 
         self.assertFalse(dlg.progress.isVisible())
         self.assertTrue(dlg.rb_fit.isEnabled())
@@ -1202,9 +1161,13 @@ class AsyncUiWorkersTests(unittest.TestCase):
     def test_mainwindow_status_pill_and_next_badge_use_update_badge_semantic_colors(
         self,
     ) -> None:
-        backend = self._make_backend()
+        backend = make_test_backend(
+            base_dir=self.base,
+            clock=self.clock,
+            health_service=_make_health_service(self.base),
+        )
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -1212,7 +1175,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             win = MainWindow(backend, tray_available=False)
             self.addCleanup(win.shutdown_workers)
             win.show()
-            self._pump_until(lambda: bool(win.snapshot))
+            pump_until(lambda: bool(win.snapshot))
 
             # Busy syncing state updates status pill via update_badge (11px pill radius)
             win._set_busy(True, "Sincronizando…", syncing=True)
@@ -1279,7 +1242,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
         worker.failed.connect(errors.append)
         worker.start()
         self.addCleanup(worker.wait)
-        self._pump_until(lambda: len(results) == 1)
+        pump_until(lambda: len(results) == 1)
         worker.wait()
 
         self.assertEqual(results, [{"count": 42}])
@@ -1299,7 +1262,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
         worker.failed.connect(errors.append)
         worker.start()
         self.addCleanup(worker.wait)
-        self._pump_until(lambda: len(errors) == 1)
+        pump_until(lambda: len(errors) == 1)
         worker.wait()
 
         self.assertEqual(results, [])
@@ -1393,7 +1356,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
         )
 
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -1404,7 +1367,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             win = MainWindow(backend, tray_available=False)
             self.addCleanup(win.shutdown_workers)
             win.show()
-            self._pump_until(lambda: bool(win.snapshot))
+            pump_until(lambda: bool(win.snapshot))
             win.config_tab.wait()
             self.app.processEvents()
 
@@ -1430,10 +1393,14 @@ class AsyncUiWorkersTests(unittest.TestCase):
             win.close()
 
         # Demo mode must skip setup_state I/O even in load_snapshot
-        demo_backend = self._make_backend()
+        demo_backend = make_test_backend(
+            base_dir=self.base,
+            clock=self.clock,
+            health_service=_make_health_service(self.base),
+        )
         demo_svc = demo_backend.health_service
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -1510,7 +1477,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             cfg = ConfigTab(svc)
             self.addCleanup(cfg.wait)
             cfg.show()
-            self._pump_until(lambda: cfg.ed_user.text() == "conta_demo")
+            pump_until(lambda: cfg.ed_user.text() == "conta_demo")
             self.assertEqual(cfg.lbl_pwd.text(), "Guardada no cofre do Windows.")
 
             # Reloading should update _refresh_password_label only once (signals blocked on ed_user)
@@ -1559,7 +1526,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             self.assertFalse(cfg.btn_save.isEnabled())
             self.assertFalse(cfg.btn_revert.isEnabled())
             save_release.set()
-            self._pump_until(lambda: not cfg._saving)
+            pump_until(lambda: not cfg._saving)
             # Após salvar o formulário fica limpo: save/revert seguem o dirty-tracking (desabilitados)
             self.assertFalse(cfg._is_dirty())
             self.assertFalse(cfg.btn_save.isEnabled())
@@ -1577,7 +1544,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             self.assertFalse(cfg.btn_save.isEnabled())
             self.assertFalse(cfg.btn_revert.isEnabled())
             pwd_release.set()
-            self._pump_until(lambda: not cfg._saving)
+            pump_until(lambda: not cfg._saving)
             self.assertEqual(cfg.ed_pwd.text(), "")
             self.assertIn("senha salvas", cfg.lbl_feedback.text().lower())
             self.assertTrue(all(t != main_tid for t in tids["save_password"]))
@@ -1645,7 +1612,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             svc, "save_password", side_effect=RuntimeError("cofre indisponível")
         ):
             cfg._save()
-            self._pump_until(lambda: not cfg._saving)
+            pump_until(lambda: not cfg._saving)
 
         self.assertEqual(svc.settings()["IG_USERNAME"], "usuario_novo")
         self.assertEqual(svc.settings()["POST_TIME"], "14:15")
@@ -1680,7 +1647,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
         self.addCleanup(cfg.wait)
         self.addCleanup(cfg.close)
         cfg.show()
-        self._pump_until(lambda: cfg.ed_user.text() == "usuario_inicial")
+        pump_until(lambda: cfg.ed_user.text() == "usuario_inicial")
 
         # 1) Empty password keeps btn_save disabled when clean; typing one character enables it
         self.assertEqual(cfg.ed_pwd.text(), "")
@@ -1693,7 +1660,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
         # 2) Saving clean form with empty ed_pwd never invokes save_password
         with patch.object(svc, "save_password") as save_pwd_mock:
             cfg._save()
-            self._pump_until(lambda: not cfg._saving)
+            pump_until(lambda: not cfg._saving)
         save_pwd_mock.assert_not_called()
 
         # 3) Password save failure renders inside account card (lbl_pwd_error), leaving top lbl_error hidden
@@ -1702,7 +1669,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             svc, "save_password", side_effect=RuntimeError("cofre indisponível")
         ):
             cfg._save()
-            self._pump_until(lambda: not cfg._saving)
+            pump_until(lambda: not cfg._saving)
         self.assertTrue(cfg.lbl_error.isHidden())
         self.assertFalse(cfg.lbl_pwd_error.isHidden())
         self.assertIn("cofre indisponível", cfg.lbl_pwd_error.text())
@@ -1718,7 +1685,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             svc, "save_password", side_effect=RuntimeError("erro temporário")
         ):
             cfg._save()
-            self._pump_until(lambda: not cfg._saving)
+            pump_until(lambda: not cfg._saving)
         self.assertFalse(cfg.lbl_pwd_error.isHidden())
         cfg._revert()
         self.assertTrue(cfg.lbl_pwd_error.isHidden())
@@ -1729,7 +1696,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
         cfg.ed_pwd.setText("segredo-789")
         with patch.object(svc, "save_password", side_effect=RuntimeError("erro 2")):
             cfg._save()
-            self._pump_until(lambda: not cfg._saving)
+            pump_until(lambda: not cfg._saving)
         self.assertFalse(cfg.lbl_pwd_error.isHidden())
         cfg.ed_time.setText("99:99")
         cfg._save()
@@ -1741,7 +1708,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
         cfg.ed_user.setText("novo_usuario")
         cfg.ed_pwd.setText("senha-nova")
         cfg._save()
-        self._pump_until(lambda: not cfg._saving)
+        pump_until(lambda: not cfg._saving)
         self.assertEqual(cfg.ed_pwd.text(), "")
         self.assertFalse(cfg.btn_save.isEnabled())
         self.assertEqual(cfg.lbl_pwd.text(), "Guardada no cofre do Windows.")
@@ -1811,7 +1778,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
         )
 
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -1819,7 +1786,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             win = MainWindow(backend, tray_available=False)
             self.addCleanup(win.shutdown_workers)
             win.show()
-            self._pump_until(
+            pump_until(
                 lambda: (
                     bool(win.snapshot) and win.config_tab.ed_user.text() == "conta_demo"
                 )
@@ -1839,7 +1806,11 @@ class AsyncUiWorkersTests(unittest.TestCase):
             win.close()
 
     def test_tray_quit_stops_timers_and_joins_active_snapshot_worker(self) -> None:
-        backend = self._make_backend()
+        backend = make_test_backend(
+            base_dir=self.base,
+            clock=self.clock,
+            health_service=_make_health_service(self.base),
+        )
         entered = threading.Event()
         release = threading.Event()
         worker_finished = threading.Event()
@@ -1854,7 +1825,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
                 worker_finished.set()
 
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -1983,7 +1954,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
 
         self.addCleanup(release.set)
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -2009,7 +1980,11 @@ class AsyncUiWorkersTests(unittest.TestCase):
         self.assertTrue(guards[0].closed)
 
     def test_run_gui_closes_guard_even_when_shutdown_workers_raises(self) -> None:
-        backend = self._make_backend()
+        backend = make_test_backend(
+            base_dir=self.base,
+            clock=self.clock,
+            health_service=_make_health_service(self.base),
+        )
 
         class FakeGuard(QObject):
             activate_requested = Signal()
@@ -2047,7 +2022,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             raise RuntimeError("teardown boom")
 
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -2075,7 +2050,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
         # Normal failure unlocks buttons and renders sanitized red error in summary
         with patch.object(svc, "offline", side_effect=RuntimeError("falha inesperada")):
             diag.run_offline()
-            self._pump_until(lambda: not diag.progress_bar.isVisible())
+            pump_until(lambda: not diag.progress_bar.isVisible())
         self.assertTrue(diag.btn_run.isEnabled())
         self.assertTrue(diag.btn_login.isEnabled())
         self.assertIn("falha inesperada", diag.summary.text())
@@ -2102,7 +2077,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
             self.assertTrue(entered.wait(timeout=3))
             self.app.processEvents()
             diag.progress_bar.btn_cancel.click()
-            self._pump_until(lambda: not diag.progress_bar.isVisible())
+            pump_until(lambda: not diag.progress_bar.isVisible())
         self.assertTrue(diag.btn_run.isEnabled())
         self.assertIn("Operação cancelada.", diag.summary.text())
 
@@ -2155,7 +2130,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
         self.assertEqual(calls, 1)
 
         release.set()
-        self._pump_until(lambda: dlg.btn_reload_preview.isEnabled())
+        pump_until(lambda: dlg.btn_reload_preview.isEnabled())
         self.assertEqual(dlg.btn_reload_preview.text(), "Recarregar prévia")
         self.assertFalse(dlg.reload_progress.isVisible())
         self.assertFalse(dlg.preview._loading)
@@ -2191,7 +2166,7 @@ class AsyncUiWorkersTests(unittest.TestCase):
         dlg2.reject()
         self.assertTrue(observed_cancel and observed_cancel[0].is_set())
         release2.set()
-        self._pump_until(lambda: not fd_mod._DETACHED_RELOAD_WORKERS)
+        pump_until(lambda: not fd_mod._DETACHED_RELOAD_WORKERS)
 
 
 if __name__ == "__main__":

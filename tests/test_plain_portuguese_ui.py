@@ -13,7 +13,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QDate
 from PySide6.QtGui import QPixmap
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -38,6 +37,7 @@ from stories_app.ui.widgets import (
     FramingDialog,
     TechnicalDetailsDisclosure,
 )
+from tests._ui_helpers import pump_until
 
 TZ = ZoneInfo("America/Sao_Paulo")
 
@@ -94,16 +94,6 @@ class PlainPortugueseUiTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
         cls.app.setStyleSheet(APP_QSS)
-
-    def _pump_until(self, cond, timeout_ms: int = 5000) -> None:
-        elapsed = 0
-        while elapsed < timeout_ms:
-            self.app.processEvents()
-            if cond():
-                return
-            QTest.qWait(25)
-            elapsed += 25
-        self.fail("Timeout aguardando atualização assíncrona da UI")
 
     def test_sanitizer_directs_2fa_and_expired_session_to_in_app_login(self) -> None:
         code_2fa, msg_2fa = classify_error("twofactor_required")
@@ -410,7 +400,7 @@ class PlainPortugueseUiTests(unittest.TestCase):
                 win = MainWindow(backend, tray_available=False)
                 try:
                     win.show()
-                    self._pump_until(lambda: bool(win.snapshot))
+                    pump_until(lambda: bool(win.snapshot))
                     win.config_tab.wait()
                     self.app.processEvents()
 
@@ -455,7 +445,7 @@ class PlainPortugueseUiTests(unittest.TestCase):
                     # Date picker filters automatically by dd/MM/yyyy -> YYYY-MM-DD and clears in one click
                     win.history_tab.chk_date_filter.setChecked(True)
                     win.history_tab.date_filter_edit.setDate(QDate(2026, 12, 1))
-                    self._pump_until(
+                    pump_until(
                         lambda: (
                             win.snapshot["history"]["date_filter"] == "2026-12-01"
                             and win._history_worker is None
@@ -465,7 +455,7 @@ class PlainPortugueseUiTests(unittest.TestCase):
                     self.assertTrue(win.history_tab.btn_clear_filters.isEnabled())
 
                     win.history_tab.btn_clear_filters.click()
-                    self._pump_until(
+                    pump_until(
                         lambda: (
                             win.snapshot["history"]["date_filter"] is None
                             and win._history_worker is None

@@ -17,7 +17,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtGui import QAction, QPixmap
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QSystemTrayIcon
 
 import stories
@@ -33,23 +32,9 @@ from stories_app.ui.widgets import (
     PauseDialog,
     ResolveAttemptDialog,
 )
+from tests._ui_helpers import probe_vertical_ok, pump_until
 
 TZ = ZoneInfo("America/Sao_Paulo")
-
-
-def _probe_vertical_ok() -> dict:
-    return {
-        "format": {"duration": "10.0", "size": "1048576"},
-        "streams": [
-            {
-                "codec_type": "video",
-                "codec_name": "h264",
-                "width": 1080,
-                "height": 1920,
-            },
-            {"codec_type": "audio", "codec_name": "aac"},
-        ],
-    }
 
 
 class UiControllerTests(unittest.TestCase):
@@ -95,16 +80,6 @@ class UiControllerTests(unittest.TestCase):
         self.vault: dict[tuple[str, str], str] = {
             ("InstagramStoriesPessoal", "conta_demo"): "segredo"
         }
-
-    def _pump_until(self, cond, timeout_ms: int = 5000) -> None:
-        elapsed = 0
-        while elapsed < timeout_ms:
-            self.app.processEvents()
-            if cond():
-                return
-            QTest.qWait(20)
-            elapsed += 20
-        self.fail("Timeout aguardando atualização assíncrona da UI")
 
     def _make_health_service(
         self, *, login_fn=None, register_task_fn=None, configured: bool = True
@@ -199,7 +174,7 @@ class UiControllerTests(unittest.TestCase):
             test_action=actions["test"],
         )
         win.show()
-        self._pump_until(lambda: bool(win.snapshot))
+        pump_until(lambda: bool(win.snapshot))
         return win, actions
 
     def test_cross_surface_busy_lock_from_mainwindow_diagnostics_and_config(
@@ -213,7 +188,7 @@ class UiControllerTests(unittest.TestCase):
             sync_release.wait(timeout=5)
 
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -257,7 +232,7 @@ class UiControllerTests(unittest.TestCase):
                 )
 
             sync_release.set()
-            self._pump_until(lambda: not win._busy)
+            pump_until(lambda: not win._busy)
             self.assertTrue(tray_actions["sync"].isEnabled())
             self.assertTrue(tray_actions["pause"].isEnabled())
             self.assertTrue(tray_actions["test"].isEnabled())
@@ -292,7 +267,7 @@ class UiControllerTests(unittest.TestCase):
                 self.assertFalse(tray_actions["test"].isEnabled())
                 self.assertFalse(win.config_tab.ed_user.isEnabled())
                 diag_release.set()
-                self._pump_until(lambda: not win._busy)
+                pump_until(lambda: not win._busy)
 
             # 3) Job de atualização de horário na ConfigTab bloqueia todos os campos da ConfigTab, MainWindow e bandeja
             sched_entered = threading.Event()
@@ -317,7 +292,7 @@ class UiControllerTests(unittest.TestCase):
             self.assertFalse(tray_actions["sync"].isEnabled())
             self.assertFalse(win.diag_tab.btn_run.isEnabled())
             sched_release.set()
-            self._pump_until(lambda: not win._busy)
+            pump_until(lambda: not win._busy)
             self.assertTrue(win.banners.feedback_banner.isVisible())
             self.assertIn("19:30", win.banners.feedback_banner.lbl_message.text())
             self.assertFalse(win.config_tab.lbl_feedback.isVisible())
@@ -335,7 +310,7 @@ class UiControllerTests(unittest.TestCase):
 
         svc = self._make_health_service(configured=False)
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -360,7 +335,7 @@ class UiControllerTests(unittest.TestCase):
             self.assertEqual(win.header.lbl_subtitle.text(), "Atualizando fila…")
 
             sync_release.set()
-            self._pump_until(lambda: not win._busy)
+            pump_until(lambda: not win._busy)
             self.assertIn(
                 "Configuração inicial pendente", win.header.lbl_subtitle.text()
             )
@@ -375,7 +350,7 @@ class UiControllerTests(unittest.TestCase):
         conn.close()
 
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -394,7 +369,7 @@ class UiControllerTests(unittest.TestCase):
                 ),
             ):
                 win.trigger_pause_or_resume()
-                self._pump_until(
+                pump_until(
                     lambda: (
                         not win._busy
                         and bool((win.snapshot.get("pause") or {}).get("active"))
@@ -407,7 +382,7 @@ class UiControllerTests(unittest.TestCase):
 
             # Resume -> ActionBanner
             win.trigger_pause_or_resume()
-            self._pump_until(
+            pump_until(
                 lambda: (
                     not win._busy
                     and not bool((win.snapshot.get("pause") or {}).get("active"))
@@ -430,7 +405,7 @@ class UiControllerTests(unittest.TestCase):
                 return_value=int(QDialog.DialogCode.Accepted),
             ):
                 win._open_publish_confirmation()
-                self._pump_until(
+                pump_until(
                     lambda: (
                         not win._busy and win.snapshot.get("today_status") == "posted"
                     )
@@ -459,7 +434,7 @@ class UiControllerTests(unittest.TestCase):
                 ),
             ):
                 win._open_resolve_dialog({"id": 1, "filename": "story_terca.mp4"})
-                self._pump_until(lambda: not win._busy)
+                pump_until(lambda: not win._busy)
             self.assertIn(
                 "Tentativa confirmada", win.banners.feedback_banner.lbl_message.text()
             )
@@ -469,12 +444,12 @@ class UiControllerTests(unittest.TestCase):
                 QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes
             ):
                 win.trigger_login()
-                self._pump_until(lambda: not win._busy)
+                pump_until(lambda: not win._busy)
             self.assertTrue(win.banners.feedback_banner.isVisible())
 
             # Register task -> ActionBanner
             win.trigger_register_task()
-            self._pump_until(lambda: not win._busy)
+            pump_until(lambda: not win._busy)
             self.assertTrue(win.banners.feedback_banner.isVisible())
             self.assertIn(
                 "Tarefa ativada", win.banners.feedback_banner.lbl_message.text()
@@ -488,7 +463,7 @@ class UiControllerTests(unittest.TestCase):
 
             win.config_tab.ed_pwd.setText("nova-senha")
             win.config_tab._save()
-            self._pump_until(lambda: not win._busy)
+            pump_until(lambda: not win._busy)
             self.assertTrue(win.banners.feedback_banner.isVisible())
             self.assertFalse(win.config_tab.lbl_feedback.isVisible())
 
@@ -499,7 +474,7 @@ class UiControllerTests(unittest.TestCase):
             win.config_tab.task_time_fn = lambda _t: (False, "permissão negada")
             win.config_tab.ed_time.setText("20:00")
             win.config_tab._save()
-            self._pump_until(lambda: not win._busy)
+            pump_until(lambda: not win._busy)
             warn_mock.assert_called_once()
             self.assertFalse(win.config_tab.lbl_feedback.isVisible())
 
@@ -507,7 +482,7 @@ class UiControllerTests(unittest.TestCase):
         self,
     ) -> None:
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -543,7 +518,7 @@ class UiControllerTests(unittest.TestCase):
         )
 
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -566,7 +541,7 @@ class UiControllerTests(unittest.TestCase):
         self,
     ) -> None:
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -643,7 +618,7 @@ class UiControllerTests(unittest.TestCase):
         self,
     ) -> None:
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -660,7 +635,7 @@ class UiControllerTests(unittest.TestCase):
             # Normal save (without changing schedule time) -> top feedback_banner, inline lbl_feedback hidden
             cfg.ed_user.setText("conta_atualizada")
             cfg._save()
-            self._pump_until(lambda: not win._busy and not cfg._saving)
+            pump_until(lambda: not win._busy and not cfg._saving)
             self.assertTrue(win.banners.feedback_banner.isVisible())
             self.assertIn(
                 "Configuração salva.", win.banners.feedback_banner.lbl_message.text()
@@ -673,7 +648,7 @@ class UiControllerTests(unittest.TestCase):
             cfg.ed_pwd.setText("senha-segura")
             self.assertTrue(cfg.btn_save.isEnabled())
             cfg._save()
-            self._pump_until(lambda: not win._busy and not cfg._saving)
+            pump_until(lambda: not win._busy and not cfg._saving)
             self.assertTrue(win.banners.feedback_banner.isVisible())
             self.assertIn(
                 "senha salvas", win.banners.feedback_banner.lbl_message.text().lower()
@@ -687,7 +662,7 @@ class UiControllerTests(unittest.TestCase):
 
     def test_config_saved_releases_busy_lock_and_runs_offline_diagnostics(self) -> None:
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -712,7 +687,7 @@ class UiControllerTests(unittest.TestCase):
                 # 1. Normal save
                 cfg.ed_user.setText("conta_normal")
                 cfg._save()
-                self._pump_until(lambda: not win._busy and len(busy_on_saved) == 1)
+                pump_until(lambda: not win._busy and len(busy_on_saved) == 1)
                 win.diag_tab.wait()
                 self.assertEqual(busy_on_saved, [False])
                 self.assertEqual(run_offline_mock.call_count, 1)
@@ -725,7 +700,7 @@ class UiControllerTests(unittest.TestCase):
                 ):
                     cfg.ed_pwd.setText("segredo-falho")
                     cfg._save()
-                    self._pump_until(lambda: not win._busy and len(busy_on_saved) == 2)
+                    pump_until(lambda: not win._busy and len(busy_on_saved) == 2)
                 win.diag_tab.wait()
                 self.assertEqual(busy_on_saved, [False, False])
                 self.assertEqual(run_offline_mock.call_count, 2)
@@ -738,7 +713,7 @@ class UiControllerTests(unittest.TestCase):
                 )
                 cfg.ed_time.setText("18:15")
                 cfg._save()
-                self._pump_until(lambda: not win._busy and len(busy_on_saved) == 3)
+                pump_until(lambda: not win._busy and len(busy_on_saved) == 3)
                 win.diag_tab.wait()
                 self.assertEqual(busy_on_saved, [False, False, False])
                 self.assertEqual(run_offline_mock.call_count, 3)
@@ -753,7 +728,7 @@ class UiControllerTests(unittest.TestCase):
                     side_effect=lambda *_a: events.append("warning"),
                 ):
                     cfg._save()
-                    self._pump_until(lambda: not win._busy and len(events) == 2)
+                    pump_until(lambda: not win._busy and len(events) == 2)
                 win.diag_tab.wait()
                 self.assertEqual(busy_on_saved[-1], False)
                 self.assertEqual(run_offline_mock.call_count, 4)
@@ -771,7 +746,7 @@ class UiControllerTests(unittest.TestCase):
                     side_effect=lambda *_a: events.append("warning"),
                 ):
                     cfg._save()
-                    self._pump_until(lambda: not win._busy and len(events) == 2)
+                    pump_until(lambda: not win._busy and len(events) == 2)
                 win.diag_tab.wait()
                 self.assertEqual(busy_on_saved[-1], False)
                 self.assertEqual(run_offline_mock.call_count, 5)

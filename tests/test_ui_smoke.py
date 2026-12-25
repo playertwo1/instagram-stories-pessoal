@@ -15,7 +15,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PySide6.QtCore import QDate
 from PySide6.QtGui import QAction, QPixmap
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -38,38 +37,9 @@ from stories_app.ui.widgets import (
     PauseDialog,
     ResolveAttemptDialog,
 )
+from tests._ui_helpers import make_synthetic_mp4, pump_until
 
 TZ = ZoneInfo("America/Sao_Paulo")
-
-
-def _gen_mp4(dest: Path, w: int = 1080, h: int = 1920, color: str = "#3a2d4c") -> None:
-    cmd = [
-        "ffmpeg",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-y",
-        "-f",
-        "lavfi",
-        "-i",
-        f"color=c={color}:s={w}x{h}:d=2:r=30",
-        "-f",
-        "lavfi",
-        "-i",
-        "anullsrc=r=44100:cl=stereo",
-        "-t",
-        "2",
-        "-c:v",
-        "libx264",
-        "-pix_fmt",
-        "yuv420p",
-        "-c:a",
-        "aac",
-        str(dest),
-    ]
-    res = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=30)
-    if res.returncode != 0:
-        dest.write_bytes(b"fake-mp4")
 
 
 class UiSmokeTests(unittest.TestCase):
@@ -89,8 +59,8 @@ class UiSmokeTests(unittest.TestCase):
         self.db_path = self.base / "stories.sqlite3"
         self.session_path = self.base / "session.json"
         self.session_path.write_text('{"ok": true}', encoding="utf-8")
-        _gen_mp4(self.vdir / "fim_de_tarde.mp4", 1080, 1920, "#3a2d4c")
-        _gen_mp4(self.vdir / "praia_horiz.mp4", 640, 360, "#26354a")
+        make_synthetic_mp4(self.vdir / "fim_de_tarde.mp4", 1080, 1920, "#3a2d4c")
+        make_synthetic_mp4(self.vdir / "praia_horiz.mp4", 640, 360, "#26354a")
 
         conn = stories.database(self.db_path)
         stories.sync_files(conn, self.vdir)
@@ -143,21 +113,11 @@ class UiSmokeTests(unittest.TestCase):
             is_demo=True,
         )
 
-    def _pump_until(self, cond, timeout_ms: int = 5000) -> None:
-        elapsed = 0
-        while elapsed < timeout_ms:
-            self.app.processEvents()
-            if cond():
-                return
-            QTest.qWait(25)
-            elapsed += 25
-        self.fail("Timeout aguardando atualização assíncrona da UI")
-
     def test_mainwindow_tabs_pagination_and_no_tray_fallback(self) -> None:
         win = MainWindow(self.backend, tray_available=False)
         self.addCleanup(win.shutdown_workers)
         win.show()
-        self._pump_until(lambda: bool(win.snapshot))
+        pump_until(lambda: bool(win.snapshot))
 
         self.assertEqual(
             [win.tabs.tabText(i).split(" ")[0] for i in range(win.tabs.count())],
@@ -244,7 +204,7 @@ class UiSmokeTests(unittest.TestCase):
         vdir = self.base / "horiz_only"
         vdir.mkdir()
         horiz_path = vdir / "praia_horiz.mp4"
-        _gen_mp4(horiz_path, 640, 360, "#26354a")
+        make_synthetic_mp4(horiz_path, 640, 360, "#26354a")
         orig_sha = stories.sha256_file(horiz_path)
         orig_mtime = horiz_path.stat().st_mtime_ns
         db_path = self.base / "ui_v2.sqlite3"
@@ -286,22 +246,20 @@ class UiSmokeTests(unittest.TestCase):
         win.attach_tray(tray, pause_status_action=act_status, pause_action=act_pause)
 
         win.show()
-        self._pump_until(lambda: bool(win.snapshot))
+        pump_until(lambda: bool(win.snapshot))
 
         # Menu da bandeja e botão refletem estado não pausado e depois pausado
         self.assertFalse(act_status.isVisible())
         self.assertEqual(act_pause.text(), "Pausar até…")
         backend.pause_until("2026-12-06")
         win.refresh_snapshot()
-        self._pump_until(lambda: bool((win.snapshot.get("pause") or {}).get("active")))
+        pump_until(lambda: bool((win.snapshot.get("pause") or {}).get("active")))
         self.assertTrue(act_status.isVisible())
         self.assertEqual(act_status.text(), "Pausado até 06/12")
         self.assertEqual(act_pause.text(), "Retomar agendamento")
         backend.resume()
         win.refresh_snapshot()
-        self._pump_until(
-            lambda: not bool((win.snapshot.get("pause") or {}).get("active"))
-        )
+        pump_until(lambda: not bool((win.snapshot.get("pause") or {}).get("active")))
         self.assertEqual(act_pause.text(), "Pausar até…")
 
         # Vídeo horizontal exige enquadramento antes de liberar publicação
@@ -321,7 +279,7 @@ class UiSmokeTests(unittest.TestCase):
         fdlg.preview.resize(260, 384)
         fdlg.preview.repaint()
         fdlg._start_render()
-        self._pump_until(lambda: fdlg.result_copy is not None, timeout_ms=15000)
+        pump_until(lambda: fdlg.result_copy is not None, timeout_ms=15000)
         self.assertTrue(fdlg.btn_apply.isEnabled())
         self.assertEqual(uploads, [])
 
@@ -331,12 +289,12 @@ class UiSmokeTests(unittest.TestCase):
         self.assertFalse(fdlg.btn_apply.isEnabled())
         fdlg.preview.repaint()
         fdlg._start_render()
-        self._pump_until(lambda: fdlg.result_copy is not None, timeout_ms=15000)
+        pump_until(lambda: fdlg.result_copy is not None, timeout_ms=15000)
         fdlg.offset_slider.setValue(30)
         self.assertIsNone(fdlg.result_copy)
         self.assertFalse(fdlg.btn_apply.isEnabled())
         fdlg._start_render()
-        self._pump_until(lambda: fdlg.result_copy is not None, timeout_ms=15000)
+        pump_until(lambda: fdlg.result_copy is not None, timeout_ms=15000)
 
         with (
             patch.object(
@@ -350,7 +308,7 @@ class UiSmokeTests(unittest.TestCase):
             win._open_framing_dialog()
 
         self.assertIsNotNone(win.active_framed_copy)
-        self._pump_until(
+        pump_until(
             lambda: not win._framing_busy and win.framed_thumb is not None,
             timeout_ms=10000,
         )
@@ -403,8 +361,8 @@ class UiSmokeTests(unittest.TestCase):
             patch("stories_app.ui.app.QMessageBox.warning"),
         ):
             win._open_publish_confirmation()
-            self._pump_until(lambda: len(uploads) == 1, timeout_ms=10000)
-            self._pump_until(lambda: not win._busy, timeout_ms=5000)
+            pump_until(lambda: len(uploads) == 1, timeout_ms=10000)
+            pump_until(lambda: not win._busy, timeout_ms=5000)
 
         self.assertEqual(stories.sha256_file(horiz_path), orig_sha)
         self.assertEqual(horiz_path.stat().st_mtime_ns, orig_mtime)
@@ -428,7 +386,7 @@ class UiSmokeTests(unittest.TestCase):
             win = MainWindow(self.backend, tray_available=True)
             self.addCleanup(win.shutdown_workers)
             win.show()
-            self._pump_until(
+            pump_until(
                 lambda: (
                     win.banners.banner.isVisible()
                     and win.banners.btn_banner_action.isVisible()
@@ -443,7 +401,7 @@ class UiSmokeTests(unittest.TestCase):
             # Ao recuperar o banco e clicar em Tentar novamente, o painel volta ao estado normal
             fail_flag["fail"] = False
             win.banners.btn_banner_action.click()
-            self._pump_until(
+            pump_until(
                 lambda: (
                     bool(win.snapshot)
                     and win.header.lbl_status_pill.text() != "Erro ao atualizar"
@@ -458,7 +416,7 @@ class UiSmokeTests(unittest.TestCase):
         # Banco com um vídeo vertical pronto para envio
         vdir = self.base / "vert_only"
         vdir.mkdir()
-        _gen_mp4(vdir / "vert.mp4", 1080, 1920, "#2a3d4c")
+        make_synthetic_mp4(vdir / "vert.mp4", 1080, 1920, "#2a3d4c")
         db_path = self.base / "busy_reset.sqlite3"
         conn = stories.database(db_path)
         stories.sync_files(conn, vdir)
@@ -496,7 +454,7 @@ class UiSmokeTests(unittest.TestCase):
         win = MainWindow(backend, tray_available=True)
         self.addCleanup(win.shutdown_workers)
         win.show()
-        self._pump_until(lambda: bool(win.snapshot))
+        pump_until(lambda: bool(win.snapshot))
 
         # 1) Sincronização mostra barra de progresso indeterminada e confirmação ao concluir
         win.trigger_sync()
@@ -505,10 +463,8 @@ class UiSmokeTests(unittest.TestCase):
         self.assertTrue(win.banners.progress_bar.isVisible())
         self.assertEqual(win.banners.progress_bar.progress.maximum(), 0)
         sync_gate.set()
-        self._pump_until(
-            lambda: not win._busy and win.banners.feedback_banner.isVisible()
-        )
-        self._pump_until(lambda: not win._worker_pool.workers)
+        pump_until(lambda: not win._busy and win.banners.feedback_banner.isVisible())
+        pump_until(lambda: not win._worker_pool.workers)
         self.assertFalse(win.banners.progress_bar.isVisible())
         self.assertIn("Fila atualizada", win.banners.feedback_banner.lbl_message.text())
 
@@ -532,7 +488,7 @@ class UiSmokeTests(unittest.TestCase):
         ):
             fail_next["fail"] = True
             win._open_publish_confirmation()
-            self._pump_until(
+            pump_until(
                 lambda: (
                     not win._busy
                     and win.banners.banner.isVisible()
@@ -585,7 +541,7 @@ class UiSmokeTests(unittest.TestCase):
         cfg = ConfigTab(svc, task_time_fn=slow_task_time)
         self.addCleanup(cfg.wait)
         cfg.show()
-        self._pump_until(lambda: cfg.ed_user.text() == "conta_demo")
+        pump_until(lambda: cfg.ed_user.text() == "conta_demo")
         cfg.ed_time.setText("11:30")
 
         with patch.object(QMessageBox, "information") as info_mock:
@@ -596,7 +552,7 @@ class UiSmokeTests(unittest.TestCase):
             self.assertTrue(cfg.progress_bar.isVisible())
             self.assertFalse(cfg.btn_save.isEnabled())
             gate.set()
-            self._pump_until(
+            pump_until(
                 lambda: (
                     not cfg.progress_bar.isVisible() and cfg.lbl_feedback.isVisible()
                 )
@@ -612,7 +568,7 @@ class UiSmokeTests(unittest.TestCase):
         cfg.ed_pwd.setText("senha-inicial")
         self.assertTrue(cfg.btn_save.isEnabled())
         cfg._save()
-        self._pump_until(lambda: not cfg._saving and cfg.lbl_feedback.isVisible())
+        pump_until(lambda: not cfg._saving and cfg.lbl_feedback.isVisible())
         self.assertEqual(cfg.ed_pwd.text(), "")
         self.assertTrue(cfg.lbl_feedback.isVisible())
         self.assertIn("senha", cfg.lbl_feedback.text().lower())
@@ -621,7 +577,7 @@ class UiSmokeTests(unittest.TestCase):
         cfg.ed_pwd.setText("senha-nova")
         self.assertTrue(cfg.btn_save.isEnabled())
         cfg._save()
-        self._pump_until(
+        pump_until(
             lambda: (
                 not cfg._saving
                 and cfg.ed_pwd.text() == ""
@@ -681,7 +637,7 @@ class UiSmokeTests(unittest.TestCase):
             self.assertFalse(diag.btn_run.isEnabled())
 
             diag.progress_bar.btn_cancel.click()
-            self._pump_until(
+            pump_until(
                 lambda: not diag.progress_bar.isVisible() and diag.btn_run.isEnabled()
             )
 
@@ -752,7 +708,7 @@ class UiSmokeTests(unittest.TestCase):
             win = MainWindow(self.backend, tray_available=True)
             self.addCleanup(win.shutdown_workers)
             win.show()
-            self._pump_until(lambda: bool(win.snapshot))
+            pump_until(lambda: bool(win.snapshot))
 
             self.assertFalse(win.footer.chk_startup.isChecked())
             warnings: list[str] = []
@@ -774,7 +730,7 @@ class UiSmokeTests(unittest.TestCase):
         win = MainWindow(self.backend, tray_available=True)
         self.addCleanup(win.shutdown_workers)
         win.show()
-        self._pump_until(lambda: bool(win.snapshot))
+        pump_until(lambda: bool(win.snapshot))
 
         warnings: list[str] = []
         with (
@@ -793,7 +749,7 @@ class UiSmokeTests(unittest.TestCase):
             ),
         ):
             win.trigger_pause_or_resume()
-            self._pump_until(lambda: not win._busy and len(warnings) == 1)
+            pump_until(lambda: not win._busy and len(warnings) == 1)
         self.assertIn("db locked pause", warnings[0])
         self.assertFalse(win.banners.progress_bar.isVisible())
 
@@ -812,7 +768,7 @@ class UiSmokeTests(unittest.TestCase):
             ),
         ):
             win.trigger_pause_or_resume()
-            self._pump_until(lambda: not win._busy and len(warnings) == 2)
+            pump_until(lambda: not win._busy and len(warnings) == 2)
         self.assertIn("db locked resume", warnings[1])
 
         # Falha em resolve()
@@ -849,7 +805,7 @@ class UiSmokeTests(unittest.TestCase):
                     "origin_label": "Manual",
                 }
             )
-            self._pump_until(lambda: not win._busy and len(warnings) == 3)
+            pump_until(lambda: not win._busy and len(warnings) == 3)
         self.assertIn("db locked resolve", warnings[2])
         self.assertFalse(win._busy)
         win.close()
@@ -886,7 +842,7 @@ class UiSmokeTests(unittest.TestCase):
         win = MainWindow(backend, tray_available=True)
         self.addCleanup(win.shutdown_workers)
         win.show()
-        self._pump_until(lambda: bool(win.snapshot))
+        pump_until(lambda: bool(win.snapshot))
 
         # 1) Estado vazio em Próximo: página vazia dedicada no content_stack, prévia oculta e cartão vazio com ações
         self.assertIs(
@@ -964,14 +920,14 @@ class UiSmokeTests(unittest.TestCase):
         self.assertFalse(win.history_tab.btn_clear_filters.isEnabled())
 
         win.history_tab.chk_date_filter.setChecked(True)
-        self._pump_until(
+        pump_until(
             lambda: win._history_worker is None and not win.history_tab.is_loading()
         )
         self.assertTrue(win.history_tab.date_filter_edit.isEnabled())
         self.assertTrue(win.history_tab.btn_clear_filters.isEnabled())
         win.history_tab.date_filter_edit.setDate(QDate(2026, 12, 2))
         self.assertEqual(win.history_tab.date_filter(), "2026-12-02")
-        self._pump_until(
+        pump_until(
             lambda: (
                 win.snapshot["history"]["date_filter"] == "2026-12-02"
                 and win._history_worker is None
@@ -980,7 +936,7 @@ class UiSmokeTests(unittest.TestCase):
         )
 
         win.history_tab.btn_clear_filters.click()
-        self._pump_until(
+        pump_until(
             lambda: (
                 win.snapshot["history"]["date_filter"] is None
                 and win._history_worker is None

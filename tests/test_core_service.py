@@ -55,6 +55,7 @@ from stories_app.engine import (
 from stories_app.engine import (
     inspect_media_file as engine_inspect_media_file,
 )
+from tests._db_helpers import create_legacy_db
 
 TZ = ZoneInfo("America/Sao_Paulo")
 
@@ -642,51 +643,14 @@ class CoreContractsAndIndexesTests(unittest.TestCase):
 
         # Legacy database without migrated columns on videos or attempts
         legacy_path = self.base / "legacy.sqlite3"
-        raw = sqlite3.connect(str(legacy_path))
-        raw.executescript("""
-            CREATE TABLE videos (
-                id INTEGER PRIMARY KEY,
-                sha256 TEXT NOT NULL UNIQUE,
-                filename TEXT NOT NULL,
-                active INTEGER NOT NULL DEFAULT 1,
-                first_seen_at TEXT NOT NULL
-            );
-            CREATE TABLE cycles (
-                id INTEGER PRIMARY KEY,
-                started_at TEXT NOT NULL,
-                completed_at TEXT
-            );
-            CREATE TABLE cycle_items (
-                cycle_id INTEGER NOT NULL REFERENCES cycles(id),
-                video_id INTEGER NOT NULL REFERENCES videos(id),
-                position INTEGER NOT NULL,
-                status TEXT NOT NULL CHECK(status IN ('pending','claimed','posted','skipped')),
-                posted_at TEXT,
-                PRIMARY KEY(cycle_id, video_id)
-            );
-            CREATE TABLE attempts (
-                id INTEGER PRIMARY KEY,
-                local_day TEXT NOT NULL,
-                cycle_id INTEGER NOT NULL,
-                video_id INTEGER NOT NULL,
-                status TEXT NOT NULL CHECK(status IN ('claimed','posted','failed','unknown')),
-                started_at TEXT NOT NULL,
-                finished_at TEXT,
-                story_pk TEXT,
-                error TEXT
-            );
-        """)
-        raw.execute(
-            "INSERT INTO videos(sha256, filename, active, first_seen_at) VALUES('sha-leg', 'legacy.mp4', 1, '2026-01-01T00:00:00+00:00')"
+        create_legacy_db(
+            legacy_path,
+            [
+                "INSERT INTO videos(sha256, filename, active, first_seen_at) VALUES('sha-leg', 'legacy.mp4', 1, '2026-01-01T00:00:00+00:00')",
+                "INSERT INTO cycles(started_at) VALUES('2026-01-01T00:00:00+00:00')",
+                "INSERT INTO attempts(local_day, cycle_id, video_id, status, started_at) VALUES('2026-01-02', 1, 1, 'posted', '2026-01-02T12:00:00+00:00')",
+            ],
         )
-        raw.execute(
-            "INSERT INTO cycles(started_at) VALUES('2026-01-01T00:00:00+00:00')"
-        )
-        raw.execute(
-            "INSERT INTO attempts(local_day, cycle_id, video_id, status, started_at) VALUES('2026-01-02', 1, 1, 'posted', '2026-01-02T12:00:00+00:00')"
-        )
-        raw.commit()
-        raw.close()
 
         upgraded = stories.database(legacy_path)
         self.addCleanup(upgraded.close)

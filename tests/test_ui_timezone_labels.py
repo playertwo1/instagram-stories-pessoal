@@ -15,7 +15,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QDate
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from stories_app.engine import Clock, compute_next_scheduled_run
@@ -24,6 +23,7 @@ from stories_app.ui.demo import create_demo_backend
 from stories_app.ui.dialogs import PauseDialog
 from stories_app.ui.shell_widgets import FooterBar
 from stories_app.ui.theme import APP_QSS
+from tests._ui_helpers import pump_until
 
 
 class TimezoneLabelsUiTests(unittest.TestCase):
@@ -31,16 +31,6 @@ class TimezoneLabelsUiTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
         cls.app.setStyleSheet(APP_QSS)
-
-    def _pump_until(self, cond, timeout_ms: int = 5000) -> None:
-        elapsed = 0
-        while elapsed < timeout_ms:
-            self.app.processEvents()
-            if cond():
-                return
-            QTest.qWait(20)
-            elapsed += 20
-        self.fail("Timeout aguardando atualização assíncrona da UI")
 
     def test_pause_dialog_displays_manaus_and_passes_timezone(self) -> None:
         now_manaus = datetime(2026, 12, 22, 8, 30, tzinfo=ZoneInfo("America/Manaus"))
@@ -155,7 +145,7 @@ class TimezoneLabelsUiTests(unittest.TestCase):
             backend.health_service.which = lambda t: f"/bin/{t}"
             win = MainWindow(backend, tray_available=False)
             try:
-                self._pump_until(lambda: bool(win.snapshot) and not win._busy)
+                pump_until(lambda: bool(win.snapshot) and not win._busy)
                 levels: list[str] = []
                 win.diag_tab.finished.connect(levels.append)
                 win.diag_tab.run_offline()

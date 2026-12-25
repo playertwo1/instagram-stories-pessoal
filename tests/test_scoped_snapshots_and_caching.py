@@ -14,7 +14,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QDate
 from PySide6.QtGui import QImage, QPixmap
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 import stories
@@ -39,23 +38,9 @@ from stories_app.ui.next_tab import NextTab
 from stories_app.ui.settings_tabs import DiagnosticsTab
 from stories_app.ui.theme import APP_QSS
 from stories_app.ui.widgets import clear_tray_icon_cache, create_tray_icon
+from tests._ui_helpers import make_test_backend, probe_vertical_ok, pump_until
 
 TZ = ZoneInfo("America/Sao_Paulo")
-
-
-def _probe_vertical_ok() -> dict:
-    return {
-        "format": {"duration": "12.0", "size": "1048576"},
-        "streams": [
-            {
-                "codec_type": "video",
-                "codec_name": "h264",
-                "width": 1080,
-                "height": 1920,
-            },
-            {"codec_type": "audio", "codec_name": "aac"},
-        ],
-    }
 
 
 def _make_jpg(path: Path, color: int = 0x3A2D4C) -> Path:
@@ -120,38 +105,12 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
         self.now = datetime(2026, 12, 2, 10, 0, tzinfo=TZ)
         self.clock = Clock(lambda: self.now)
 
-    def _pump_until(self, cond, timeout_ms: int = 5000) -> None:
-        elapsed = 0
-        while elapsed < timeout_ms:
-            self.app.processEvents()
-            if cond():
-                return
-            QTest.qWait(20)
-            elapsed += 20
-        self.fail("Timeout aguardando atualização assíncrona da UI")
-
-    def _make_backend(self, *, schedule_inspector=None) -> AppBackend:
-        return AppBackend(
-            db_path=self.db_path,
-            video_dir=self.vdir,
-            work_dir=self.wdir,
-            thumb_dir=self.tdir,
-            lock_path=self.base / "process.lock",
-            session_path=self.session_path,
-            clock=self.clock,
-            drive_sync_fn=lambda: None,
-            uploader=lambda s, t, m: type("S", (), {"pk": "pk-1"})(),
-            schedule_inspector=schedule_inspector,
-            startup_toggle_fn=lambda enabled: enabled,
-            is_demo=True,
-        )
-
     # ---- Requirement 2: No duplicate ffprobe & in-memory media inspection cache ----
 
     def test_inspect_media_file_probes_once_and_caches_until_file_changes(self) -> None:
         video = self.vdir / "video_01.mp4"
         with patch.object(
-            stories, "media_probe", return_value=_probe_vertical_ok()
+            stories, "media_probe", return_value=probe_vertical_ok(duration="12.0")
         ) as mock_probe:
             first = inspect_media_file(video)
             second = inspect_media_file(video)
@@ -365,7 +324,9 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
         self.assertIn("ps boom", exc_err["error"])
 
         # 6. AppBackend._tray_schedule_inspector unknown provider (lightweight, no _inspect_timezone call)
-        backend = self._make_backend(schedule_inspector=lambda: dict(ready))
+        backend = make_test_backend(
+            base_dir=self.base, clock=self.clock, schedule_inspector=lambda: dict(ready)
+        )
         provider = backend._tray_schedule_inspector()
         self.assertIsNotNone(provider)
         assert provider is not None
@@ -454,7 +415,9 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
 
         with (
             patch.object(engine.os, "scandir", side_effect=tracked_scandir),
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(
+                stories, "media_probe", return_value=probe_vertical_ok(duration="12.0")
+            ),
         ):
             snap = get_dashboard_snapshot(
                 conn,
@@ -500,12 +463,14 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
                 "error": None,
             }
 
-        backend = self._make_backend(schedule_inspector=count_sched)
+        backend = make_test_backend(
+            base_dir=self.base, clock=self.clock, schedule_inspector=count_sched
+        )
         thumb_path = _make_jpg(self.tdir / "thumb.jpg")
 
         with (
             patch.object(
-                stories, "media_probe", return_value=_probe_vertical_ok()
+                stories, "media_probe", return_value=probe_vertical_ok(duration="12.0")
             ) as mock_probe,
             patch.object(stories, "make_thumbnail", return_value=thumb_path),
             patch.object(
@@ -518,9 +483,7 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
             win = MainWindow(backend, tray_available=False)
             self.addCleanup(win.shutdown_workers)
             win.show()
-            self._pump_until(
-                lambda: bool(win.snapshot) and win._snapshot_worker is None
-            )
+            pump_until(lambda: bool(win.snapshot) and win._snapshot_worker is None)
 
             # Reset counters after initial full snapshot
             sched_before = sched_calls
@@ -542,7 +505,7 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
             ):
                 # 1. Next page
                 win.history_tab._next_page()
-                self._pump_until(
+                pump_until(
                     lambda: (
                         win._applied_history_seq == win._history_seq
                         and win._history_worker is None
@@ -553,7 +516,7 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
 
                 # 2. Prev page
                 win.history_tab._prev_page()
-                self._pump_until(
+                pump_until(
                     lambda: (
                         win._applied_history_seq == win._history_seq
                         and win._history_worker is None
@@ -566,7 +529,7 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
                 win.history_tab.cmb_status.setCurrentIndex(
                     win.history_tab.cmb_status.findData("failed")
                 )
-                self._pump_until(
+                pump_until(
                     lambda: (
                         win._applied_history_seq == win._history_seq
                         and win._history_worker is None
@@ -579,7 +542,7 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
                 win.history_tab.chk_date_filter.setChecked(True)
                 win.history_tab.date_filter_edit.setDate(QDate(2026, 11, 15))
                 win.history_tab._reset_page_and_emit()
-                self._pump_until(
+                pump_until(
                     lambda: (
                         win._applied_history_seq == win._history_seq
                         and win._history_worker is None
@@ -589,7 +552,7 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
 
                 # 5. Clear filters
                 win.history_tab.clear_filters()
-                self._pump_until(
+                pump_until(
                     lambda: (
                         win._applied_history_seq == win._history_seq
                         and win._history_worker is None
@@ -621,7 +584,9 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
         self,
     ) -> None:
         ps_stdout = '{"exists":true,"state":"Ready","enabled":true,"lastRun":null,"nextRun":null,"lastResult":0}'
-        backend = self._make_backend(schedule_inspector=None)
+        backend = make_test_backend(
+            base_dir=self.base, clock=self.clock, schedule_inspector=None
+        )
         thumb_path = _make_jpg(self.tdir / "thumb_tray.jpg")
 
         with (
@@ -634,7 +599,7 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
                 ),
             ) as mock_ps,
             patch.object(
-                stories, "media_probe", return_value=_probe_vertical_ok()
+                stories, "media_probe", return_value=probe_vertical_ok(duration="12.0")
             ) as mock_probe,
             patch.object(
                 stories, "make_thumbnail", return_value=thumb_path
@@ -646,9 +611,7 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
             tray.isVisible.return_value = True
             win.attach_tray(tray)
             win.show()
-            self._pump_until(
-                lambda: bool(win.snapshot) and win._snapshot_worker is None
-            )
+            pump_until(lambda: bool(win.snapshot) and win._snapshot_worker is None)
 
             # Clear media & scheduler caches to prove hidden poll executes ZERO ffprobe and ZERO powershell.exe
             clear_media_inspect_cache()
@@ -696,7 +659,7 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
             ):
                 seq_before = win._snapshot_seq
                 win._on_poll_timer()
-                self._pump_until(
+                pump_until(
                     lambda: (
                         win._applied_snapshot_seq > seq_before
                         and win._snapshot_worker is None
@@ -721,7 +684,7 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
             # Restoring window triggers full refresh (probes media and refreshes scheduler)
             seq_before_show = win._snapshot_seq
             win.show_and_focus()
-            self._pump_until(
+            pump_until(
                 lambda: (
                     win._applied_snapshot_seq > seq_before_show
                     and win._snapshot_worker is None
@@ -744,7 +707,9 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
         self.assertIs(icon1, icon2)
         self.assertIsNot(icon1, icon_paused)
 
-        backend = self._make_backend(
+        backend = make_test_backend(
+            base_dir=self.base,
+            clock=self.clock,
             schedule_inspector=lambda: {
                 "supported": True,
                 "task_name": "T",
@@ -757,12 +722,14 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
                 "timezone_mismatch": False,
                 "stale": False,
                 "error": None,
-            }
+            },
         )
         thumb_path = _make_jpg(self.tdir / "memo_thumb.jpg")
 
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(
+                stories, "media_probe", return_value=probe_vertical_ok(duration="12.0")
+            ),
             patch.object(stories, "make_thumbnail", return_value=thumb_path),
         ):
             win = MainWindow(backend, tray_available=True)
@@ -771,9 +738,7 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
             tray.isVisible.return_value = True
             win.attach_tray(tray)
             win.show()
-            self._pump_until(
-                lambda: bool(win.snapshot) and win._snapshot_worker is None
-            )
+            pump_until(lambda: bool(win.snapshot) and win._snapshot_worker is None)
 
             snap = dict(win.snapshot)
             # First explicit apply with thumb_path
@@ -957,7 +922,9 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
         self,
     ) -> None:
         ps_stdout = '{"exists":true,"state":"Ready","enabled":true,"lastRun":null,"nextRun":null,"lastResult":0}'
-        backend = self._make_backend(schedule_inspector=None)
+        backend = make_test_backend(
+            base_dir=self.base, clock=self.clock, schedule_inspector=None
+        )
         thumb_path = _make_jpg(self.tdir / "thumb_dedicated.jpg")
 
         with (
@@ -970,7 +937,7 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
                 ),
             ) as mock_ps,
             patch.object(
-                stories, "media_probe", return_value=_probe_vertical_ok()
+                stories, "media_probe", return_value=probe_vertical_ok(duration="12.0")
             ) as mock_probe,
             patch.object(
                 stories, "make_thumbnail", return_value=thumb_path
@@ -982,9 +949,7 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
             tray.isVisible.return_value = True
             win.attach_tray(tray)
             win.show()
-            self._pump_until(
-                lambda: bool(win.snapshot) and win._snapshot_worker is None
-            )
+            pump_until(lambda: bool(win.snapshot) and win._snapshot_worker is None)
 
             clear_media_inspect_cache()
             invalidate_windows_task_cache()
@@ -1068,7 +1033,7 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
             ):
                 seq_before = win._snapshot_seq
                 win._on_poll_timer()
-                self._pump_until(
+                pump_until(
                     lambda: (
                         win._applied_snapshot_seq > seq_before
                         and win._snapshot_worker is None
@@ -1119,7 +1084,7 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
             # Restoring window triggers full load_snapshot with setup_state, queue, history, and media checks
             seq_before_show = win._snapshot_seq
             win.show_and_focus()
-            self._pump_until(
+            pump_until(
                 lambda: (
                     win._applied_snapshot_seq > seq_before_show
                     and win._snapshot_worker is None
@@ -1183,15 +1148,15 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
         thumb_path = _make_jpg(self.tdir / "thumb_visible_steady.jpg")
 
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(
+                stories, "media_probe", return_value=probe_vertical_ok(duration="12.0")
+            ),
             patch.object(stories, "make_thumbnail", return_value=thumb_path),
         ):
             win = MainWindow(backend, tray_available=False)
             self.addCleanup(win.shutdown_workers)
             win.show()
-            self._pump_until(
-                lambda: bool(win.snapshot) and win._snapshot_worker is None
-            )
+            pump_until(lambda: bool(win.snapshot) and win._snapshot_worker is None)
             self.assertEqual(win.snapshot["setup_state"]["mp4_count"], 4)
             self.assertTrue(win.snapshot["next_candidate"]["file_exists"])
 
@@ -1256,7 +1221,7 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
             ):
                 seq_before = win._snapshot_seq
                 win._on_poll_timer()
-                self._pump_until(
+                pump_until(
                     lambda: (
                         win._applied_snapshot_seq > seq_before
                         and win._snapshot_worker is None
@@ -1278,7 +1243,9 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
             return real_scandir(path)
 
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(
+                stories, "media_probe", return_value=probe_vertical_ok(duration="12.0")
+            ),
             patch.object(stories, "make_thumbnail", return_value=None),
             patch.object(engine.os, "scandir", side_effect=tracked_scandir),
             patch.object(
@@ -1316,7 +1283,9 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
         with (
             patch.object(settings_store, "read_settings", side_effect=counted_read),
             patch.object(settings_store, "has_password", side_effect=counted_pwd),
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(
+                stories, "media_probe", return_value=probe_vertical_ok(duration="12.0")
+            ),
             patch.object(stories, "make_thumbnail", return_value=None),
         ):
             # Repeated calls reuse cache
@@ -1361,15 +1330,15 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
         thumb_path = _make_jpg(self.tdir / "thumb_lazy_history.jpg")
 
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(
+                stories, "media_probe", return_value=probe_vertical_ok(duration="12.0")
+            ),
             patch.object(stories, "make_thumbnail", return_value=thumb_path),
         ):
             win = MainWindow(backend, tray_available=False)
             self.addCleanup(win.shutdown_workers)
             win.show()
-            self._pump_until(
-                lambda: bool(win.snapshot) and win._snapshot_worker is None
-            )
+            pump_until(lambda: bool(win.snapshot) and win._snapshot_worker is None)
             self.assertIs(win.tabs.currentWidget(), win.next_tab)
             self.assertEqual(win.snapshot["history"]["total"], 15)
 
@@ -1398,7 +1367,7 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
             ):
                 seq_before = win._snapshot_seq
                 win._on_poll_timer()
-                self._pump_until(
+                pump_until(
                     lambda: (
                         win._applied_snapshot_seq > seq_before
                         and win._snapshot_worker is None
@@ -1409,7 +1378,7 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
             # Switching to History tab triggers refresh_history() and loads fresh rows
             hist_before = win._history_seq
             win.show_tab("history")
-            self._pump_until(
+            pump_until(
                 lambda: (
                     win._applied_history_seq > hist_before
                     and win._history_worker is None
@@ -1429,7 +1398,7 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
             ) as spy_snap:
                 seq_before_day = win._snapshot_seq
                 win._on_poll_timer()
-                self._pump_until(
+                pump_until(
                     lambda: (
                         win._applied_snapshot_seq > seq_before_day
                         and win._snapshot_worker is None
@@ -1594,7 +1563,11 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
                 return c
 
             with (
-                patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+                patch.object(
+                    stories,
+                    "media_probe",
+                    return_value=probe_vertical_ok(duration="12.0"),
+                ),
                 patch.object(stories, "make_thumbnail", return_value=None),
                 patch.object(os, "scandir", side_effect=counted_scandir),
                 patch.object(Path, "iterdir", counted_iterdir),
@@ -1703,19 +1676,21 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
         self.assertIsNone(qt._empty_card)
 
     def test_hidden_queue_tab_defers_updates_until_activated(self) -> None:
-        backend = self._make_backend()
+        backend = make_test_backend(
+            base_dir=self.base, clock=self.clock, schedule_inspector=None
+        )
         thumb_path = _make_jpg(self.tdir / "thumb.jpg")
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(
+                stories, "media_probe", return_value=probe_vertical_ok(duration="12.0")
+            ),
             patch.object(stories, "make_thumbnail", return_value=thumb_path),
         ):
             win = MainWindow(backend, tray_available=False)
             self.addCleanup(win.shutdown_workers)
             self.addCleanup(win.close)
             win.show()
-            self._pump_until(
-                lambda: bool(win.snapshot) and win._snapshot_worker is None
-            )
+            pump_until(lambda: bool(win.snapshot) and win._snapshot_worker is None)
 
             # Active tab is 'Próximo' (not 'Fila') -> initial load initialized queue; subsequent updates defer
             self.assertIs(win.tabs.currentWidget(), win.next_tab)
