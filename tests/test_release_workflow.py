@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 RELEASE_WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
 BUILD_SCRIPT = ROOT / "scripts" / "build_release.ps1"
 AGENTS_DOC = ROOT / "AGENTS.md"
@@ -43,6 +44,78 @@ def _extract_run_blocks(workflow_text: str) -> list[str]:
             blocks.append(rest)
             idx += 1
     return blocks
+
+
+def _extract_job_blocks(workflow_text: str) -> dict[str, list[str]]:
+    """Extract top-level job blocks under the workflow `jobs:` mapping."""
+    lines = workflow_text.splitlines()
+    jobs: dict[str, list[str]] = {}
+    in_jobs = False
+    job_indent: int | None = None
+    current_job: str | None = None
+
+    for line in lines:
+        stripped = line.strip()
+        if not in_jobs:
+            if re.match(r"^jobs:\s*(?:#.*)?$", line):
+                in_jobs = True
+            continue
+
+        if stripped == "" or stripped.startswith("#"):
+            if current_job is not None:
+                jobs[current_job].append(line)
+            continue
+
+        indent = len(line) - len(line.lstrip(" "))
+        if indent == 0:
+            break
+
+        if job_indent is None:
+            job_indent = indent
+
+        if indent == job_indent:
+            match = re.match(r"^\s*([A-Za-z0-9_-]+):\s*(?:#.*)?$", line)
+            if match:
+                current_job = match.group(1)
+                jobs[current_job] = []
+                continue
+
+        if current_job is not None:
+            jobs[current_job].append(line)
+
+    return jobs
+
+
+def _extract_job_timeout_minutes(job_lines: list[str]) -> int | None:
+    """Return the job-level `timeout-minutes` integer if present and valid."""
+    prop_indent: int | None = None
+    for line in job_lines:
+        stripped = line.strip()
+        if stripped == "" or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if prop_indent is None or indent < prop_indent:
+            prop_indent = indent
+
+    if prop_indent is None:
+        return None
+
+    for line in job_lines:
+        stripped = line.strip()
+        if stripped == "" or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent != prop_indent:
+            continue
+        match = re.match(r"^\s*timeout-minutes:\s*(.+?)\s*(?:#.*)?$", line)
+        if not match:
+            continue
+        raw_value = match.group(1).strip()
+        if re.fullmatch(r"-?[0-9]+", raw_value):
+            return int(raw_value)
+        return None
+
+    return None
 
 
 class ReleaseWorkflowTests(unittest.TestCase):
@@ -97,6 +170,35 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 block,
                 f"Found direct GitHub Actions expression interpolation inside run block:\n{block}",
             )
+
+    def test_ci_and_release_workflows_define_positive_job_timeouts(self) -> None:
+        expected_jobs = {
+            CI_WORKFLOW: {"quality-and-tests", "windows-build"},
+            RELEASE_WORKFLOW: {"quality-and-tests", "windows-build", "publish-release"},
+        }
+        for workflow_path, expected_names in expected_jobs.items():
+            text = workflow_path.read_text(encoding="utf-8")
+            job_blocks = _extract_job_blocks(text)
+            self.assertGreater(
+                len(job_blocks), 0, f"No jobs parsed from {workflow_path.name}"
+            )
+            self.assertTrue(
+                expected_names.issubset(job_blocks.keys()),
+                f"Expected jobs {sorted(expected_names)} in {workflow_path.name}, got {sorted(job_blocks.keys())}",
+            )
+            for job_name, job_lines in job_blocks.items():
+                timeout = _extract_job_timeout_minutes(job_lines)
+                self.assertIsInstance(
+                    timeout,
+                    int,
+                    f"Job '{job_name}' in {workflow_path.name} must define an integer timeout-minutes",
+                )
+                assert timeout is not None
+                self.assertGreater(
+                    timeout,
+                    0,
+                    f"Job '{job_name}' in {workflow_path.name} must define a positive timeout-minutes, got {timeout}",
+                )
 
     def test_build_release_script_derives_and_validates_version(self) -> None:
         script = BUILD_SCRIPT.read_text(encoding="utf-8")

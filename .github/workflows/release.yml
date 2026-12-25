@@ -21,6 +21,7 @@ concurrency:
 jobs:
   quality-and-tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -174,6 +175,7 @@ jobs:
       - quality-and-tests
       - windows-build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
       id-token: write
