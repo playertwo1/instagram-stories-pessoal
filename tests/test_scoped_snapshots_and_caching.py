@@ -34,8 +34,8 @@ from stories_app.scheduler_info import (
     update_task_time,
 )
 from stories_app.ui.app import AppBackend, MainWindow
+from stories_app.ui.diagnostics_tab import DiagnosticsTab
 from stories_app.ui.next_tab import NextTab
-from stories_app.ui.settings_tabs import DiagnosticsTab
 from stories_app.ui.theme import APP_QSS
 from stories_app.ui.widgets import clear_tray_icon_cache, create_tray_icon
 from tests._ui_helpers import make_test_backend, probe_vertical_ok, pump_until

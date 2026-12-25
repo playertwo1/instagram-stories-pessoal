@@ -27,16 +27,17 @@ import stories
 from stories_app import health, tools
 from stories_app.engine import Clock, set_pause_until
 from stories_app.ui.app import AppBackend, MainWindow
-from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
-from stories_app.ui.single_instance import SingleInstanceGuard
-from stories_app.ui.theme import APP_QSS, PALETTE
-from stories_app.ui.widgets import (
+from stories_app.ui.config_tab import ConfigTab
+from stories_app.ui.diagnostics_tab import DiagnosticsTab
+from stories_app.ui.dialogs import (
     ConfirmPublishDialog,
-    EmptyStateCard,
-    FramingDialog,
     PauseDialog,
     ResolveAttemptDialog,
 )
+from stories_app.ui.framing_dialog import FramingDialog
+from stories_app.ui.single_instance import SingleInstanceGuard
+from stories_app.ui.theme import APP_QSS, PALETTE
+from stories_app.ui.widgets import EmptyStateCard
 from tests._ui_helpers import make_synthetic_mp4, pump_until
 
 TZ = ZoneInfo("America/Sao_Paulo")

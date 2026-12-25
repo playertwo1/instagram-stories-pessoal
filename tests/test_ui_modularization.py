@@ -27,10 +27,11 @@ from stories_app.ui.app import (
     QMessageBox,
     run_gui,
 )
+from stories_app.ui.config_tab import ConfigTab
 from stories_app.ui.demo import create_demo_backend, schedule_demo
-from stories_app.ui.settings_tabs import ConfigTab, DiagnosticsTab
+from stories_app.ui.diagnostics_tab import DiagnosticsTab
+from stories_app.ui.dialogs import PauseDialog
 from stories_app.ui.theme import APP_QSS
-from stories_app.ui.widgets import PauseDialog
 from stories_app.ui.workers import CallableWorker, WorkerPool
 from tests._ui_helpers import pump_until
 
@@ -47,6 +48,7 @@ class UiModularizationTests(unittest.TestCase):
     def test_structural_invariants_and_reexports(self) -> None:
         app_path = UI_DIR / "app.py"
         app_src = app_path.read_text(encoding="utf-8")
+        widgets_src = (UI_DIR / "widgets.py").read_text(encoding="utf-8")
         config_src = (UI_DIR / "config_tab.py").read_text(encoding="utf-8")
         diag_src = (UI_DIR / "diagnostics_tab.py").read_text(encoding="utf-8")
 
@@ -57,7 +59,6 @@ class UiModularizationTests(unittest.TestCase):
             "dialogs.py": 400,
             "config_tab.py": 670,
             "diagnostics_tab.py": 620,
-            "settings_tabs.py": 30,
         }
         for filename, limit in line_caps.items():
             line_count = len(
@@ -73,6 +74,8 @@ class UiModularizationTests(unittest.TestCase):
         self.assertNotIn("_ObjectWorker", app_src)
         self.assertNotIn("__getattr__", app_src)
         self.assertNotIn("_TAB_ATTR_ALIASES", app_src)
+        self.assertNotIn("__getattr__", widgets_src)
+        self.assertNotIn("_COMPAT_REEXPORTS", widgets_src)
         self.assertNotRegex(app_src, r"config_tab\._")
         self.assertNotRegex(app_src, r"diag_tab\._")
 

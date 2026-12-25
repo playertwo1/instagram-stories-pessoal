@@ -24,14 +24,14 @@ from stories_app import health
 from stories_app.engine import Clock
 from stories_app.framing import FramedCopyResult
 from stories_app.ui.app import AppBackend, MainWindow
-from stories_app.ui.theme import APP_QSS, PALETTE
-from stories_app.ui.widgets import (
-    AsyncProgressBar,
+from stories_app.ui.dialogs import (
     ConfirmPublishDialog,
-    FramingDialog,
     PauseDialog,
     ResolveAttemptDialog,
 )
+from stories_app.ui.framing_dialog import FramingDialog
+from stories_app.ui.theme import APP_QSS, PALETTE
+from stories_app.ui.widgets import AsyncProgressBar
 from tests._ui_helpers import probe_vertical_ok, pump_until
 
 TZ = ZoneInfo("America/Sao_Paulo")

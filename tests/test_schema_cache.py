@@ -304,6 +304,70 @@ class SchemaCacheTests(unittest.TestCase):
             any(s.strip().upper().startswith("COMMIT") for s in history_statements)
         )
 
+    def test_user_version_1_database_migrates_to_v2_and_creates_videos_active_index(
+        self,
+    ) -> None:
+        # Cria banco já inicializado e simula estado da versão 1 (sem idx_videos_active_id).
+        init_conn = stories.database(self.db_path)
+        try:
+            init_conn.execute("DROP INDEX IF EXISTS idx_videos_active_id")
+            init_conn.execute("PRAGMA user_version = 1")
+            init_conn.commit()
+        finally:
+            init_conn.close()
+        clear_schema_cache()
+
+        migrated = stories.database(self.db_path)
+        try:
+            self.assertEqual(SCHEMA_VERSION, 2)
+            self.assertEqual(
+                migrated.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION
+            )
+            indexes = {
+                row["name"]
+                for row in migrated.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'videos'"
+                ).fetchall()
+            }
+            self.assertIn("idx_videos_active_id", indexes)
+        finally:
+            migrated.close()
+
+    def test_explain_query_plan_uses_covering_index_idx_videos_active_id(self) -> None:
+        conn = stories.database(self.db_path)
+        try:
+            queries = {
+                "sync_skip_subquery": (
+                    "UPDATE cycle_items SET status='skipped' "
+                    "WHERE cycle_id=1 AND status='pending' AND video_id IN "
+                    "(SELECT id FROM videos WHERE active=0)"
+                ),
+                "ensure_cycle_active_videos": (
+                    "SELECT id FROM videos WHERE active=1 ORDER BY id"
+                ),
+                "dashboard_fingerprint_active_videos": (
+                    "SELECT "
+                    "(SELECT COUNT(*) FROM videos WHERE active = 1) AS active_video_count, "
+                    "(SELECT MAX(id) FROM videos WHERE active = 1) AS max_active_video_id, "
+                    "(SELECT SUM(id) FROM videos WHERE active = 1) AS sum_active_video_id"
+                ),
+            }
+            for label, sql in queries.items():
+                details = [
+                    str(row["detail"])
+                    for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}").fetchall()
+                ]
+                self.assertTrue(
+                    any("COVERING INDEX idx_videos_active_id" in d for d in details),
+                    f"{label} did not use COVERING INDEX idx_videos_active_id: {details}",
+                )
+                self.assertFalse(
+                    any("SCAN videos" in d for d in details),
+                    f"{label} performed a full table scan on videos: {details}",
+                )
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

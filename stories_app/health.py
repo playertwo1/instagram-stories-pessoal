@@ -7,10 +7,12 @@ Nada aqui publica, sincroniza ou altera arquivos de mídia.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -43,6 +45,23 @@ _TOOL_LABELS: dict[str, str] = {
     "ffprobe": "Leitor de vídeo",
     "rclone": "Conector do Google Drive",
 }
+
+_REQUIRED_PACKAGES: tuple[str, ...] = (
+    "dotenv",
+    "filelock",
+    "instagrapi",
+    "keyring",
+    "tzdata",
+)
+
+
+def _has_package(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except ImportError:
+        return False
+    except ValueError:
+        return sys.modules.get(name) is not None
 
 
 def _r(
@@ -178,17 +197,17 @@ def run_offline_checks(
                 )
             )
 
-    try:
-        import dotenv  # noqa: F401
-        import filelock  # noqa: F401
-        import instagrapi  # noqa: F401
-        import keyring  # noqa: F401
-        import tzdata  # noqa: F401
-
+    missing_deps = [pkg for pkg in _REQUIRED_PACKAGES if not _has_package(pkg)]
+    if not missing_deps:
         res.append(
             CheckResult("deps", "Componentes internos do aplicativo", OK, "Presentes.")
         )
-    except ImportError as exc:
+    else:
+        missing_detail = (
+            f"No module named '{missing_deps[0]}'"
+            if len(missing_deps) == 1
+            else f"No module named: {', '.join(missing_deps)}"
+        )
         res.append(
             CheckResult(
                 "deps",
@@ -196,7 +215,10 @@ def run_offline_checks(
                 FAIL,
                 "Faltam componentes necessários para o aplicativo funcionar.",
                 "Reinstale pelo pacote oficial do aplicativo.",
-                technical_detail=f"{sanitize_text(str(exc))}\nComando técnico: pip install -r requirements.txt",
+                technical_detail=(
+                    f"{sanitize_text(missing_detail)}\n"
+                    "Comando técnico: pip install -r requirements.txt"
+                ),
             )
         )
 

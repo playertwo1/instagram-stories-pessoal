@@ -18,8 +18,8 @@ from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 import stories
 from stories_app.engine import Clock, get_dashboard_snapshot, publish_confirmed
 from stories_app.ui.app import MainWindow
+from stories_app.ui.dialogs import ConfirmPublishDialog, ResolveAttemptDialog
 from stories_app.ui.theme import APP_QSS
-from stories_app.ui.widgets import ConfirmPublishDialog, ResolveAttemptDialog
 from tests._ui_helpers import make_test_backend, probe_vertical_ok, pump_until
 
 TZ = ZoneInfo("America/Sao_Paulo")
