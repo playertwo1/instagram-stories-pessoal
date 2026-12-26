@@ -7,6 +7,7 @@ import json
 import os
 import stat
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -395,6 +396,7 @@ def _run_ffmpeg_thumbnail_cancellable(
         if proc.stderr is not None:
             proc.stderr.close()
     if proc.returncode != 0:
+        dest.unlink(missing_ok=True)
         raise RuntimeError("Erro ao preparar thumbnail: " + (stderr or "")[-500:])
 
 
@@ -408,6 +410,15 @@ def make_thumbnail(
     cfg = config or get_runtime_config()
     dest = output_path or cfg.thumb_path
     dest.parent.mkdir(parents=True, exist_ok=True)
+    suffix = dest.suffix or ".jpg"
+    tmp_fd = tempfile.NamedTemporaryFile(
+        dir=dest.parent,
+        prefix=".thumb_",
+        suffix=suffix,
+        delete=False,
+    )
+    tmp_path = Path(tmp_fd.name)
+    tmp_fd.close()
     cmd = [
         "ffmpeg",
         "-hide_banner",
@@ -418,25 +429,31 @@ def make_thumbnail(
         str(path),
         "-frames:v",
         "1",
-        str(dest),
+        str(tmp_path),
     ]
     try:
-        if cancel_event is not None:
-            _run_ffmpeg_thumbnail_cancellable(cmd, dest, cancel_event)
-        else:
-            subprocess.run(
-                cmd,
-                check=True,
-                capture_output=True,
-                text=True,
-                timeout=90,
-            )
-    except FileNotFoundError as exc:
-        raise RuntimeError(
-            "FFmpeg não encontrado. Instale FFmpeg e adicione ao PATH."
-        ) from exc
-    except subprocess.CalledProcessError as exc:
-        raise RuntimeError("Erro ao preparar thumbnail: " + exc.stderr[-500:]) from exc
-    if not dest.exists() or dest.stat().st_size == 0:
-        raise RuntimeError("Não foi possível extrair um quadro do vídeo.")
+        try:
+            if cancel_event is not None:
+                _run_ffmpeg_thumbnail_cancellable(cmd, tmp_path, cancel_event)
+            else:
+                subprocess.run(
+                    cmd,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                )
+        except FileNotFoundError as exc:
+            raise RuntimeError(
+                "FFmpeg não encontrado. Instale FFmpeg e adicione ao PATH."
+            ) from exc
+        except subprocess.CalledProcessError as exc:
+            raise RuntimeError(
+                "Erro ao preparar thumbnail: " + exc.stderr[-500:]
+            ) from exc
+        if not tmp_path.is_file() or tmp_path.stat().st_size == 0:
+            raise RuntimeError("Não foi possível extrair um quadro do vídeo.")
+        os.replace(tmp_path, dest)
+    finally:
+        tmp_path.unlink(missing_ok=True)
     return dest

@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import health
+from .shell_widgets import ActionErrorBanner
 from .theme import PALETTE
 from .widgets import AsyncProgressBar
 
@@ -208,26 +209,9 @@ def build_status_and_action_bars(tab: ConfigTab) -> tuple[QWidget, QFrame]:
     tab.lbl_feedback.setVisible(False)
     status_lay.addWidget(tab.lbl_feedback)
 
-    tab.error_banner = QFrame()
-    tab.error_banner.setObjectName("CardAlt")
-    tab.error_banner.setStyleSheet(
-        f"QFrame#CardAlt {{ background-color: {PALETTE['danger_bg']}; "
-        f"border: 1px solid {PALETTE['danger']}; border-radius: 10px; }}"
-    )
-    err_lay = QHBoxLayout(tab.error_banner)
-    err_lay.setContentsMargins(14, 10, 14, 10)
-    err_lay.setSpacing(10)
-    tab.lbl_error = QLabel("")
-    tab.lbl_error.setWordWrap(True)
-    tab.lbl_error.setStyleSheet(f"color: {PALETTE['danger']}; font-weight: 600;")
-    tab.lbl_error.setVisible(False)
-    tab.btn_retry_load = QPushButton("Tentar novamente")
-    tab.btn_retry_load.setAccessibleName("Tentar carregar configuração novamente")
-    tab.btn_retry_load.setVisible(False)
-    tab.btn_retry_load.clicked.connect(tab.load)
-    err_lay.addWidget(tab.lbl_error, 1)
-    err_lay.addWidget(tab.btn_retry_load)
-    tab.error_banner.setVisible(False)
+    tab.error_banner = ActionErrorBanner()
+    tab.lbl_error = tab.error_banner.lbl_message
+    tab.btn_retry_load = tab.error_banner.btn_action
     status_lay.addWidget(tab.error_banner)
 
     action_bar = QFrame()
@@ -311,3 +295,15 @@ def confirm_revert_config(
     box.setEscapeButton(keep_btn)
     box.exec()
     return box.clickedButton() is discard_btn
+
+
+def format_schedule_error_message(
+    base_msg: str, detail: str, new_time: str, *, pwd_error: str = ""
+) -> str:
+    prefix = (
+        "Configuração salva, mas a senha não foi guardada." if pwd_error else base_msg
+    )
+    return (
+        f"{prefix} Não consegui mudar o horário da tarefa agendada ({detail}). "
+        f"Use Tentar atualizar horário ou Ativar agendamento para atualizar para {new_time}."
+    )

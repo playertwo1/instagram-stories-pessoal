@@ -162,16 +162,26 @@ class ActionBanner(QFrame):
     dismissed = Signal()
 
     def __init__(
-        self, parent: QWidget | None = None, *, dismissible: bool = False
+        self,
+        parent: QWidget | None = None,
+        *,
+        dismissible: bool = False,
+        auto_hide_on_action: bool = False,
+        dismiss_accessible_name: str = "Fechar aviso",
     ) -> None:
         super().__init__(parent)
         self.setObjectName("CardAlt")
         self._on_action: Callable[[], object] | None = None
         self._on_secondary: Callable[[], object] | None = None
         self._dismissible = dismissible
+        self._auto_hide_on_action = auto_hide_on_action
 
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(14, 10, 14, 10)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(14, 10, 14, 10)
+        outer.setSpacing(0)
+
+        lay = QHBoxLayout()
+        lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(12)
 
         self.lbl_message = QLabel("")
@@ -185,7 +195,7 @@ class ActionBanner(QFrame):
         self.btn_action.setObjectName("PrimaryButton")
         self.btn_action.setVisible(False)
         self.btn_dismiss = QPushButton("✕")
-        self.btn_dismiss.setAccessibleName("Fechar aviso")
+        self.btn_dismiss.setAccessibleName(dismiss_accessible_name)
         self.btn_dismiss.setFixedSize(28, 28)
         self.btn_dismiss.setStyleSheet(
             f"QPushButton {{ background: transparent; color: {PALETTE['text_secondary']}; "
@@ -199,6 +209,11 @@ class ActionBanner(QFrame):
         lay.addWidget(self.btn_secondary)
         lay.addWidget(self.btn_action)
         lay.addWidget(self.btn_dismiss)
+        outer.addLayout(lay)
+
+        self._details_slot = QVBoxLayout()
+        self._details_slot.setContentsMargins(0, 0, 0, 0)
+        outer.addLayout(self._details_slot)
 
         self.btn_secondary.clicked.connect(self._handle_secondary)
         self.btn_action.clicked.connect(self._handle_action)
@@ -236,6 +251,7 @@ class ActionBanner(QFrame):
             self.setStyleSheet("")
         self.lbl_message.setStyleSheet(f"color: {fg}; font-weight: 600;")
         self.lbl_message.setText(text)
+        self.lbl_message.setVisible(True)
         self._on_action = on_action
         self._on_secondary = on_secondary
         self.btn_secondary.setVisible(bool(secondary_text and on_secondary is not None))
@@ -250,19 +266,30 @@ class ActionBanner(QFrame):
     def hide_banner(self) -> None:
         self._on_action = self._on_secondary = None
         self.lbl_message.setText("")
+        self.lbl_message.setVisible(False)
         self.btn_secondary.setVisible(False)
         self.btn_action.setVisible(False)
         self.btn_dismiss.setVisible(False)
         self.setStyleSheet("")
         self.setVisible(False)
 
+    def set_actions_enabled(self, enabled: bool) -> None:
+        self.btn_action.setEnabled(enabled)
+        self.btn_secondary.setEnabled(enabled)
+
     def _handle_secondary(self) -> None:
-        if self._on_secondary is not None:
-            self._on_secondary()
+        cb = self._on_secondary
+        if self._auto_hide_on_action:
+            self.hide_banner()
+        if cb is not None:
+            cb()
 
     def _handle_action(self) -> None:
-        if self._on_action is not None:
-            self._on_action()
+        cb = self._on_action
+        if self._auto_hide_on_action:
+            self.hide_banner()
+        if cb is not None:
+            cb()
 
     def _handle_dismiss(self) -> None:
         self.hide_banner()

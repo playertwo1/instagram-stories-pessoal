@@ -24,7 +24,7 @@ DEFAULT_TASK_CACHE_TTL_SECONDS = 300.0
 _HHMM_RE = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 
 _TASK_CACHE_LOCK = threading.Lock()
-_TASK_CACHE: dict[tuple[str, str], tuple[float, dict]] = {}
+_TASK_CACHE: dict[tuple[str, str, str], tuple[float, dict]] = {}
 
 
 def build_schedule_status(
@@ -40,10 +40,12 @@ def build_schedule_status(
     timezone_mismatch: bool = False,
     system_timezone: str | None = None,
     expected_timezone: str | None = None,
+    scheduled_time: str | None = None,
+    time_mismatch: bool = False,
     stale: bool = False,
     error: str | None = None,
 ) -> dict:
-    """Monta o dicionário canônico de 13 chaves do estado da tarefa agendada."""
+    """Monta o dicionário canônico de 15 chaves do estado da tarefa agendada."""
     return {
         "supported": supported,
         "task_name": task_name,
@@ -56,6 +58,8 @@ def build_schedule_status(
         "timezone_mismatch": timezone_mismatch,
         "system_timezone": system_timezone,
         "expected_timezone": expected_timezone,
+        "scheduled_time": scheduled_time,
+        "time_mismatch": time_mismatch,
         "stale": stale,
         "error": error,
     }
@@ -84,16 +88,28 @@ def _to_iso_or_none(value: object) -> str | None:
     return text
 
 
+def _normalize_hhmm(value: object) -> str | None:
+    if not value:
+        return None
+    text = str(value).strip()
+    if _HHMM_RE.fullmatch(text):
+        return text
+    match = _HHMM_RE.search(text)
+    return match.group(0) if match is not None else None
+
+
 def inspect_windows_task(
     task_name: str = TASK_NAME,
     expected_timezone: str = "America/Sao_Paulo",
     *,
+    expected_post_time: str | None = None,
     use_cache: bool = True,
     max_age_seconds: float = DEFAULT_TASK_CACHE_TTL_SECONDS,
     allow_subprocess: bool = True,
 ) -> dict:
     """Consulta somente leitura da tarefa agendada no Windows. Nunca cria nem altera tarefas."""
-    cache_key = (task_name, expected_timezone)
+    norm_expected_time = _normalize_hhmm(expected_post_time)
+    cache_key = (task_name, expected_timezone, norm_expected_time or "")
     now_mono = time.monotonic()
     if use_cache:
         with _TASK_CACHE_LOCK:
@@ -128,13 +144,16 @@ def inspect_windows_task(
         f"$t = Get-ScheduledTask -TaskName '{task_name}' -ErrorAction SilentlyContinue; "
         "if (-not $t) { @{ exists = $false } | ConvertTo-Json -Compress; exit 0 }; "
         "$i = Get-ScheduledTaskInfo -TaskName $t.TaskName -ErrorAction SilentlyContinue; "
+        "$tr = @($t.Triggers) | Where-Object { $_.StartBoundary } | Select-Object -First 1; "
+        "$st = if ($tr -and $tr.StartBoundary) { try { ([datetime]$tr.StartBoundary).ToString('HH:mm') } catch { $null } } else { $null }; "
         "@{ "
         "exists = $true; "
         "state = [string]$t.State; "
         "enabled = [bool]$t.Settings.Enabled; "
         "lastRun = if ($i -and $i.LastRunTime -and $i.LastRunTime.Year -gt 1999) { $i.LastRunTime.ToString('o') } else { $null }; "
         "nextRun = if ($i -and $i.NextRunTime -and $i.NextRunTime.Year -gt 1999) { $i.NextRunTime.ToString('o') } else { $null }; "
-        "lastResult = if ($i) { [int]$i.LastTaskResult } else { $null } "
+        "lastResult = if ($i) { [int]$i.LastTaskResult } else { $null }; "
+        "scheduledTime = $st "
         "} | ConvertTo-Json -Compress"
     )
     try:
@@ -166,6 +185,14 @@ def inspect_windows_task(
             or ("Disabled" if exists and not data.get("enabled") else "Missing")
         )
         enabled = bool(data.get("enabled")) and state.lower() != "disabled"
+        scheduled_time = _normalize_hhmm(data.get("scheduledTime")) if exists else None
+        time_mismatch = bool(
+            exists
+            and enabled
+            and norm_expected_time
+            and scheduled_time
+            and scheduled_time != norm_expected_time
+        )
         result = build_schedule_status(
             supported=True,
             task_name=task_name,
@@ -178,6 +205,8 @@ def inspect_windows_task(
             timezone_mismatch=tz_info["mismatch"],
             system_timezone=tz_info["system_timezone"],
             expected_timezone=expected_timezone,
+            scheduled_time=scheduled_time,
+            time_mismatch=time_mismatch,
             stale=False,
         )
         with _TASK_CACHE_LOCK:

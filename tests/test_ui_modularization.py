@@ -59,6 +59,10 @@ class UiModularizationTests(unittest.TestCase):
             "dialogs.py": 400,
             "config_tab.py": 670,
             "diagnostics_tab.py": 620,
+            "actions.py": 200,
+            "framing_actions.py": 350,
+            "workflow_actions.py": 350,
+            "desktop_actions.py": 350,
         }
         for filename, limit in line_caps.items():
             line_count = len(

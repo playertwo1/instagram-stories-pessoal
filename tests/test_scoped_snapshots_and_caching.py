@@ -240,6 +240,8 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
             "timezone_mismatch",
             "system_timezone",
             "expected_timezone",
+            "scheduled_time",
+            "time_mismatch",
             "stale",
             "error",
         }

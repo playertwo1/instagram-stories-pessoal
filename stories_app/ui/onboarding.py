@@ -224,6 +224,17 @@ class OnboardingChecklistWidget(QWidget):
         if not sched.get("supported", True):
             sched_done = True
             sched_detail = "Agendamento automático disponível apenas no Windows."
+        elif (
+            sched.get("exists") and sched.get("enabled") and sched.get("time_mismatch")
+        ):
+            sched_done = False
+            sched_time = sched.get("scheduled_time")
+            if sched_time:
+                sched_detail = f"Agendamento do Windows está às {sched_time}, diferente de {post_time}."
+            else:
+                sched_detail = (
+                    f"Horário da tarefa do Windows difere do configurado ({post_time})."
+                )
         elif sched.get("exists") and sched.get("enabled"):
             sched_done = True
             sched_detail = f"Agendamento diário ativo ({post_time})."
