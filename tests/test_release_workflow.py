@@ -143,7 +143,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("contents: write", publish_section)
         self.assertIn("id-token: write", publish_section)
         self.assertIn("attestations: write", publish_section)
-        self.assertIn("uses: actions/attest-build-provenance@v2", publish_section)
+        self.assertIn("uses: actions/attest-build-provenance@v4", publish_section)
         self.assertIn("release_dist/StoriesPessoal.exe", publish_section)
         self.assertIn("release_dist/StoriesPessoal-CLI.exe", publish_section)
         self.assertIn(
