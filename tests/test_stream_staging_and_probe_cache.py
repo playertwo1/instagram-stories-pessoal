@@ -28,43 +28,9 @@ from stories_app.core.queries import copy_and_sha256, database, sha256_file
 from stories_app.core.sync import sync_files
 from stories_app.engine import Clock, get_dashboard_snapshot, publish_confirmed
 from stories_app.engine import operations as engine_operations
+from stories_app.ui.demo import make_synthetic_mp4
 
 TZ = ZoneInfo("America/Sao_Paulo")
-
-
-def _gen_mp4(path: Path, width: int, height: int, duration: float = 2.0) -> Path:
-    cmd = [
-        "ffmpeg",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-y",
-        "-f",
-        "lavfi",
-        "-i",
-        f"color=c=#3a2d4c:s={width}x{height}:d={duration}:r=24",
-        "-f",
-        "lavfi",
-        "-i",
-        "anullsrc=r=44100:cl=stereo",
-        "-t",
-        str(duration),
-        "-c:v",
-        "libx264",
-        "-preset",
-        "ultrafast",
-        "-pix_fmt",
-        "yuv420p",
-        "-c:a",
-        "aac",
-        "-movflags",
-        "+faststart",
-        str(path),
-    ]
-    res = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=30)
-    if res.returncode != 0:
-        raise RuntimeError(f"ffmpeg falhou: {res.stderr}")
-    return path
 
 
 def _probe_ok() -> dict:
@@ -132,7 +98,16 @@ class StreamStagingAndProbeCacheTests(unittest.TestCase):
     def test_unframed_manual_publish_uses_single_pass_staging_and_cleans_temp_files(
         self,
     ) -> None:
-        clip = _gen_mp4(self.vdir / "vertical.mp4", 1080, 1920)
+        clip = make_synthetic_mp4(
+            self.vdir / "vertical.mp4",
+            1080,
+            1920,
+            duration=2.0,
+            fps=24,
+            preset="ultrafast",
+            faststart=True,
+            strict=True,
+        )
         stories.sync_files(self.conn, self.vdir)
         with self.conn:
             stories.ensure_cycle(self.conn)
@@ -270,7 +245,16 @@ class StreamStagingAndProbeCacheTests(unittest.TestCase):
     def test_framed_manual_publish_probes_framed_copy_once_and_skips_unchanged_source_rehash(
         self,
     ) -> None:
-        horiz = _gen_mp4(self.vdir / "horiz.mp4", 640, 360)
+        horiz = make_synthetic_mp4(
+            self.vdir / "horiz.mp4",
+            640,
+            360,
+            duration=2.0,
+            fps=24,
+            preset="ultrafast",
+            faststart=True,
+            strict=True,
+        )
         stories.sync_files(self.conn, self.vdir)
         with self.conn:
             stories.ensure_cycle(self.conn)
@@ -360,7 +344,16 @@ class StreamStagingAndProbeCacheTests(unittest.TestCase):
     def test_framed_source_rehashes_when_stat_missing_or_changed_and_render_detects_source_mutation(
         self,
     ) -> None:
-        horiz = _gen_mp4(self.vdir / "horiz_stat.mp4", 640, 360)
+        horiz = make_synthetic_mp4(
+            self.vdir / "horiz_stat.mp4",
+            640,
+            360,
+            duration=2.0,
+            fps=24,
+            preset="ultrafast",
+            faststart=True,
+            strict=True,
+        )
         stories.sync_files(self.conn, self.vdir)
         with self.conn:
             stories.ensure_cycle(self.conn)
@@ -413,7 +406,16 @@ class StreamStagingAndProbeCacheTests(unittest.TestCase):
         self.assertEqual(spy_eng_sha.call_count, 1)
 
         # 2. render_framed_copy detects source mutation during FFmpeg and discards output
-        horiz2 = _gen_mp4(self.vdir / "horiz_mutate.mp4", 640, 360)
+        horiz2 = make_synthetic_mp4(
+            self.vdir / "horiz_mutate.mp4",
+            640,
+            360,
+            duration=2.0,
+            fps=24,
+            preset="ultrafast",
+            faststart=True,
+            strict=True,
+        )
         orig_sha2 = sha256_file(horiz2)
         orig_popen = subprocess.Popen
 
@@ -446,7 +448,16 @@ class StreamStagingAndProbeCacheTests(unittest.TestCase):
             )
 
     def test_scheduled_cli_publish_single_pass_and_custom_sha256_override(self) -> None:
-        clip = _gen_mp4(self.vdir / "sched.mp4", 1080, 1920)
+        clip = make_synthetic_mp4(
+            self.vdir / "sched.mp4",
+            1080,
+            1920,
+            duration=2.0,
+            fps=24,
+            preset="ultrafast",
+            faststart=True,
+            strict=True,
+        )
         stories.sync_files(self.conn, self.vdir)
         with self.conn:
             stories.ensure_cycle(self.conn)
@@ -528,7 +539,16 @@ class StreamStagingAndProbeCacheTests(unittest.TestCase):
     def test_shared_raw_probe_cache_reuse_invalidation_defensive_copy_and_custom_bypass(
         self,
     ) -> None:
-        clip = _gen_mp4(self.vdir / "probe_cache.mp4", 1080, 1920)
+        clip = make_synthetic_mp4(
+            self.vdir / "probe_cache.mp4",
+            1080,
+            1920,
+            duration=2.0,
+            fps=24,
+            preset="ultrafast",
+            faststart=True,
+            strict=True,
+        )
         orig_subproc_run = core_media.subprocess.run
         ffprobe_count = 0
 

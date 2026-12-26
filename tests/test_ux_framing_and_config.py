@@ -10,7 +10,6 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from PySide6.QtGui import QImage, QPixmap
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 import stories
@@ -18,10 +17,10 @@ from stories_app import health
 from stories_app.engine import Clock
 from stories_app.framing import FramedCopyResult
 from stories_app.ui.app import MainWindow
-from stories_app.ui.backend import AppBackend
 from stories_app.ui.config_tab import ConfigTab
 from stories_app.ui.framing_dialog import FramingDialog
 from stories_app.ui.next_tab import NextTab
+from tests._ui_helpers import make_test_backend, pump_until
 
 
 def _probe_horiz() -> dict:
@@ -91,17 +90,7 @@ class UxFramingAndConfigTests(unittest.TestCase):
         self.app.processEvents()
         self.tmp.cleanup()
 
-    def _pump_until(self, cond, timeout_ms: int = 4000) -> None:
-        elapsed = 0
-        while elapsed < timeout_ms:
-            self.app.processEvents()
-            if cond():
-                return
-            QTest.qWait(20)
-            elapsed += 20
-        self.fail("Timeout waiting for UI condition")
-
-    def _make_backend(self, *, open_video_fn=None) -> AppBackend:
+    def _make_health_service(self) -> health.HealthService:
         vault: dict[tuple[str, str], str] = {
             ("InstagramStoriesPessoal", "conta_demo"): "segredo"
         }
@@ -130,23 +119,7 @@ class UxFramingAndConfigTests(unittest.TestCase):
                 "DRIVE_REMOTE": "",
             }
         )
-        return AppBackend(
-            db_path=self.db_path,
-            video_dir=self.vdir,
-            work_dir=self.wdir,
-            thumb_dir=self.tdir,
-            session_path=self.session_path,
-            health_service=svc,
-            clock=self.clock,
-            drive_sync_fn=lambda: None,
-            open_video_fn=open_video_fn,
-            schedule_inspector=lambda: {
-                "supported": True,
-                "exists": True,
-                "enabled": True,
-                "last_result": 0,
-            },
-        )
+        return svc
 
     def test_framing_dialog_hydration_labels_close_guard_and_missing_preview(
         self,
@@ -242,13 +215,30 @@ class UxFramingAndConfigTests(unittest.TestCase):
         dlg_err.rb_fill.setChecked(True)
         self.assertFalse(dlg_err.offset_slider.isEnabled())
         dlg_err.btn_reload_preview.click()
-        self._pump_until(lambda: dlg_err.offset_slider.isEnabled())
+        pump_until(lambda: dlg_err.offset_slider.isEnabled())
         self.assertTrue(dlg_err.offset_slider.isEnabled())
         self.assertFalse(dlg_err.btn_reload_preview.isVisible())
 
     def test_playback_error_handling_and_revert_framed_copy_with_cleanup(self) -> None:
         # _default_open_video raises RuntimeError when openUrl returns False
-        probe_backend = self._make_backend()
+        probe_backend = make_test_backend(
+            db_path=self.db_path,
+            video_dir=self.vdir,
+            work_dir=self.wdir,
+            thumb_dir=self.tdir,
+            session_path=self.session_path,
+            health_service=self._make_health_service(),
+            clock=self.clock,
+            uploader=None,
+            startup_toggle_fn=None,
+            is_demo=False,
+            schedule_inspector=lambda: {
+                "supported": True,
+                "exists": True,
+                "enabled": True,
+                "last_result": 0,
+            },
+        )
         with (
             patch("stories_app.ui.backend.os.name", "posix"),
             patch(
@@ -293,10 +283,26 @@ class UxFramingAndConfigTests(unittest.TestCase):
 
         # NextTab discard framed copy + cleanup + _open_local_video error handling
         thumb = _make_jpg(self.tdir / "t.jpg")
-        backend = self._make_backend(
+        backend = make_test_backend(
+            db_path=self.db_path,
+            video_dir=self.vdir,
+            work_dir=self.wdir,
+            thumb_dir=self.tdir,
+            session_path=self.session_path,
+            health_service=self._make_health_service(),
+            clock=self.clock,
+            uploader=None,
+            startup_toggle_fn=None,
+            is_demo=False,
+            schedule_inspector=lambda: {
+                "supported": True,
+                "exists": True,
+                "enabled": True,
+                "last_result": 0,
+            },
             open_video_fn=lambda _p: (_ for _ in ()).throw(
                 RuntimeError("player falhou")
-            )
+            ),
         )
         with (
             patch.object(stories, "media_probe", return_value=_probe_horiz()),
@@ -309,7 +315,7 @@ class UxFramingAndConfigTests(unittest.TestCase):
             self.addCleanup(win.shutdown_workers)
             self.addCleanup(win.close)
             win.show()
-            self._pump_until(lambda: bool(win.snapshot))
+            pump_until(lambda: bool(win.snapshot))
 
             # Launcher error shows inline action_error_banner
             with patch.object(QMessageBox, "warning") as warn_mock:
@@ -325,7 +331,6 @@ class UxFramingAndConfigTests(unittest.TestCase):
             win.framed_thumb = QPixmap(thumb)
             win._update_next_tab(win.snapshot)
             self.assertTrue(win.next_tab.btn_discard_framed.isVisible())
-
             # Cancelar ("Manter cópia 9:16") preserva a cópia enquadrada
             with patch.object(QMessageBox, "exec", return_value=0):
                 win.next_tab.btn_discard_framed.click()
@@ -343,7 +348,7 @@ class UxFramingAndConfigTests(unittest.TestCase):
 
             with patch.object(QMessageBox, "exec", _click_discard):
                 win.next_tab.btn_discard_framed.click()
-            self._pump_until(lambda: not win._framing_busy and cleanup_mock.called)
+            pump_until(lambda: not win._framing_busy and cleanup_mock.called)
             self.assertIsNone(win.active_framed_copy)
             self.assertFalse(win.next_tab.btn_discard_framed.isVisible())
 
@@ -353,7 +358,7 @@ class UxFramingAndConfigTests(unittest.TestCase):
                 FramingDialog, "exec", return_value=int(QDialog.DialogCode.Rejected)
             ):
                 win._open_framing_dialog()
-            self._pump_until(lambda: not win._framing_busy and cleanup_mock.called)
+            pump_until(lambda: not win._framing_busy and cleanup_mock.called)
 
     def test_thumbnail_failure_recovery_and_no_unframed_fallback_when_framed_active(
         self,
@@ -396,7 +401,24 @@ class UxFramingAndConfigTests(unittest.TestCase):
             "next_badge": {"label": "Ajuste", "tone": "warning"},
             "pause": {"active": False},
         }
-        backend = self._make_backend()
+        backend = make_test_backend(
+            db_path=self.db_path,
+            video_dir=self.vdir,
+            work_dir=self.wdir,
+            thumb_dir=self.tdir,
+            session_path=self.session_path,
+            health_service=self._make_health_service(),
+            clock=self.clock,
+            uploader=None,
+            startup_toggle_fn=None,
+            is_demo=False,
+            schedule_inspector=lambda: {
+                "supported": True,
+                "exists": True,
+                "enabled": True,
+                "last_result": 0,
+            },
+        )
         nt.update_view(
             snap,
             backend=backend,
@@ -428,7 +450,24 @@ class UxFramingAndConfigTests(unittest.TestCase):
         self,
     ) -> None:
         # Initial load failure keeps inputs locked, shows error banner + retry, and unlocks on retry
-        backend = self._make_backend()
+        backend = make_test_backend(
+            db_path=self.db_path,
+            video_dir=self.vdir,
+            work_dir=self.wdir,
+            thumb_dir=self.tdir,
+            session_path=self.session_path,
+            health_service=self._make_health_service(),
+            clock=self.clock,
+            uploader=None,
+            startup_toggle_fn=None,
+            is_demo=False,
+            schedule_inspector=lambda: {
+                "supported": True,
+                "exists": True,
+                "enabled": True,
+                "last_result": 0,
+            },
+        )
         with patch.object(
             backend.health_service,
             "settings",
@@ -462,7 +501,7 @@ class UxFramingAndConfigTests(unittest.TestCase):
             win = MainWindow(backend, tray_available=False)
             self.addCleanup(win.shutdown_workers)
             win.show()
-            self._pump_until(
+            pump_until(
                 lambda: bool(win.snapshot) and win.config_tab.ed_user.isEnabled()
             )
 
@@ -514,7 +553,24 @@ class UxFramingAndConfigTests(unittest.TestCase):
     def test_config_tab_sticky_status_and_error_banner_outside_scroll_at_min_size(
         self,
     ) -> None:
-        backend = self._make_backend()
+        backend = make_test_backend(
+            db_path=self.db_path,
+            video_dir=self.vdir,
+            work_dir=self.wdir,
+            thumb_dir=self.tdir,
+            session_path=self.session_path,
+            health_service=self._make_health_service(),
+            clock=self.clock,
+            uploader=None,
+            startup_toggle_fn=None,
+            is_demo=False,
+            schedule_inspector=lambda: {
+                "supported": True,
+                "exists": True,
+                "enabled": True,
+                "last_result": 0,
+            },
+        )
         with patch.object(
             backend.health_service,
             "settings",
@@ -539,7 +595,24 @@ class UxFramingAndConfigTests(unittest.TestCase):
             self.assertGreaterEqual(banner_top, cfg.scroll_area.geometry().bottom())
 
     def test_tray_quit_respects_dirty_config_guard(self) -> None:
-        backend = self._make_backend()
+        backend = make_test_backend(
+            db_path=self.db_path,
+            video_dir=self.vdir,
+            work_dir=self.wdir,
+            thumb_dir=self.tdir,
+            session_path=self.session_path,
+            health_service=self._make_health_service(),
+            clock=self.clock,
+            uploader=None,
+            startup_toggle_fn=None,
+            is_demo=False,
+            schedule_inspector=lambda: {
+                "supported": True,
+                "exists": True,
+                "enabled": True,
+                "last_result": 0,
+            },
+        )
         thumb = _make_jpg(self.tdir / "tray_ok.jpg")
 
         def _click_button(label: str):
@@ -560,7 +633,7 @@ class UxFramingAndConfigTests(unittest.TestCase):
             self.addCleanup(win.shutdown_workers)
             self.addCleanup(win.close)
             win.show()
-            self._pump_until(
+            pump_until(
                 lambda: bool(win.snapshot) and win.config_tab.ed_user.isEnabled()
             )
 

@@ -15,7 +15,6 @@ from zoneinfo import ZoneInfo
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog
 
 import stories
@@ -34,6 +33,7 @@ from stories_app.ui.diagnostics_tab import DiagnosticsTab
 from stories_app.ui.dialogs import PauseDialog
 from stories_app.ui.theme import APP_QSS
 from stories_app.ui.workers import CallableWorker, WorkerPool
+from tests._ui_helpers import pump_until
 
 TZ = ZoneInfo("America/Sao_Paulo")
 UI_DIR = Path(__file__).resolve().parents[1] / "stories_app" / "ui"
@@ -44,16 +44,6 @@ class UiModularizationTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
         cls.app.setStyleSheet(APP_QSS)
-
-    def _pump_until(self, cond, timeout_ms: int = 5000) -> None:
-        elapsed = 0
-        while elapsed < timeout_ms:
-            self.app.processEvents()
-            if cond():
-                return
-            QTest.qWait(20)
-            elapsed += 20
-        self.fail("Timeout aguardando atualização assíncrona da UI")
 
     def test_structural_invariants_and_reexports(self) -> None:
         app_path = UI_DIR / "app.py"
@@ -190,7 +180,7 @@ class UiModularizationTests(unittest.TestCase):
         worker = CallableWorker(lambda: 42)
         worker.completed.connect(results.append)
         pool.start(worker)
-        self._pump_until(lambda: results == [42] and not pool.workers)
+        pump_until(lambda: results == [42] and not pool.workers)
         self.assertEqual(results, [42])
         self.assertEqual(pool.workers, [])
 
@@ -220,7 +210,7 @@ class UiModularizationTests(unittest.TestCase):
             cfg.ed_user.setText("usuario_publico")
             cfg.chk_drive.setChecked(False)
             cfg.save()
-            self._pump_until(lambda: len(saved_events) == 1 and not cfg._saving)
+            pump_until(lambda: len(saved_events) == 1 and not cfg._saving)
             self.assertEqual(len(saved_events), 1)
             self.assertEqual(svc.settings()["IG_USERNAME"], "usuario_publico")
 
@@ -260,7 +250,7 @@ class UiModularizationTests(unittest.TestCase):
             win = MainWindow(backend, tray_available=False)
             self.addCleanup(win.shutdown_workers)
             win.show()
-            self._pump_until(lambda: bool(win.snapshot))
+            pump_until(lambda: bool(win.snapshot))
 
             seen_post_times: list[str] = []
             orig_init = PauseDialog.__init__

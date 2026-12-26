@@ -27,7 +27,18 @@ def schedule_demo() -> dict:
     }
 
 
-def make_synthetic_mp4(dest: Path, width: int, height: int, color: str) -> None:
+def make_synthetic_mp4(
+    dest: Path,
+    width: int = 1080,
+    height: int = 1920,
+    color: str = "#3a2d4c",
+    *,
+    duration: int | float = 2,
+    fps: int = 30,
+    preset: str | None = None,
+    faststart: bool = False,
+    strict: bool = False,
+) -> Path:
     cmd = [
         "ffmpeg",
         "-hide_banner",
@@ -37,24 +48,28 @@ def make_synthetic_mp4(dest: Path, width: int, height: int, color: str) -> None:
         "-f",
         "lavfi",
         "-i",
-        f"color=c={color}:s={width}x{height}:d=2:r=30",
+        f"color=c={color}:s={width}x{height}:d={duration}:r={fps}",
         "-f",
         "lavfi",
         "-i",
         "anullsrc=r=44100:cl=stereo",
         "-t",
-        "2",
+        str(duration),
         "-c:v",
         "libx264",
-        "-pix_fmt",
-        "yuv420p",
-        "-c:a",
-        "aac",
-        str(dest),
     ]
+    if preset:
+        cmd.extend(["-preset", preset])
+    cmd.extend(["-pix_fmt", "yuv420p", "-c:a", "aac"])
+    if faststart:
+        cmd.extend(["-movflags", "+faststart"])
+    cmd.append(str(dest))
     res = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=30)
     if res.returncode != 0:
+        if strict:
+            raise RuntimeError(f"ffmpeg falhou: {res.stderr}")
         dest.write_bytes(f"synthetic-{dest.name}".encode())
+    return dest
 
 
 def create_demo_backend(tmp_dir: Path) -> AppBackend:

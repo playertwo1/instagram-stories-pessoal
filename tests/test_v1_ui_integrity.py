@@ -13,14 +13,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PySide6.QtCore import QDate, QObject, Signal
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 import stories
 from stories_app.engine import Clock, get_dashboard_snapshot, publish_confirmed
-from stories_app.ui.app import AppBackend, MainWindow
+from stories_app.ui.app import MainWindow
 from stories_app.ui.dialogs import ConfirmPublishDialog, ResolveAttemptDialog
 from stories_app.ui.theme import APP_QSS
+from tests._ui_helpers import make_test_backend, probe_vertical_ok, pump_until
 
 TZ = ZoneInfo("America/Sao_Paulo")
 FIXTURES_PATH = Path(__file__).resolve().parent / "fixtures" / "cenarios.json"
@@ -47,21 +47,6 @@ class _FakeTray(QObject):
 
     def showMessage(self, title: str, body: str, icon=None, msecs: int = 0) -> None:
         self.messages.append((title, body))
-
-
-def _probe_vertical_ok() -> dict:
-    return {
-        "format": {"duration": "10.0", "size": "1048576"},
-        "streams": [
-            {
-                "codec_type": "video",
-                "codec_name": "h264",
-                "width": 1080,
-                "height": 1920,
-            },
-            {"codec_type": "audio", "codec_name": "aac"},
-        ],
-    }
 
 
 class V1UiIntegrityTests(unittest.TestCase):
@@ -92,52 +77,16 @@ class V1UiIntegrityTests(unittest.TestCase):
             for s in json.loads(FIXTURES_PATH.read_text(encoding="utf-8"))["scenarios"]
         }
 
-    def _make_backend(self, *, uploader=None) -> AppBackend:
-        def _fake_sync():
-            self.sync_calls += 1
+    def _fake_sync(self) -> None:
+        self.sync_calls += 1
 
-        def _fake_upload(staged: Path, thumb: Path, mode: str):
-            self.upload_calls.append(staged.name)
-            return type("Story", (), {"pk": f"pk-{len(self.upload_calls)}"})()
+    def _fake_upload(self, staged: Path, thumb: Path, mode: str):
+        self.upload_calls.append(staged.name)
+        return type("Story", (), {"pk": f"pk-{len(self.upload_calls)}"})()
 
-        return AppBackend(
-            db_path=self.db_path,
-            video_dir=self.vdir,
-            work_dir=self.wdir,
-            thumb_dir=self.tdir,
-            lock_path=self.lock_path,
-            session_path=self.session_path,
-            clock=self.clock,
-            drive_sync_fn=_fake_sync,
-            uploader=uploader or _fake_upload,
-            schedule_inspector=lambda: {
-                "supported": True,
-                "task_name": "InstagramStoriesPessoal",
-                "exists": True,
-                "enabled": True,
-                "state": "Ready",
-                "last_run_at": None,
-                "next_run_at": "2026-12-03T09:00:00-03:00",
-                "last_result": 0,
-                "timezone_mismatch": False,
-                "stale": False,
-                "error": None,
-            },
-            startup_toggle_fn=lambda enabled: (
-                self.startup_calls.append(enabled) or enabled
-            ),
-            is_demo=True,
-        )
-
-    def _pump_until(self, cond, timeout_ms: int = 5000) -> None:
-        elapsed = 0
-        while elapsed < timeout_ms:
-            self.app.processEvents()
-            if cond():
-                return
-            QTest.qWait(25)
-            elapsed += 25
-        self.fail("Timeout aguardando atualização assíncrona da UI")
+    def _fake_startup(self, enabled: bool) -> bool:
+        self.startup_calls.append(enabled)
+        return enabled
 
     def test_open_and_close_panel_do_not_publish_or_change_schedule(self) -> None:
         (self.vdir / "alpha.mp4").write_bytes(b"fake-mp4-alpha")
@@ -145,11 +94,18 @@ class V1UiIntegrityTests(unittest.TestCase):
         stories.sync_files(conn, self.vdir)
         conn.close()
 
-        backend = self._make_backend()
+        backend = make_test_backend(
+            base_dir=self.base,
+            lock_path=self.lock_path,
+            clock=self.clock,
+            drive_sync_fn=self._fake_sync,
+            startup_toggle_fn=self._fake_startup,
+            uploader=self._fake_upload,
+        )
         fake_tray = _FakeTray()
 
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -158,7 +114,7 @@ class V1UiIntegrityTests(unittest.TestCase):
             win.attach_tray(fake_tray)
             self.addCleanup(win.shutdown_workers)
             win.show()
-            self._pump_until(lambda: bool(win.snapshot))
+            pump_until(lambda: bool(win.snapshot))
 
             self.assertEqual(
                 win.snapshot["queue"]["empty_message"],
@@ -217,11 +173,18 @@ class V1UiIntegrityTests(unittest.TestCase):
             )
         conn.close()
 
-        backend = self._make_backend()
+        backend = make_test_backend(
+            base_dir=self.base,
+            lock_path=self.lock_path,
+            clock=self.clock,
+            drive_sync_fn=self._fake_sync,
+            startup_toggle_fn=self._fake_startup,
+            uploader=self._fake_upload,
+        )
         warnings: list[str] = []
 
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -234,7 +197,7 @@ class V1UiIntegrityTests(unittest.TestCase):
             win = MainWindow(backend, tray_available=False)
             self.addCleanup(win.shutdown_workers)
             win.show()
-            self._pump_until(lambda: bool(win.snapshot))
+            pump_until(lambda: bool(win.snapshot))
 
             self.assertEqual(
                 win.next_tab.lbl_next_title.text(), f"{scen['previewCandidate']}.mp4"
@@ -258,12 +221,12 @@ class V1UiIntegrityTests(unittest.TestCase):
                 ConfirmPublishDialog, "exec", return_value=QDialog.DialogCode.Accepted
             ):
                 win.next_tab.btn_publish.click()
-                self._pump_until(
+                pump_until(
                     lambda: (
                         not win._busy and win.banners.action_error_banner.isVisible()
                     )
                 )
-                self._pump_until(
+                pump_until(
                     lambda: (
                         win.next_tab.lbl_next_title.text()
                         == f"{scen['headAfterSync']}.mp4"
@@ -304,12 +267,19 @@ class V1UiIntegrityTests(unittest.TestCase):
             self.upload_calls.append(staged.name)
             raise TimeoutError("timeout-after-call")
 
-        backend = self._make_backend(uploader=timeout_uploader)
+        backend = make_test_backend(
+            base_dir=self.base,
+            lock_path=self.lock_path,
+            clock=self.clock,
+            drive_sync_fn=self._fake_sync,
+            startup_toggle_fn=self._fake_startup,
+            uploader=timeout_uploader,
+        )
         fake_tray = _FakeTray()
         warnings: list[str] = []
 
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -324,13 +294,13 @@ class V1UiIntegrityTests(unittest.TestCase):
             win.attach_tray(fake_tray)
             self.addCleanup(win.shutdown_workers)
             win.show()
-            self._pump_until(lambda: bool(win.snapshot))
+            pump_until(lambda: bool(win.snapshot))
 
             with patch.object(
                 ConfirmPublishDialog, "exec", return_value=QDialog.DialogCode.Accepted
             ):
                 win.next_tab.btn_publish.click()
-                self._pump_until(
+                pump_until(
                     lambda: (
                         not win._busy
                         and win.snapshot.get("tray_state") == "needs_attention"
@@ -351,12 +321,19 @@ class V1UiIntegrityTests(unittest.TestCase):
 
             # Avança relógio para outro dia e reabre janela — bloqueio persiste e não repete
             self.now[0] = datetime(2026, 12, 3, 9, 5, tzinfo=TZ)
-            backend2 = self._make_backend()
+            backend2 = make_test_backend(
+                base_dir=self.base,
+                lock_path=self.lock_path,
+                clock=self.clock,
+                drive_sync_fn=self._fake_sync,
+                startup_toggle_fn=self._fake_startup,
+                uploader=self._fake_upload,
+            )
             win2 = MainWindow(backend2, tray_available=True)
             win2.attach_tray(fake_tray)
             self.addCleanup(win2.shutdown_workers)
             win2.show()
-            self._pump_until(lambda: bool(win2.snapshot))
+            pump_until(lambda: bool(win2.snapshot))
 
             self.assertEqual(win2.snapshot["tray_state"], "needs_attention")
             self.assertFalse(win2.next_tab.btn_publish.isEnabled())
@@ -379,9 +356,7 @@ class V1UiIntegrityTests(unittest.TestCase):
                 ),
             ):
                 win2.banners.btn_banner_action.click()
-                self._pump_until(
-                    lambda: win2.snapshot.get("tray_state") != "needs_attention"
-                )
+                pump_until(lambda: win2.snapshot.get("tray_state") != "needs_attention")
 
             self.assertTrue(win2.next_tab.btn_publish.isEnabled())
             self.assertEqual(len(self.upload_calls), 1)
@@ -435,11 +410,18 @@ class V1UiIntegrityTests(unittest.TestCase):
             self.upload_calls.append(staged.name)
             return type("Story", (), {"pk": "pk-slow-1"})()
 
-        backend = self._make_backend(uploader=slow_uploader)
+        backend = make_test_backend(
+            base_dir=self.base,
+            lock_path=self.lock_path,
+            clock=self.clock,
+            drive_sync_fn=self._fake_sync,
+            startup_toggle_fn=self._fake_startup,
+            uploader=slow_uploader,
+        )
         fake_tray = _FakeTray()
 
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -449,7 +431,7 @@ class V1UiIntegrityTests(unittest.TestCase):
             win.attach_tray(fake_tray)
             self.addCleanup(win.shutdown_workers)
             win.show()
-            self._pump_until(lambda: bool(win.snapshot))
+            pump_until(lambda: bool(win.snapshot))
 
             # Mais de 5 itens paginados (12 total -> 10 na página 1, 2 na página 2)
             self.assertEqual(win.snapshot["history"]["total"], 12)
@@ -457,13 +439,13 @@ class V1UiIntegrityTests(unittest.TestCase):
             self.assertIn("Última atualização:", win.next_tab.lbl_next_sync.text())
 
             win.history_tab.btn_next_page.click()
-            self._pump_until(lambda: win.snapshot["history"]["page"] == 2)
+            pump_until(lambda: win.snapshot["history"]["page"] == 2)
             self.assertEqual(len(win.snapshot["history"]["items"]), 2)
 
             # Filtro por situação ('posted' -> 6 itens)
             idx_posted = win.history_tab.cmb_status.findData("posted")
             win.history_tab.cmb_status.setCurrentIndex(idx_posted)
-            self._pump_until(
+            pump_until(
                 lambda: (
                     win.snapshot["history"]["status_filter"] == "posted"
                     and win.snapshot["history"]["total"] == 6
@@ -473,7 +455,7 @@ class V1UiIntegrityTests(unittest.TestCase):
             # Filtro por data (dd/MM/yyyy -> YYYY-MM-DD no backend, aplicado automaticamente)
             win.history_tab.chk_date_filter.setChecked(True)
             win.history_tab.date_filter_edit.setDate(QDate(2026, 11, 3))
-            self._pump_until(
+            pump_until(
                 lambda: (
                     win.snapshot["history"]["date_filter"] == "2026-11-03"
                     and win.snapshot["history"]["total"] == 1
@@ -492,7 +474,7 @@ class V1UiIntegrityTests(unittest.TestCase):
                 self.assertEqual(fake_tray.tooltip, "Stories Pessoal — Em envio")
                 self.assertFalse(win.next_tab.btn_publish.isEnabled())
                 gate.set()
-                self._pump_until(
+                pump_until(
                     lambda: (
                         not win._busy and win.snapshot.get("today_status") == "posted"
                     )
@@ -517,7 +499,7 @@ class V1UiIntegrityTests(unittest.TestCase):
         t_job = datetime.fromisoformat(scen["nextJobLocal"])
         self.now[0] = t_start
 
-        with patch.object(stories, "media_probe", return_value=_probe_vertical_ok()):
+        with patch.object(stories, "media_probe", return_value=probe_vertical_ok()):
             snap = get_dashboard_snapshot(
                 conn,
                 video_dir=self.vdir,
@@ -538,7 +520,7 @@ class V1UiIntegrityTests(unittest.TestCase):
             return type("Story", (), {"pk": "pk-v1-midnight"})()
 
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -569,7 +551,7 @@ class V1UiIntegrityTests(unittest.TestCase):
             patch.object(stories, "DRIVE_ENABLED", False),
             patch.object(stories, "POST_TIME", "09:00"),
             patch.object(stories, "local_now", return_value=t_job),
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),

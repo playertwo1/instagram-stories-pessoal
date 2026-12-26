@@ -20,6 +20,7 @@ import stories
 from stories_app.core.queries import SCHEMA_VERSION, clear_schema_cache
 from stories_app.engine import Clock
 from stories_app.ui.backend import AppBackend
+from tests._db_helpers import create_legacy_db
 
 
 @contextmanager
@@ -160,45 +161,12 @@ class SchemaCacheTests(unittest.TestCase):
 
         # 2. Cria um banco legado sem videos.file_size nem attempts.origin.
         legacy_tmp = self.base / "legacy_source.sqlite3"
-        raw = sqlite3.connect(str(legacy_tmp))
-        raw.executescript("""
-            CREATE TABLE videos (
-                id INTEGER PRIMARY KEY,
-                sha256 TEXT NOT NULL UNIQUE,
-                filename TEXT NOT NULL,
-                active INTEGER NOT NULL DEFAULT 1,
-                first_seen_at TEXT NOT NULL
-            );
-            CREATE TABLE cycles (
-                id INTEGER PRIMARY KEY,
-                started_at TEXT NOT NULL,
-                completed_at TEXT
-            );
-            CREATE TABLE cycle_items (
-                cycle_id INTEGER NOT NULL REFERENCES cycles(id),
-                video_id INTEGER NOT NULL REFERENCES videos(id),
-                position INTEGER NOT NULL,
-                status TEXT NOT NULL CHECK(status IN ('pending','claimed','posted','skipped')),
-                posted_at TEXT,
-                PRIMARY KEY(cycle_id, video_id)
-            );
-            CREATE TABLE attempts (
-                id INTEGER PRIMARY KEY,
-                local_day TEXT NOT NULL,
-                cycle_id INTEGER NOT NULL,
-                video_id INTEGER NOT NULL,
-                status TEXT NOT NULL CHECK(status IN ('claimed','posted','failed','unknown')),
-                started_at TEXT NOT NULL,
-                finished_at TEXT,
-                story_pk TEXT,
-                error TEXT
-            );
-        """)
-        raw.execute(
-            "INSERT INTO videos(sha256, filename, active, first_seen_at) VALUES('sha-legacy', 'old.mp4', 1, '2026-01-01T00:00:00+00:00')"
+        create_legacy_db(
+            legacy_tmp,
+            [
+                "INSERT INTO videos(sha256, filename, active, first_seen_at) VALUES('sha-legacy', 'old.mp4', 1, '2026-01-01T00:00:00+00:00')",
+            ],
         )
-        raw.commit()
-        raw.close()
 
         # 3. Substitui o arquivo no mesmo caminho sem limpar o cache manualmente.
         os.replace(legacy_tmp, self.db_path)

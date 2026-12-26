@@ -17,7 +17,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QThread
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QPushButton
 
 import stories
@@ -27,23 +26,9 @@ from stories_app.ui.app import AppBackend, MainWindow
 from stories_app.ui.config_tab import ConfigTab
 from stories_app.ui.dialogs import TwoFactorBridge, TwoFactorDialog
 from stories_app.ui.theme import APP_QSS
+from tests._ui_helpers import probe_vertical_ok, pump_until
 
 TZ = ZoneInfo("America/Sao_Paulo")
-
-
-def _probe_vertical_ok() -> dict:
-    return {
-        "format": {"duration": "10.0", "size": "1048576"},
-        "streams": [
-            {
-                "codec_type": "video",
-                "codec_name": "h264",
-                "width": 1080,
-                "height": 1920,
-            },
-            {"codec_type": "audio", "codec_name": "aac"},
-        ],
-    }
 
 
 class AuthClientTwoFactorTests(unittest.TestCase):
@@ -270,16 +255,6 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
         cls.app.setStyleSheet(APP_QSS)
 
-    def _pump_until(self, cond, timeout_ms: int = 5000) -> None:
-        elapsed = 0
-        while elapsed < timeout_ms:
-            self.app.processEvents()
-            if cond():
-                return
-            QTest.qWait(25)
-            elapsed += 25
-        self.fail("Timeout aguardando atualização assíncrona da UI")
-
     def test_config_tab_saves_username_and_password_together_without_modal(
         self,
     ) -> None:
@@ -314,9 +289,7 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
 
             with patch.object(QMessageBox, "information") as info_mock:
                 cfg._save()
-                self._pump_until(
-                    lambda: not cfg._saving and not cfg.lbl_feedback.isHidden()
-                )
+                pump_until(lambda: not cfg._saving and not cfg.lbl_feedback.isHidden())
 
             info_mock.assert_not_called()
             self.assertEqual(svc.settings()["IG_USERNAME"], "minha_conta")
@@ -349,7 +322,7 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
 
         w = Worker()
         w.start()
-        self._pump_until(lambda: len(results) == 1)
+        pump_until(lambda: len(results) == 1)
         w.wait()
 
         self.assertEqual(results, ["654321"])
@@ -429,7 +402,7 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
             )
 
             with (
-                patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+                patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
                 patch.object(
                     stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
                 ),
@@ -437,7 +410,7 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
                 win = MainWindow(backend, tray_available=True)
                 self.addCleanup(win.shutdown_workers)
                 win.show()
-                self._pump_until(lambda: bool(win.snapshot))
+                pump_until(lambda: bool(win.snapshot))
 
                 # 1. Fresh install mostra faixa recolhível expandida acima do Próximo, sem esconder EmptyStateCard
                 self.assertTrue(win.next_tab.onboarding.setup_card.isVisible())
@@ -500,7 +473,7 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
                 win.config_tab.ed_pwd.setText("senha123")
                 win.config_tab.chk_drive.setChecked(False)
                 win.config_tab._save()
-                self._pump_until(lambda: "1 de 4" in win.header.lbl_subtitle.text())
+                pump_until(lambda: "1 de 4" in win.header.lbl_subtitle.text())
                 self.assertTrue(
                     win.next_tab.onboarding.rows["account"]["badge"].isVisible()
                 )
@@ -522,7 +495,7 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
                     QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes
                 ) as q_mock:
                     win.next_tab.onboarding.rows["session"]["button"].click()
-                    self._pump_until(
+                    pump_until(
                         lambda: (
                             bool(win.snapshot.get("session_ready")) and not win._busy
                         )
@@ -535,7 +508,7 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
 
                 # 4. Passo 3: sincronizar vídeos pelo botão do passo 3
                 win.next_tab.onboarding.rows["videos"]["button"].click()
-                self._pump_until(
+                pump_until(
                     lambda: "3 de 4" in win.header.lbl_subtitle.text() and not win._busy
                 )
                 self.assertTrue(
@@ -548,7 +521,7 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
                     stories.ensure_cycle(conn)
                 conn.close()
                 win.refresh_snapshot()
-                self._pump_until(
+                pump_until(
                     lambda: (
                         win.next_tab.lbl_next_title.text() == "video_boas_vindas.mp4"
                     )
@@ -580,7 +553,7 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
 
                 # 5. Passo 4: ativar agendamento pelo rodapé -> faixa se oculta automaticamente
                 win.footer.btn_register_task.click()
-                self._pump_until(
+                pump_until(
                     lambda: (
                         not win.next_tab.onboarding.setup_card.isVisible()
                         and not win._busy
@@ -662,7 +635,7 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
             )
 
             with (
-                patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+                patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
                 patch.object(
                     stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
                 ),
@@ -670,7 +643,7 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
                 win = MainWindow(backend, tray_available=True)
                 self.addCleanup(win.shutdown_workers)
                 win.show()
-                self._pump_until(lambda: bool(win.snapshot))
+                pump_until(lambda: bool(win.snapshot))
 
                 self.assertTrue(win.next_tab.onboarding.setup_card.isVisible())
                 self.assertEqual(win.next_tab.lbl_next_title.text(), "video_local.mp4")
@@ -736,7 +709,7 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
             win = MainWindow(backend, tray_available=True)
             self.addCleanup(win.shutdown_workers)
             win.show()
-            self._pump_until(lambda: bool(win.snapshot))
+            pump_until(lambda: bool(win.snapshot))
 
             # Enquanto _busy está ativo, atualizações de snapshot não sobrescrevem lbl_subtitle
             win._set_busy(True, "Sincronizando fila em segundo plano…", syncing=True)
@@ -826,7 +799,7 @@ class SetupChecklistAndUiFlowTests(unittest.TestCase):
             win = MainWindow(backend, tray_available=True)
             self.addCleanup(win.shutdown_workers)
             win.show()
-            self._pump_until(lambda: bool(win.snapshot))
+            pump_until(lambda: bool(win.snapshot))
 
             # Sem vídeos: passo 3 ('videos') visível suprime "Atualizar fila" no cartão vazio
             self.assertTrue(win.next_tab.onboarding.step_visible("videos"))

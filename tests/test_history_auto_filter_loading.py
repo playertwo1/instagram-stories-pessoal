@@ -19,20 +19,13 @@ from PySide6.QtWidgets import QApplication
 
 import stories
 from stories_app.engine import Clock
-from stories_app.ui.app import AppBackend, MainWindow
+from stories_app.ui.app import MainWindow
 from stories_app.ui.history_tab import HistoryTab
-
-
-def _probe_vertical_ok() -> dict:
-    return {
-        "ok": True,
-        "status": "ok",
-        "width": 1080,
-        "height": 1920,
-        "duration": 5.0,
-        "summary": "OK",
-        "error": None,
-    }
+from tests._ui_helpers import (
+    make_test_backend,
+    probe_vertical_summary,
+    pump_until,
+)
 
 
 class HistoryAutoFilterLoadingTests(unittest.TestCase):
@@ -53,16 +46,6 @@ class HistoryAutoFilterLoadingTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
-
-    def _pump_until(self, predicate, timeout: float = 4.0) -> None:
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            self.app.processEvents()
-            if predicate():
-                return
-            time.sleep(0.015)
-        self.app.processEvents()
-        self.assertTrue(predicate(), "Timeout aguardando condição na UI")
 
     def _pump_for(self, seconds: float) -> None:
         deadline = time.monotonic() + seconds
@@ -98,21 +81,6 @@ class HistoryAutoFilterLoadingTests(unittest.TestCase):
                         "Erro de teste" if status == "failed" else None,
                     ),
                 )
-
-    def _make_backend(self) -> AppBackend:
-        return AppBackend(
-            db_path=self.db_path,
-            video_dir=self.vdir,
-            session_path=self.session_path,
-            clock=self.clock,
-            schedule_inspector=lambda: {
-                "supported": True,
-                "exists": True,
-                "enabled": True,
-                "task_name": "StoriesPessoal",
-                "next_run": "19/12/2026 09:00",
-            },
-        )
 
     def test_date_toggle_and_debounced_date_edits_on_history_tab(self) -> None:
         tab = HistoryTab(initial_date=date(2026, 12, 18))
@@ -151,7 +119,12 @@ class HistoryAutoFilterLoadingTests(unittest.TestCase):
         tab.date_filter_edit.setDate(QDate(2026, 12, 12))
         self.assertEqual(len(emitted), 1)
 
-        self._pump_until(lambda: len(emitted) == 2, timeout=1.5)
+        pump_until(
+            lambda: len(emitted) == 2,
+            timeout_ms=1500,
+            poll_ms=15,
+            message="Timeout aguardando condição na UI",
+        )
         self.assertEqual(emitted[-1], (1, "all", "2026-12-12"))
 
         # Toggling date checkbox off immediately resets to page 1 and disables date picker & clear button
@@ -224,10 +197,26 @@ class HistoryAutoFilterLoadingTests(unittest.TestCase):
         self,
     ) -> None:
         self._seed_history_db(count=12)
-        backend = self._make_backend()
+        backend = make_test_backend(
+            db_path=self.db_path,
+            video_dir=self.vdir,
+            session_path=self.session_path,
+            clock=self.clock,
+            drive_sync_fn=None,
+            uploader=None,
+            startup_toggle_fn=None,
+            is_demo=False,
+            schedule_inspector=lambda: {
+                "supported": True,
+                "exists": True,
+                "enabled": True,
+                "task_name": "StoriesPessoal",
+                "next_run": "19/12/2026 09:00",
+            },
+        )
 
         with (
-            patch.object(stories, "media_probe", return_value=_probe_vertical_ok()),
+            patch.object(stories, "media_probe", return_value=probe_vertical_summary()),
             patch.object(
                 stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
             ),
@@ -236,9 +225,7 @@ class HistoryAutoFilterLoadingTests(unittest.TestCase):
             self.addCleanup(win.shutdown_workers)
             self.addCleanup(win.close)
             win.show()
-            self._pump_until(
-                lambda: bool(win.snapshot) and win._snapshot_worker is None
-            )
+            pump_until(lambda: bool(win.snapshot) and win._snapshot_worker is None)
             win.show_tab("history")
             self.app.processEvents()
 
@@ -276,7 +263,7 @@ class HistoryAutoFilterLoadingTests(unittest.TestCase):
                     self.assertFalse(btn.isEnabled())
 
                 release.set()
-                self._pump_until(
+                pump_until(
                     lambda: (
                         win._history_worker is None and not win.history_tab.is_loading()
                     )
@@ -308,7 +295,7 @@ class HistoryAutoFilterLoadingTests(unittest.TestCase):
                 self.assertFalse(win.history_tab.date_filter_edit.isEnabled())
 
                 release_fail.set()
-                self._pump_until(
+                pump_until(
                     lambda: (
                         win._history_worker is None and not win.history_tab.is_loading()
                     )
