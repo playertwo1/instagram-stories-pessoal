@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 from stories_app.ui.theme import PALETTE
 from stories_app.ui.widgets import (
     ActionBanner,
+    AsyncProgressBar,
     EmptyStateCard,
     make_badge,
     update_badge,
@@ -57,6 +58,7 @@ class QueueTab(QWidget):
 
     sync_requested = Signal()
     open_video_folder_requested = Signal()
+    retry_snapshot_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -69,6 +71,7 @@ class QueueTab(QWidget):
         self._unavail_hdr: QLabel | None = None
         self._pending_hdr: QLabel | None = None
         self._empty_card: EmptyStateCard | None = None
+        self._loading_progress_bar: AsyncProgressBar | None = None
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
 
@@ -104,6 +107,62 @@ class QueueTab(QWidget):
 
         scroll.setWidget(self._scroll_container)
         root.addWidget(scroll)
+        self.set_loading_state()
+
+    def _clear_queue_widgets(self) -> None:
+        if self._loading_progress_bar is not None:
+            self._loading_progress_bar.stop()
+            self._loading_progress_bar = None
+        self._remaining_widgets.clear()
+        self._unavail_widgets.clear()
+        self._pending_widgets.clear()
+        self._unavail_hdr = None
+        self._pending_hdr = None
+        self._empty_card = None
+        self._queue_sync_buttons.clear()
+        self._last_queue_header_sig = None
+        self._last_queue_list_sig = None
+        self.missing_banner.hide_banner()
+        while self.queue_list_container.count():
+            item = self.queue_list_container.takeAt(0)
+            w = item.widget() if item is not None else None
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+
+    def set_loading_state(self) -> None:
+        self._clear_queue_widgets()
+        self.lbl_queue_header.setText("Carregando fila…")
+        card = QFrame()
+        card.setObjectName("Card")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(20, 20, 20, 20)
+        lay.setSpacing(8)
+        title = QLabel("Carregando fila…")
+        title.setObjectName("SectionTitle")
+        desc = QLabel("Lendo os vídeos e a ordem da rodada atual.")
+        desc.setObjectName("Muted")
+        desc.setWordWrap(True)
+        bar = AsyncProgressBar()
+        bar.start("Carregando fila…", cancellable=False)
+        self._loading_progress_bar = bar
+        lay.addWidget(title)
+        lay.addWidget(desc)
+        lay.addWidget(bar)
+        self.queue_list_container.addWidget(card)
+
+    def set_error_state(self, message: str) -> None:
+        self._clear_queue_widgets()
+        self.lbl_queue_header.setText("Não foi possível carregar a fila.")
+        detail = message.strip() or "Erro desconhecido ao ler os dados do painel."
+        card = EmptyStateCard(
+            "Não foi possível carregar a fila",
+            f"Erro ao ler painel: {detail}",
+            actions=[("Tentar novamente", self.retry_snapshot_requested.emit, True)],
+        )
+        self.queue_list_container.addWidget(card)
+        if card.buttons:
+            self._queue_sync_buttons.append(card.buttons[0])
 
     def set_busy(self, busy: bool) -> None:
         for btn in self._queue_sync_buttons:
@@ -261,6 +320,9 @@ class QueueTab(QWidget):
         *,
         busy: bool = False,
     ) -> None:
+        if self._loading_progress_bar is not None:
+            self._loading_progress_bar.stop()
+            self._loading_progress_bar = None
         q = snap.get("queue") or {}
         cyc = snap.get("cycle")
         sync_info = snap.get("last_sync") or {}

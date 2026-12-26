@@ -115,6 +115,7 @@ class NextTab(QWidget):
     frame_video_requested = Signal()
     discard_framed_copy_requested = Signal()
     retry_preview_requested = Signal()
+    retry_snapshot_requested = Signal()
     open_diagnostics_requested = Signal()
     publish_requested = Signal()
     setup_toggled = Signal()
@@ -299,6 +300,9 @@ class NextTab(QWidget):
         self.btn_publish = QPushButton("Publicar agora")
         self.btn_publish.setObjectName("PrimaryButton")
         self.btn_publish.setAccessibleName("Publicar agora com confirmação")
+        self.btn_watch.setEnabled(False)
+        self.btn_frame.setEnabled(False)
+        self.btn_publish.setEnabled(False)
         actions.addWidget(self.btn_watch)
         actions.addWidget(self.btn_open_folder)
         actions.addWidget(self.btn_frame)
@@ -333,7 +337,60 @@ class NextTab(QWidget):
         self.next_empty_card.setMinimumHeight(200)
         empty_lay.addWidget(self.next_empty_card, 1)
         self.content_stack.addWidget(self.empty_page)
-        self._set_stack_page(self.preview_page)
+
+        # Página 2: estado inicial de carregamento
+        self.loading_page = QWidget()
+        loading_lay = QVBoxLayout(self.loading_page)
+        loading_lay.setContentsMargins(0, 0, 0, 0)
+        loading_lay.setSpacing(0)
+        self.next_loading_card = QFrame()
+        self.next_loading_card.setObjectName("Card")
+        self.next_loading_card.setMinimumHeight(200)
+        lcard_lay = QVBoxLayout(self.next_loading_card)
+        lcard_lay.setContentsMargins(24, 24, 24, 24)
+        lcard_lay.setSpacing(10)
+        lcard_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_loading_badge = make_badge(
+            "CARREGANDO", PALETTE["text_secondary"], PALETTE["surface_alt"]
+        )
+        lcard_lay.addWidget(self.lbl_loading_badge, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.lbl_loading_title = QLabel("Carregando painel…")
+        self.lbl_loading_title.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        self.lbl_loading_title.setStyleSheet(
+            f"font-size: 15pt; font-weight: 700; color: {PALETTE['text']};"
+        )
+        lcard_lay.addWidget(self.lbl_loading_title)
+        self.lbl_loading_desc = QLabel("Lendo fila, prévia local e status da conta.")
+        self.lbl_loading_desc.setObjectName("Muted")
+        self.lbl_loading_desc.setWordWrap(True)
+        self.lbl_loading_desc.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        lcard_lay.addWidget(self.lbl_loading_desc)
+        self.loading_progress_bar = AsyncProgressBar()
+        lcard_lay.addWidget(self.loading_progress_bar)
+        loading_lay.addWidget(self.next_loading_card, 1)
+        self.content_stack.addWidget(self.loading_page)
+
+        # Página 3: estado de erro inicial do painel
+        self.error_page = QWidget()
+        error_lay = QVBoxLayout(self.error_page)
+        error_lay.setContentsMargins(0, 0, 0, 0)
+        error_lay.setSpacing(0)
+        self.next_error_card = _NextEmptyStateCard(
+            "Não foi possível carregar o painel",
+            "Ocorreu um erro ao ler o painel. Tente novamente ou abra o diagnóstico.",
+            actions=[
+                ("Tentar novamente", self.retry_snapshot_requested.emit, True),
+                ("Abrir diagnóstico", self.open_diagnostics_requested.emit, False),
+            ],
+        )
+        self.next_error_card.set_badge(
+            "ATENÇÃO", PALETTE["attention"], PALETTE["attention_bg"]
+        )
+        self.next_error_card.setMinimumHeight(200)
+        error_lay.addWidget(self.next_error_card, 1)
+        self.content_stack.addWidget(self.error_page)
+
+        self.set_loading_state()
 
         next_root.addWidget(self.content_stack, 1)
 
@@ -456,10 +513,33 @@ class NextTab(QWidget):
         self._scaled_thumb_cache[scaled_key] = scaled
         return scaled
 
+    def set_loading_state(self) -> None:
+        self.onboarding.setVisible(False)
+        self.loading_progress_bar.start("Carregando painel…", cancellable=False)
+        self._set_stack_page(self.loading_page)
+
+    def set_error_state(self, message: str) -> None:
+        self.onboarding.setVisible(False)
+        self.loading_progress_bar.stop()
+        detail = message.strip() or "Erro desconhecido ao ler os dados do painel."
+        self.next_error_card.set_content(
+            "Não foi possível carregar o painel",
+            f"Erro ao ler painel: {detail}",
+        )
+        self.next_error_card.set_meta(
+            "Verifique o diagnóstico ou tente atualizar o painel novamente."
+        )
+        self.next_error_card.set_badge(
+            "ATENÇÃO", PALETTE["attention"], PALETTE["attention_bg"]
+        )
+        self._set_stack_page(self.error_page)
+
     def set_busy(self, busy: bool) -> None:
         self.onboarding.set_busy(busy)
         if self.next_empty_card.buttons:
             self.next_empty_card.buttons[0].setEnabled(not busy)
+        if self.next_error_card.buttons:
+            self.next_error_card.buttons[0].setEnabled(not busy)
         if busy:
             self.btn_watch.setEnabled(False)
             self.btn_publish.setEnabled(False)
@@ -490,6 +570,8 @@ class NextTab(QWidget):
         current_thumb_error: str | None = None,
         framed_thumb_error: str | None = None,
     ) -> str | None:
+        self.loading_progress_bar.stop()
+        self.onboarding.setVisible(True)
         cand = snap.get("next_candidate")
         block = snap.get("blocking_reason")
         today_posted = snap.get("today_status") == "posted"

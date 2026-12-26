@@ -9,10 +9,8 @@ from PySide6.QtCore import QSignalBlocker, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QFrame,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -20,15 +18,18 @@ from PySide6.QtWidgets import (
 )
 
 from .. import health, settings_store
+from ..sanitizer import sanitize_text
 from .config_helpers import (
     build_account_card,
     build_schedule_card,
     build_status_and_action_bars,
     confirm_revert_config,
+    format_schedule_error_message,
     run_config_save,
     set_field_invalid,
 )
 from .controller import UIStateController
+from .shell_widgets import ActionErrorBanner
 from .widgets import AsyncProgressBar
 from .workers import CallableWorker, WorkerPool
 
@@ -65,6 +66,7 @@ class ConfigTab(QWidget):
         self._initial_load_done: bool = False
         self._load_failed: bool = False
         self._last_dirty: bool = False
+        self._pending_schedule_retry_time: str | None = None
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(8)
@@ -98,7 +100,7 @@ class ConfigTab(QWidget):
         self.lbl_save_status: QLabel
         self.save_progress: object
         self.lbl_feedback: QLabel
-        self.error_banner: QFrame
+        self.error_banner: ActionErrorBanner
         self.lbl_error: QLabel
         self.btn_retry_load: QPushButton
         self.lbl_dirty_status: QLabel
@@ -276,10 +278,7 @@ class ConfigTab(QWidget):
             idx = self.cmb_tz.findData(tz)
             self.cmb_tz.setCurrentIndex(idx if idx >= 0 else 0)
         self._clear_all_field_errors()
-        self.lbl_error.setText("")
-        self.lbl_error.setVisible(False)
-        self.error_banner.setVisible(False)
-        self.btn_retry_load.setVisible(False)
+        self.error_banner.hide_banner()
         self.lbl_feedback.setText("")
         self.lbl_feedback.setVisible(False)
         self.lbl_pwd_error.setText("")
@@ -292,7 +291,6 @@ class ConfigTab(QWidget):
             return
         req_id = self._next_request_id()
         self._load_failed = False
-        self.btn_retry_load.setVisible(False)
         self._show_error("")
         if not self._initial_load_done:
             self._loading = True
@@ -338,7 +336,7 @@ class ConfigTab(QWidget):
                 self._update_controls_state()
             return
         self._load_failed = False
-        self.btn_retry_load.setVisible(False)
+        self.error_banner.hide_banner()
         s, has_pwd = result
         self._cached_settings = dict(s)
         self._cached_has_password = bool(has_pwd)
@@ -359,8 +357,13 @@ class ConfigTab(QWidget):
         if req_id != self._request_seq and not was_initial:
             return
         self._load_failed = True
-        self._show_error(f"Não foi possível carregar configuração: {detail}")
-        self.btn_retry_load.setVisible(True)
+        self.error_banner.show_error(
+            f"Não foi possível carregar configuração: {detail}",
+            action_text="Tentar novamente",
+            on_action=self.load,
+            technical_details=sanitize_text(detail) or None,
+        )
+        self.btn_retry_load.setAccessibleName("Tentar carregar configuração novamente")
         self._update_controls_state()
 
     def _values(self) -> dict[str, str]:
@@ -399,7 +402,9 @@ class ConfigTab(QWidget):
         self.btn_toggle_pwd.setEnabled(not locked)
         self.btn_save.setEnabled((not locked) and dirty)
         self.btn_revert.setEnabled((not locked) and dirty)
-        self.btn_retry_load.setEnabled(not (self.controller.is_busy or self._loading))
+        self.error_banner.set_actions_enabled(
+            not (self.controller.is_busy or self._loading or self._saving)
+        )
         self.lbl_dirty_status.setText("Você tem alterações não salvas" if dirty else "")
         self._refresh_password_label()
         if dirty != self._last_dirty:
@@ -407,12 +412,10 @@ class ConfigTab(QWidget):
             self.dirty_changed.emit(dirty)
 
     def _show_error(self, message: str) -> None:
-        self.lbl_error.setText(message)
-        visible = bool(message)
-        self.lbl_error.setVisible(visible)
-        self.error_banner.setVisible(visible)
-        if not visible:
-            self.btn_retry_load.setVisible(False)
+        if message:
+            self.error_banner.show_error(message)
+        else:
+            self.error_banner.hide_banner()
 
     def _show_pwd_error(self, message: str) -> None:
         self.lbl_pwd_error.setText(message)
@@ -474,6 +477,7 @@ class ConfigTab(QWidget):
         from ..settings_store import normalize, validate
 
         self._clear_all_field_errors()
+        self._pending_schedule_retry_time = None
         self._show_feedback("")
         self._show_error("")
         self._show_pwd_error("")
@@ -584,50 +588,71 @@ class ConfigTab(QWidget):
             else (False, str(result))
         )
         if ok and pwd_error:
+            self._pending_schedule_retry_time = None
             self._show_error("")
             self._show_feedback("")
-            partial_msg = (
-                f"Configuração salva e agendamento atualizado ({detail}), "
-                "mas a senha não foi guardada."
+            self.controller.notify_feedback(
+                f"Configuração salva e agendamento atualizado ({detail}), mas a senha não foi guardada.",
+                tone="attention",
             )
-            self.controller.notify_feedback(partial_msg, tone="attention")
             self.saved.emit()
             return
-        msg = base_msg + (
-            f" {detail}"
-            if ok
-            else f" Não consegui mudar o horário da tarefa agendada ({detail}). "
-            f"Use Ativar agendamento para atualizar o agendamento diário para {new_time}."
-        )
         if ok:
+            self._pending_schedule_retry_time = None
             self._show_error("")
+            msg = f"{base_msg} {detail}"
             self.controller.notify_feedback(msg)
             if not self._has_shared_controller:
                 self._show_feedback(msg)
             self.saved.emit()
-        else:
-            self._show_feedback("")
-            self._show_error(msg)
-            self.saved.emit()
-            QMessageBox.warning(self, "Configuração salva", msg)
+            return
+        self._on_task_time_failed(detail, new_time, base_msg, pwd_error=pwd_error)
 
     def _on_task_time_failed(
         self, detail: str, new_time: str, base_msg: str, *, pwd_error: str = ""
     ) -> None:
         self._set_saving_schedule(False)
-        prefix = (
-            "Configuração salva, mas a senha não foi guardada."
-            if pwd_error
-            else base_msg
-        )
-        msg = (
-            f"{prefix} Não consegui mudar o horário da tarefa agendada ({detail}). "
-            f"Use Ativar agendamento para atualizar o agendamento diário para {new_time}."
-        )
         self._show_feedback("")
-        self._show_error(msg)
+        self._pending_schedule_retry_time = new_time
+        has_retry = self.task_time_fn is not None
+        self.error_banner.show_error(
+            format_schedule_error_message(
+                base_msg, detail, new_time, pwd_error=pwd_error
+            ),
+            action_text="Tentar atualizar horário" if has_retry else None,
+            on_action=self._retry_task_time if has_retry else None,
+            technical_details=sanitize_text(detail) or None,
+        )
         self.saved.emit()
-        QMessageBox.warning(self, "Configuração salva", msg)
+
+    def _retry_task_time(self) -> None:
+        if (
+            self._saving
+            or self._loading
+            or self.controller.is_busy
+            or self.task_time_fn is None
+        ):
+            return
+        target = self._pending_schedule_retry_time or self._cached_settings.get(
+            "POST_TIME", ""
+        )
+        if not target:
+            return
+        self._show_feedback("")
+        self._show_error("")
+        self._set_saving_schedule(
+            True, f"Atualizando horário da tarefa agendada para {target}…"
+        )
+        base_msg = "Configuração salva. O painel e a próxima publicação automática já usam os novos valores."
+        self._start_worker(
+            functools.partial(self.task_time_fn, target),
+            functools.partial(
+                self._on_task_time_done, new_time=target, base_msg=base_msg
+            ),
+            functools.partial(
+                self._on_task_time_failed, new_time=target, base_msg=base_msg
+            ),
+        )
 
     def wait(self) -> None:
         self._worker_pool.wait_all()
