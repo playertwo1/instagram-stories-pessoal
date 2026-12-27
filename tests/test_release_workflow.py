@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 RELEASE_WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
 BUILD_SCRIPT = ROOT / "scripts" / "build_release.ps1"
+INSTALLER = ROOT / "installer" / "StoriesPessoal.iss"
 AGENTS_DOC = ROOT / "AGENTS.md"
 
 
@@ -210,6 +211,36 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("^[A-Za-z0-9][A-Za-z0-9._-]*$", script)
         self.assertIn("StoriesPessoal-$Version-Windows-x64.zip", script)
         self.assertIn("SHA256SUMS.txt", script)
+
+    def test_installer_is_built_checked_and_published(self) -> None:
+        script = BUILD_SCRIPT.read_text(encoding="utf-8")
+        release = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+        publish = release.split("  publish-release:", maxsplit=1)[1]
+
+        self.assertIn("installer\\StoriesPessoal.iss", script)
+        self.assertIn("StoriesPessoal-Setup-$Version.exe", script)
+        self.assertIn(
+            "_build_version.txt;", script.replace("$versionFile", "_build_version.txt")
+        )
+        for workflow in (CI_WORKFLOW.read_text(encoding="utf-8"), release):
+            self.assertIn("choco install innosetup", workflow)
+        # Loop de verificação, upload e criação da release.
+        self.assertEqual(
+            publish.count("StoriesPessoal-Setup-${RELEASE_VERSION}.exe"), 3
+        )
+        self.assertIn(
+            "StoriesPessoal-Setup-${{ needs.windows-build.outputs.version }}.exe",
+            publish,
+        )
+
+    def test_installer_never_kills_the_app_nor_deletes_user_data(self) -> None:
+        text = INSTALLER.read_text(encoding="utf-8-sig")
+
+        self.assertIn("PrivilegesRequired=lowest", text)
+        self.assertIn("CloseApplications=no", text)
+        self.assertNotIn("taskkill", text.lower())
+        self.assertNotIn("[UninstallDelete]", text)
+        self.assertNotIn("[InstallDelete]", text)
 
     def test_agents_documents_dynamic_version_and_verification(self) -> None:
         doc = AGENTS_DOC.read_text(encoding="utf-8")

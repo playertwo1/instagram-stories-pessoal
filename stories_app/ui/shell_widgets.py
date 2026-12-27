@@ -511,6 +511,9 @@ def setup_tray(win: MainWindow, app: QApplication) -> QSystemTrayIcon:
     def _quit_app() -> None:
         win.request_quit(app)
 
+    if not win.backend.is_demo:
+        win.updates.add_menu_actions(menu, act_quit)
+
     act_open.triggered.connect(win.show_and_focus)
     act_sync.triggered.connect(win.trigger_sync)
     act_folder.triggered.connect(win._open_video_folder)
