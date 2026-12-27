@@ -1,7 +1,8 @@
 #requires -Version 5.1
 param(
     [string]$Version = '',
-    [switch]$SkipTests
+    [switch]$SkipTests,
+    [switch]$SkipInstaller
 )
 
 $ErrorActionPreference = 'Stop'
@@ -56,6 +57,20 @@ if ($Version -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$' -or $Version.Contains('..'
     throw "Versao invalida '$Version'. Use apenas letras, numeros, '.', '_' e '-' (sem '..' ou caracteres especiais)."
 }
 
+function Resolve-InnoCompiler {
+    $candidates = @(
+        (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+        (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
+    )
+    $found = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (-not $found) {
+        throw 'Inno Setup 6 nao encontrado. Instale (choco install innosetup) ou use -SkipInstaller.'
+    }
+    return $found
+}
+
+$iscc = if ($SkipInstaller) { $null } else { Resolve-InnoCompiler }
 $python = Join-Path $root '.venv\Scripts\python.exe'
 if (-not (Test-Path $python)) { throw "Python .venv nao encontrado em $python" }
 
@@ -75,9 +90,15 @@ try {
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $root 'release_dist')
     New-Item -ItemType Directory -Path (Join-Path $root 'release_dist') -Force | Out-Null
 
+    # Versao lida em tempo de execucao por stories_app\updater.py.
+    $versionFile = Join-Path $root 'build\_build_version.txt'
+    New-Item -ItemType Directory -Path (Split-Path $versionFile) -Force | Out-Null
+    [System.IO.File]::WriteAllText($versionFile, $Version)
+
     $iconPath = Join-Path $root 'stories_app\ui\app_icon.ico'
     $commonCollect = @(
         '--collect-data', 'tzdata',
+        '--add-data', "$versionFile;stories_app",
         '--collect-all', 'curl_cffi',
         '--hidden-import', 'keyring.backends.Windows',
         '--hidden-import', 'win32ctypes.core',
@@ -167,11 +188,16 @@ try {
     $zipPath = Join-Path $root "release_dist\StoriesPessoal-$Version-Windows-x64.zip"
     Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipPath -Force
 
-    $hashes = @(
-        (Get-FileHash $guiExe -Algorithm SHA256),
-        (Get-FileHash $cliExe -Algorithm SHA256),
-        (Get-FileHash $zipPath -Algorithm SHA256)
-    ) | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" }
+    $artifacts = @($guiExe, $cliExe, $zipPath)
+    if ($iscc) {
+        Write-Host 'Gerando instalador (Inno Setup)...'
+        $fileVersion = if ($Version -match '^v?(\d+\.\d+\.\d+)') { $Matches[1] } else { '0.0.0' }
+        & $iscc /Qp "/DMyAppVersion=$Version" "/DMyFileVersion=$fileVersion" (Join-Path $root 'installer\StoriesPessoal.iss')
+        if ($LASTEXITCODE -ne 0) { throw 'Falha ao gerar o instalador' }
+        $artifacts += Join-Path $root "release_dist\StoriesPessoal-Setup-$Version.exe"
+    }
+
+    $hashes = $artifacts | ForEach-Object { Get-FileHash $_ -Algorithm SHA256 } | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" }
     $hashes | Out-File -FilePath (Join-Path $root 'release_dist\SHA256SUMS.txt') -Encoding ascii
 
     Write-Host 'Build concluido em release_dist\:' -ForegroundColor Green

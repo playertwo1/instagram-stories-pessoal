@@ -131,6 +131,12 @@ jobs:
           .\.venv\Scripts\python.exe -m pip install --upgrade pip
           .\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-ui.txt -r requirements-build.txt
 
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup --version=6.7.1 -y --no-progress
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
       - name: Build Windows release artifacts
         shell: pwsh
         env:
@@ -146,6 +152,7 @@ jobs:
           $requiredFiles = @(
             'release_dist\StoriesPessoal.exe',
             'release_dist\StoriesPessoal-CLI.exe',
+            "release_dist\StoriesPessoal-Setup-$($env:RELEASE_VERSION).exe",
             "release_dist\StoriesPessoal-$($env:RELEASE_VERSION)-Windows-x64.zip",
             'release_dist\SHA256SUMS.txt'
           )
@@ -165,6 +172,7 @@ jobs:
           path: |
             release_dist/StoriesPessoal.exe
             release_dist/StoriesPessoal-CLI.exe
+            release_dist/StoriesPessoal-Setup-${{ steps.resolve-version.outputs.version }}.exe
             release_dist/StoriesPessoal-${{ steps.resolve-version.outputs.version }}-Windows-x64.zip
             release_dist/SHA256SUMS.txt
           if-no-files-found: error
@@ -198,7 +206,7 @@ jobs:
           fi
 
           ZIP_NAME="StoriesPessoal-${RELEASE_VERSION}-Windows-x64.zip"
-          for f in "StoriesPessoal.exe" "StoriesPessoal-CLI.exe" "${ZIP_NAME}" "SHA256SUMS.txt"; do
+          for f in "StoriesPessoal.exe" "StoriesPessoal-CLI.exe" "StoriesPessoal-Setup-${RELEASE_VERSION}.exe" "${ZIP_NAME}" "SHA256SUMS.txt"; do
             if [[ ! -s "release_dist/${f}" ]]; then
               echo "Missing or empty release artifact: release_dist/${f}" >&2
               exit 1
@@ -213,6 +221,7 @@ jobs:
           subject-path: |
             release_dist/StoriesPessoal.exe
             release_dist/StoriesPessoal-CLI.exe
+            release_dist/StoriesPessoal-Setup-${{ needs.windows-build.outputs.version }}.exe
             release_dist/StoriesPessoal-${{ needs.windows-build.outputs.version }}-Windows-x64.zip
 
       - name: Publish GitHub Release
@@ -231,6 +240,7 @@ jobs:
               --clobber \
               "release_dist/StoriesPessoal.exe" \
               "release_dist/StoriesPessoal-CLI.exe" \
+              "release_dist/StoriesPessoal-Setup-${RELEASE_VERSION}.exe" \
               "${ZIP_FILE}" \
               "release_dist/SHA256SUMS.txt"
           else
@@ -247,6 +257,7 @@ jobs:
               "${PRERELEASE_FLAG[@]}" \
               "release_dist/StoriesPessoal.exe" \
               "release_dist/StoriesPessoal-CLI.exe" \
+              "release_dist/StoriesPessoal-Setup-${RELEASE_VERSION}.exe" \
               "${ZIP_FILE}" \
               "release_dist/SHA256SUMS.txt"
           fi

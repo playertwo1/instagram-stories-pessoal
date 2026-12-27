@@ -79,7 +79,10 @@ This generates and packages the following artifacts in `release_dist\`:
 - `release_dist\StoriesPessoal.exe`
 - `release_dist\StoriesPessoal-CLI.exe`
 - `release_dist\StoriesPessoal-<Version>-Windows-x64.zip`
+- `release_dist\StoriesPessoal-Setup-<Version>.exe` (Inno Setup 6, `installer\StoriesPessoal.iss`; skip with `-SkipInstaller`)
 - `release_dist\SHA256SUMS.txt`
+
+The in-app updater (`stories_app/updater.py`) only offers stable `vX.Y.Z` releases that contain both the installer and `SHA256SUMS.txt`. Do not rename these assets: installed copies look for these exact names. The build version is embedded as `stories_app/_build_version.txt`; source runs report `dev` and never self-update.
 
 #### Verifying Release Artifacts Locally
 
@@ -99,5 +102,6 @@ For assets downloaded from an official GitHub Release published by `.github/work
 ```bash
 gh attestation verify StoriesPessoal.exe --repo playertwo1/instagram-stories-pessoal
 gh attestation verify StoriesPessoal-CLI.exe --repo playertwo1/instagram-stories-pessoal
+gh attestation verify StoriesPessoal-Setup-<Version>.exe --repo playertwo1/instagram-stories-pessoal
 gh attestation verify StoriesPessoal-<Version>-Windows-x64.zip --repo playertwo1/instagram-stories-pessoal
 ```

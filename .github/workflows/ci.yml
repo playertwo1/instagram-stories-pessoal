@@ -80,6 +80,12 @@ jobs:
           .\.venv\Scripts\python.exe -m pip install --upgrade pip
           .\.venv\Scripts\python.exe -m pip install -r requirements.txt -r requirements-ui.txt -r requirements-build.txt
 
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup --version=6.7.1 -y --no-progress
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
       - name: Build Windows release artifacts
         shell: pwsh
         run: pwsh -File scripts/build_release.ps1 -SkipTests
@@ -98,6 +104,9 @@ jobs:
             }
           }
           $zipFiles = Get-ChildItem -Path 'release_dist' -Filter 'StoriesPessoal-*-Windows-x64.zip' -File
+          if (-not (Get-ChildItem -Path 'release_dist' -Filter 'StoriesPessoal-Setup-*.exe' -File)) {
+            throw 'Missing expected installer in release_dist\'
+          }
           if ($zipFiles.Count -eq 0) {
             throw 'Missing expected release ZIP archive in release_dist\'
           }

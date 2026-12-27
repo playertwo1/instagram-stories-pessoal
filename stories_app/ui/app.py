@@ -44,6 +44,7 @@ from stories_app.ui.shell_widgets import (
 )
 from stories_app.ui.single_instance import SingleInstanceGuard
 from stories_app.ui.theme import APP_QSS, PALETTE
+from stories_app.ui.updates import UpdateManager
 from stories_app.ui.widgets import update_badge
 from stories_app.ui.workers import WorkerPool
 
@@ -97,6 +98,10 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
 
         self.banners = ShellBanners()
         root.addWidget(self.banners)
+        self.updates = UpdateManager(
+            self, state_dir=backend.lock_path.parent, app_dir=stories.ROOT
+        )
+        root.addWidget(self.updates.bar)
         self._build_tabs(root)
 
         self.footer = FooterBar()
@@ -296,6 +301,7 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
         self._snapshot_pending = self._history_pending = False
         self._snapshot_pending_light = self._snapshot_pending_periodic = None
         self.poll_timer.stop()
+        self.updates.stop()
         self._startup_diag_timer.stop()
         self.banners.stop_timers()
         self.history_tab.stop_timers()
@@ -560,6 +566,8 @@ def run_gui(*, minimized: bool = False, demo: bool = False) -> int:
     app.setQuitOnLastWindowClosed(not tray_available)
     if not minimized or not tray_available:
         win.show()
+    if not demo:
+        win.updates.start()
     try:
         return app.exec()
     finally:

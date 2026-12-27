@@ -51,12 +51,21 @@ Automação diária e painel na bandeja do Windows para publicar **1 Story de v�
 
 ## Download Rápido (Windows x64)
 
-Baixe diretamente na página de [**Releases (v2.2.0)**](https://github.com/playertwo1/instagram-stories-pessoal/releases/tag/v2.2.0):
+Baixe na página da [**última release**](https://github.com/playertwo1/instagram-stories-pessoal/releases/latest):
 
+- **`StoriesPessoal-Setup-<versão>.exe`** — Instalador recomendado. Não pede administrador, cria o atalho no menu Iniciar e habilita a atualização pelo painel.
 - **`StoriesPessoal.exe`** — Aplicativo standalone de bandeja e painel (abre direto a interface gráfica).
 - **`StoriesPessoal-CLI.exe`** — Executável de terminal e Agendador (sem dependência do Qt).
-- **`StoriesPessoal-v2.2.0-Windows-x64.zip`** — Pacote portátil completo com ambos os executáveis, `.env.example` e documentação.
+- **`StoriesPessoal-<versão>-Windows-x64.zip`** — Pacote portátil completo com ambos os executáveis, `.env.example` e documentação.
 - **`SHA256SUMS.txt`** — Checksums SHA-256 para verificação de integridade.
+
+### Instalação e atualizações
+
+- O instalador sugere `%LOCALAPPDATA%\Programs\StoriesPessoal`. Se você já usa a versão portátil, **escolha a mesma pasta** para manter `.env`, `state\`, `data\` e o agendamento.
+- Com o painel aberto (inclusive na bandeja), o app consulta o GitHub uma vez por dia. Havendo versão nova, mostra um aviso; ao clicar em **Atualizar agora**, ele baixa o instalador, confere o SHA-256, fecha, atualiza e abre de novo.
+- Nada é instalado sem o seu clique, nem durante um envio ou sincronização. No menu da bandeja é possível procurar na hora ou desligar a consulta automática.
+- Versões até a 2.2.2 não têm esse recurso: instale a nova uma vez à mão.
+- Desinstalar mantém seus dados na pasta. Os executáveis não têm assinatura digital, então o Windows SmartScreen pode exibir um aviso.
 
 ### Configuração e diagnóstico no painel
 
