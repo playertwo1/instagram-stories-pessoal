@@ -319,17 +319,18 @@ class SchemaCacheTests(unittest.TestCase):
 
         migrated = stories.database(self.db_path)
         try:
-            self.assertEqual(SCHEMA_VERSION, 2)
+            self.assertEqual(SCHEMA_VERSION, 3)
             self.assertEqual(
                 migrated.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION
             )
             indexes = {
                 row["name"]
                 for row in migrated.execute(
-                    "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'videos'"
+                    "SELECT name FROM sqlite_master WHERE type = 'index'"
                 ).fetchall()
             }
             self.assertIn("idx_videos_active_id", indexes)
+            self.assertIn("idx_attempts_resolved_at", indexes)
         finally:
             migrated.close()
 

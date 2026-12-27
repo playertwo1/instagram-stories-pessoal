@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import sqlite3
 import subprocess
@@ -81,6 +82,9 @@ class AppBackend:
         self._health_service = health_service
         self._cached_schedule: dict | None = None
         self._last_snapshot_fingerprint: tuple | None = None
+        self._cached_tray_status: dict | None = None
+        self._cached_tray_fingerprint: tuple | None = None
+        self._notifications_drained: bool = False
         self.last_framed_thumb_error: str | None = None
 
     @property
@@ -142,10 +146,76 @@ class AppBackend:
             return _unknown_provider
         return None
 
+    @staticmethod
+    def _is_non_empty_file(path: Path) -> bool:
+        try:
+            return path.is_file() and path.stat().st_size > 0
+        except OSError:
+            return False
+
+    @staticmethod
+    def _extract_tray_envelope(snap: dict) -> dict:
+        keys = (
+            "version",
+            "generated_at_utc",
+            "timezone",
+            "local_now",
+            "account",
+            "tray_state",
+            "tray_label",
+            "today_status",
+            "headline",
+            "cycle",
+            "attempt_summary",
+            "pause",
+            "blocking_reason",
+        )
+        return copy.deepcopy({k: snap.get(k) for k in keys if k in snap})
+
+    def _schedule_cache_key(self) -> tuple | None:
+        sched = self._cached_schedule
+        if sched is None:
+            return None
+        return (
+            bool(sched.get("supported")),
+            bool(sched.get("exists")),
+            bool(sched.get("enabled")),
+            sched.get("state"),
+            bool(sched.get("timezone_mismatch")),
+            bool(sched.get("time_mismatch")),
+            sched.get("scheduled_time"),
+        )
+
+    def _build_cached_tray_response(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        unchanged: bool = False,
+    ) -> tuple[dict, None, dict | None]:
+        assert self._cached_tray_status is not None
+        status = copy.deepcopy(self._cached_tray_status)
+        status["generated_at_utc"] = self.clock.utc_now_iso()
+        status["local_now"] = self.clock.local_now().isoformat(timespec="seconds")
+        if unchanged:
+            status["unchanged"] = True
+        if self._notifications_drained:
+            notif: dict | None = None
+        else:
+            notif = IncidentTracker(conn, clock=self.clock).pending_notification(status)
+            self._notifications_drained = notif is None
+        return status, None, notif
+
     def load_tray_status(self) -> tuple[dict, str | None, dict | None]:
         """Carrega apenas o estado leve da bandeja e notificações (sem disco, .env, keyring ou histórico)."""
         conn = self._connect()
         try:
+            fingerprint = self._compute_state_fingerprint(conn)
+            if (
+                self._cached_tray_fingerprint is not None
+                and fingerprint == self._cached_tray_fingerprint
+                and self._cached_tray_status is not None
+            ):
+                return self._build_cached_tray_response(conn, unchanged=False)
             status = get_tray_status_snapshot(
                 conn,
                 clock=self.clock,
@@ -153,6 +223,9 @@ class AppBackend:
                 allow_schedule_subprocess=False,
             )
             notif = IncidentTracker(conn, clock=self.clock).pending_notification(status)
+            self._cached_tray_status = self._extract_tray_envelope(status)
+            self._cached_tray_fingerprint = fingerprint
+            self._notifications_drained = notif is None
             return status, None, notif
         finally:
             conn.close()
@@ -165,7 +238,7 @@ class AppBackend:
         except OSError:
             return (False, 0, 0)
 
-    def _compute_state_fingerprint(self, conn: sqlite3.Connection) -> tuple:
+    def _compose_state_fingerprint(self, db_fingerprint: tuple) -> tuple:
         env_path = (
             self._health_service.env_path
             if self._health_service is not None
@@ -177,12 +250,18 @@ class AppBackend:
             else 0
         )
         return (
-            get_dashboard_state_fingerprint(conn, clock=self.clock),
+            db_fingerprint,
             self._path_stat_key(self.video_dir),
             self._path_stat_key(env_path),
             self._path_stat_key(self.session_path),
             cache_version,
             self.is_demo,
+            self._schedule_cache_key(),
+        )
+
+    def _compute_state_fingerprint(self, conn: sqlite3.Connection) -> tuple:
+        return self._compose_state_fingerprint(
+            get_dashboard_state_fingerprint(conn, clock=self.clock)
         )
 
     def load_snapshot(
@@ -201,25 +280,22 @@ class AppBackend:
             return self.load_tray_status()
         conn = self._connect()
         try:
+            db_fingerprint: tuple | None = None
             if periodic:
-                fingerprint = self._compute_state_fingerprint(conn)
+                db_fingerprint = get_dashboard_state_fingerprint(conn, clock=self.clock)
+                fingerprint = self._compose_state_fingerprint(db_fingerprint)
                 if (
                     self._last_snapshot_fingerprint is not None
                     and fingerprint == self._last_snapshot_fingerprint
+                    and self._cached_tray_status is not None
                 ):
-                    status = get_tray_status_snapshot(
-                        conn,
-                        clock=self.clock,
-                        schedule_inspector=self._tray_schedule_inspector(),
-                        allow_schedule_subprocess=False,
-                    )
-                    notif = IncidentTracker(
-                        conn, clock=self.clock
-                    ).pending_notification(status)
-                    status["unchanged"] = True
-                    return status, None, notif
-            elif not self.is_demo:
-                self.health_service.invalidate_cache()
+                    return self._build_cached_tray_response(conn, unchanged=True)
+            else:
+                self._cached_tray_status = None
+                self._cached_tray_fingerprint = None
+                self._notifications_drained = False
+                if not self.is_demo:
+                    self.health_service.invalidate_cache()
 
             dir_stats: dict[str, int] = {}
             snap = get_dashboard_snapshot(
@@ -246,7 +322,13 @@ class AppBackend:
                 target_thumb: Path | None = (
                     self.thumb_dir / f"{cand['sha256'][:16]}.jpg"
                 )
-                if target_thumb is not None and not target_thumb.is_file():
+                if target_thumb is not None and not self._is_non_empty_file(
+                    target_thumb
+                ):
+                    try:
+                        target_thumb.unlink(missing_ok=True)
+                    except OSError:
+                        pass
                     try:
                         stories.make_thumbnail(
                             Path(cand["path"]), output_path=target_thumb
@@ -257,7 +339,7 @@ class AppBackend:
                             or "Não foi possível gerar a prévia local do vídeo."
                         )
                         target_thumb = None
-                if target_thumb and target_thumb.is_file():
+                if target_thumb is not None and self._is_non_empty_file(target_thumb):
                     thumb_file = str(target_thumb)
                 elif thumb_error is None:
                     thumb_error = "Não foi possível gerar a prévia local do vídeo."
@@ -279,7 +361,13 @@ class AppBackend:
                 }
             else:
                 snap["setup_state"] = None
-            self._last_snapshot_fingerprint = self._compute_state_fingerprint(conn)
+            if db_fingerprint is None:
+                db_fingerprint = get_dashboard_state_fingerprint(conn, clock=self.clock)
+            final_fingerprint = self._compose_state_fingerprint(db_fingerprint)
+            self._last_snapshot_fingerprint = final_fingerprint
+            self._cached_tray_status = self._extract_tray_envelope(snap)
+            self._cached_tray_fingerprint = final_fingerprint
+            self._notifications_drained = notif is None
             return snap, thumb_file, notif
         finally:
             conn.close()
@@ -374,7 +462,11 @@ class AppBackend:
             )
             return None
         target_thumb = self.thumb_dir / f"framed_{framed_copy.copy_sha256[:16]}.jpg"
-        if not target_thumb.is_file():
+        if not self._is_non_empty_file(target_thumb):
+            try:
+                target_thumb.unlink(missing_ok=True)
+            except OSError:
+                pass
             try:
                 stories.make_thumbnail(framed_copy.copy_path, output_path=target_thumb)
             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -383,7 +475,7 @@ class AppBackend:
                     or "Não foi possível gerar a prévia da cópia 9:16."
                 )
                 return None
-        if target_thumb.is_file():
+        if self._is_non_empty_file(target_thumb):
             return str(target_thumb)
         self.last_framed_thumb_error = "Não foi possível gerar a prévia da cópia 9:16."
         return None

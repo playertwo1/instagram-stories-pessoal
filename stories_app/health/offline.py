@@ -12,6 +12,7 @@ from .. import settings_store as ss
 from ..sanitizer import sanitize_text
 from . import models as _hm
 from .models import _TOOL_LABELS, FAIL, OK, SKIP, WARN, CheckResult, _r
+from .schedule import _schedule_check
 
 
 def _resolve_db_check() -> Callable[..., CheckResult]:
@@ -228,7 +229,11 @@ def run_offline_checks(
     res.append(_cache_media_check(video_dir))
 
     if check_windows and schedule_inspector is not None:
-        res.append(_schedule_check(schedule_inspector))
+        res.append(
+            _schedule_check(
+                schedule_inspector, expected_post_time=settings.get("POST_TIME")
+            )
+        )
     return res
 
 
@@ -311,34 +316,3 @@ def _cache_media_check(video_dir: Path) -> CheckResult:
         return CheckResult("media", "Vídeos no cache", OK, f"{n} arquivo(s) .mp4.")
     fix = "Cache vazio: clique em Atualizar fila ou confira a pasta do Drive."
     return CheckResult("media", "Vídeos no cache", WARN, "", fix, action="sync")
-
-
-def _schedule_check(inspector: Callable[[], dict]) -> CheckResult:
-    lbl = "Tarefa agendada do Windows"
-    try:
-        info = inspector()
-    except Exception as exc:  # noqa: BLE001  # leitura nunca derruba o diagnóstico
-        msg = sanitize_text(str(exc))
-        return CheckResult(
-            "schedule", lbl, WARN, msg, "Não consegui consultar o Agendador."
-        )
-    if not info.get("supported", True):
-        return CheckResult("schedule", lbl, SKIP, "Só existe no Windows.")
-    if not info.get("exists"):
-        fix = "Tarefa ainda não registrada. Clique em Ativar agendamento para publicar automaticamente todo dia."
-        return CheckResult("schedule", lbl, FAIL, "", fix, action="register_task")
-    if not info.get("enabled", True):
-        msg = "Existe, mas está desativada."
-        fix = "Clique em Ativar agendamento para reativar a publicação diária."
-        return CheckResult("schedule", lbl, FAIL, msg, fix, action="register_task")
-    if info.get("timezone_mismatch"):
-        msg = "Ativa, mas o fuso do Windows difere do configurado."
-        fix = "Ajuste o fuso do Windows ou confirme o horário da tarefa."
-        return CheckResult("schedule", lbl, WARN, msg, fix)
-    last = info.get("last_result")
-    if last not in (None, 0, 267011):  # 267011 = ainda não executou
-        msg = "Ativa, mas a última execução terminou com erro."
-        fix = "Veja a aba Histórico para entender a última falha."
-        tech = f"Código de saída do Agendador do Windows: {last} (consulte logs/)"
-        return CheckResult("schedule", lbl, WARN, msg, fix, technical_detail=tech)
-    return CheckResult("schedule", lbl, OK, "Registrada e ativa.")

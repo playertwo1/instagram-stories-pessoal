@@ -93,7 +93,9 @@ def read_settings(env_path: Path) -> dict[str, str]:
     if env_path.is_file():
         from dotenv import dotenv_values
 
-        for key, val in dotenv_values(env_path).items():
+        with env_path.open("r", encoding="utf-8") as fh:
+            parsed = dotenv_values(stream=fh)
+        for key, val in parsed.items():
             if key in values and val is not None:
                 values[key] = val
     if values["IG_USERNAME"] == PLACEHOLDER_USER:

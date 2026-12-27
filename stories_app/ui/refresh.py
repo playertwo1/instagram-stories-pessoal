@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from stories_app.ui.theme import PALETTE
-from stories_app.ui.widgets import update_badge
 from stories_app.ui.workers import HistoryWorker, SnapshotWorker
 
 if TYPE_CHECKING:
@@ -13,8 +11,9 @@ if TYPE_CHECKING:
 
     from stories_app.ui.backend import AppBackend
     from stories_app.ui.history_tab import HistoryTab
+    from stories_app.ui.next_tab import NextTab
     from stories_app.ui.queue_tab import QueueTab
-    from stories_app.ui.shell_widgets import HeaderBar, ShellBanners
+    from stories_app.ui.shell_widgets import FooterBar, HeaderBar, ShellBanners
     from stories_app.ui.workers import WorkerPool
 
 
@@ -25,12 +24,16 @@ class WindowRefreshMixin:
         backend: AppBackend
         snapshot: dict
         header: HeaderBar
+        footer: FooterBar
         banners: ShellBanners
         tabs: QTabWidget
+        next_tab: NextTab
         queue_tab: QueueTab
         history_tab: HistoryTab
         _worker_pool: WorkerPool
         _shutting_down: bool
+        _snapshot_state: str
+        _snapshot_error: str
         _snapshot_seq: int
         _applied_snapshot_seq: int
         _snapshot_worker: SnapshotWorker | None
@@ -63,6 +66,8 @@ class WindowRefreshMixin:
         ) -> None: ...
 
     def _init_refresh_state(self) -> None:
+        self._snapshot_state = "loading"
+        self._snapshot_error = ""
         self._snapshot_seq = self._applied_snapshot_seq = 0
         self._snapshot_worker = None
         self._snapshot_pending = False
@@ -124,6 +129,8 @@ class WindowRefreshMixin:
         self._snapshot_pending = False
         self._snapshot_pending_light = None
         self._snapshot_pending_periodic = None
+        if not self.snapshot and not light_poll:
+            self._set_unloaded_loading_state()
         include_history = (not periodic) or self._is_history_tab_active()
         worker = SnapshotWorker(
             self.backend,
@@ -163,17 +170,46 @@ class WindowRefreshMixin:
                 periodic=bool(self._snapshot_pending_periodic),
             )
 
+    def _set_unloaded_loading_state(self) -> None:
+        self._snapshot_state = "loading"
+        self._snapshot_error = ""
+        if not self._busy:
+            self.header.set_loading_state()
+            self.footer.set_loading()
+            self._update_tray_appearance("offline", "Stories Pessoal — Carregando")
+        self.next_tab.set_loading_state()
+        self.queue_tab.set_loading_state()
+        self.history_tab.set_initial_loading_state()
+
+    def _sync_unloaded_shell_state(self) -> None:
+        if self._snapshot_state == "failed":
+            self.header.set_error_state(self._snapshot_error)
+            self.footer.set_error()
+            self._update_tray_appearance(
+                "needs_attention", "Stories Pessoal — Erro ao atualizar"
+            )
+        else:
+            self.header.set_loading_state()
+            self.footer.set_loading()
+            self._update_tray_appearance("offline", "Stories Pessoal — Carregando")
+
     def _on_snapshot_failed(self, request_id: int, msg: str) -> None:
         if request_id < self._snapshot_seq:
             return
-        if not self._busy:
-            self.header.lbl_subtitle.setText(f"Erro ao ler painel: {msg}")
-            update_badge(
-                self.header.lbl_status_pill,
-                "Erro ao atualizar",
-                PALETTE["attention"],
-                PALETTE["attention_bg"],
-            )
+        if not self.snapshot:
+            self._snapshot_state = "failed"
+            self._snapshot_error = msg
+            if not self._busy:
+                self.header.set_error_state(msg)
+                self.footer.set_error()
+                self._update_tray_appearance(
+                    "needs_attention", "Stories Pessoal — Erro ao atualizar"
+                )
+            self.next_tab.set_error_state(msg)
+            self.queue_tab.set_error_state(msg)
+            self.history_tab.set_initial_error_state(msg)
+        elif not self._busy:
+            self.header.set_error_state(msg)
             self._update_tray_appearance(
                 "needs_attention", "Stories Pessoal — Erro ao atualizar"
             )

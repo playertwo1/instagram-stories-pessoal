@@ -40,6 +40,7 @@ class HistoryTab(QWidget):
     filters_changed = Signal()
     resolve_requested = Signal(dict)
     goto_next_requested = Signal()
+    retry_snapshot_requested = Signal()
 
     def __init__(
         self, parent: QWidget | None = None, *, initial_date: date | None = None
@@ -49,6 +50,7 @@ class HistoryTab(QWidget):
         self._total_pages = 1
         self._loading = False
         self._busy = False
+        self._has_loaded_once = False
         self._last_history_sig: object = None
         self._history_resolve_buttons: list[QPushButton] = []
 
@@ -215,6 +217,42 @@ class HistoryTab(QWidget):
     def clear_error(self) -> None:
         self.error_banner.hide_banner()
 
+    def _clear_history_cards(self) -> None:
+        self._history_resolve_buttons.clear()
+        while self.history_list_layout.count() > 1:
+            item = self.history_list_layout.takeAt(0)
+            w = item.widget() if item is not None else None
+            if w is not None:
+                w.deleteLater()
+
+    def set_initial_loading_state(self) -> None:
+        if self._has_loaded_once:
+            return
+        self.clear_error()
+        self._last_history_sig = None
+        self._clear_history_cards()
+        card = EmptyStateCard(
+            "Carregando histórico…",
+            "Lendo o registro de tentativas de publicação.",
+        )
+        self.history_list_layout.insertWidget(0, card)
+        self.set_loading(True)
+
+    def set_initial_error_state(self, message: str) -> None:
+        if self._has_loaded_once:
+            return
+        self.clear_error()
+        self.set_loading(False)
+        self._last_history_sig = None
+        self._clear_history_cards()
+        detail = message.strip() or "Erro desconhecido ao ler os dados do painel."
+        card = EmptyStateCard(
+            "Não foi possível carregar o histórico",
+            f"Erro ao ler painel: {detail}",
+            actions=[("Tentar novamente", self.retry_snapshot_requested.emit, True)],
+        )
+        self.history_list_layout.insertWidget(0, card)
+
     def set_loading(self, loading: bool) -> None:
         self._loading = bool(loading)
         if self._loading:
@@ -276,6 +314,9 @@ class HistoryTab(QWidget):
 
     def update_view(self, snap: dict, *, busy: bool = False) -> None:
         self._busy = bool(busy)
+        self._has_loaded_once = True
+        if self._loading:
+            self.set_loading(False)
         hist = snap.get("history") or {}
         items = hist.get("items") or []
         has_filter = self.status_filter() != "all" or bool(self.date_filter())

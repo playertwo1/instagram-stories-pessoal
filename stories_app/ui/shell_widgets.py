@@ -75,12 +75,13 @@ class HeaderBar(QWidget):
         header.addLayout(title_box, 1)
 
         self.lbl_status_pill = make_badge(
-            "Pronto", PALETTE["success"], PALETTE["success_bg"]
+            "Carregando", PALETTE["text_secondary"], PALETTE["surface_alt"]
         )
         header.addWidget(self.lbl_status_pill, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.btn_pause = QPushButton("Pausar até…")
         self.btn_pause.setAccessibleName("Pausar ou retomar agendamento")
+        self.btn_pause.setEnabled(False)
         self.btn_sync = QPushButton("Atualizar fila")
         self.btn_sync.setAccessibleName("Atualizar fila do cache")
         header.addWidget(self.btn_pause)
@@ -88,6 +89,24 @@ class HeaderBar(QWidget):
 
         self.btn_pause.clicked.connect(self.pause_requested.emit)
         self.btn_sync.clicked.connect(self.sync_requested.emit)
+
+    def set_loading_state(self) -> None:
+        self.lbl_subtitle.setText("Carregando estado…")
+        update_badge(
+            self.lbl_status_pill,
+            "Carregando",
+            PALETTE["text_secondary"],
+            PALETTE["surface_alt"],
+        )
+
+    def set_error_state(self, message: str) -> None:
+        self.lbl_subtitle.setText(f"Erro ao ler painel: {message}")
+        update_badge(
+            self.lbl_status_pill,
+            "Erro ao atualizar",
+            PALETTE["attention"],
+            PALETTE["attention_bg"],
+        )
 
     def update_status_badge(self, snap: dict) -> None:
         fg, bg = badge_colors_for_tray_state(snap.get("tray_state", "ready"))
@@ -126,6 +145,7 @@ class FooterBar(QFrame):
 
         self.chk_startup = QCheckBox("Iniciar painel na bandeja com o Windows")
         self.chk_startup.setAccessibleName("Iniciar painel na bandeja com o Windows")
+        self.chk_startup.setEnabled(False)
         controls_row.addWidget(self.chk_startup)
         controls_row.addStretch(1)
         foot_lay.addLayout(controls_row)
@@ -133,16 +153,49 @@ class FooterBar(QFrame):
         self.btn_register_task.clicked.connect(self.register_task_requested.emit)
         self.chk_startup.toggled.connect(self.startup_toggled.emit)
 
+    def set_loading(self) -> None:
+        self.lbl_schedule.setStyleSheet("")
+        self.lbl_schedule.setText("Agendamento do Windows: consultando…")
+        self.btn_register_task.setVisible(False)
+        self.chk_startup.setEnabled(False)
+
+    def set_error(self, _message: str = "") -> None:
+        self.lbl_schedule.setStyleSheet("")
+        self.lbl_schedule.setText(
+            "Agendamento do Windows: indisponível até carregar o painel"
+        )
+        self.btn_register_task.setVisible(False)
+        self.chk_startup.setEnabled(False)
+
     def update_from_snapshot(
         self, snap: dict, *, schedule_in_strip: bool = False
     ) -> None:
         sched = snap.get("schedule") or {}
+        time_mismatch = bool(sched.get("time_mismatch"))
+        self.lbl_schedule.setStyleSheet("")
         if sched.get("exists"):
             estado = "Ativo" if sched.get("enabled") else "Desabilitado"
             txt = (
                 f"Agendamento diário: {estado} · "
                 f"Próxima: {sched.get('next_run_at') or '—'} · Última: {sched.get('last_run_at') or '—'}"
             )
+            if time_mismatch:
+                sched_time = sched.get("scheduled_time")
+                cfg_time = (
+                    sched.get("configured_post_time")
+                    or (snap.get("setup_state") or {}).get("post_time")
+                    or ""
+                )
+                if sched_time and cfg_time:
+                    txt += (
+                        f" · ATENÇÃO: tarefa no Windows está às {sched_time}, "
+                        f"diferente do horário configurado ({cfg_time})!"
+                    )
+                else:
+                    txt += " · ATENÇÃO: horário da tarefa no Windows diverge do configurado!"
+                self.lbl_schedule.setStyleSheet(
+                    f"color: {PALETTE['attention']}; font-weight: 600;"
+                )
             if sched.get("timezone_mismatch"):
                 tz_name = (
                     sched.get("expected_timezone")
@@ -150,11 +203,26 @@ class FooterBar(QFrame):
                     or settings_store.DEFAULTS["TIMEZONE"]
                 )
                 txt += f" · ATENÇÃO: fuso horário do Windows diverge de {settings_store.timezone_label(tz_name)}!"
-            self.btn_register_task.setVisible(
-                not bool(sched.get("enabled")) and not schedule_in_strip
-            )
+            if time_mismatch and sched.get("enabled"):
+                self.btn_register_task.setText("Atualizar agendamento")
+                self.btn_register_task.setAccessibleName(
+                    "Atualizar horário do agendamento diário no Windows"
+                )
+                self.btn_register_task.setVisible(not schedule_in_strip)
+            else:
+                self.btn_register_task.setText("Ativar agendamento")
+                self.btn_register_task.setAccessibleName(
+                    "Ativar agendamento diário no Windows"
+                )
+                self.btn_register_task.setVisible(
+                    not bool(sched.get("enabled")) and not schedule_in_strip
+                )
         elif sched.get("supported"):
             txt = "Agendamento diário: não registrado"
+            self.btn_register_task.setText("Ativar agendamento")
+            self.btn_register_task.setAccessibleName(
+                "Ativar agendamento diário no Windows"
+            )
             self.btn_register_task.setVisible(not schedule_in_strip)
         else:
             txt = "Agendamento diário: indisponível fora do Windows."
@@ -165,59 +233,17 @@ class FooterBar(QFrame):
         self.chk_startup.blockSignals(False)
 
 
-class ActionErrorBanner(QFrame):
+class ActionErrorBanner(ActionBanner):
     """Faixa inline descartável de erro de ação com recuperação e detalhes técnicos opcionais."""
 
-    dismissed = Signal()
-
     def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setObjectName("CardAlt")
-        self._on_primary: Callable[[], object] | None = None
-        self._on_secondary: Callable[[], object] | None = None
-        self.details_disclosure: TechnicalDetailsDisclosure | None = None
-
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(14, 10, 14, 10)
-        outer.setSpacing(6)
-
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(10)
-
-        self.lbl_message = QLabel("")
-        self.lbl_message.setWordWrap(True)
-        self.lbl_message.setStyleSheet(f"color: {PALETTE['danger']}; font-weight: 600;")
-
-        self.btn_secondary = QPushButton("")
-        self.btn_secondary.setVisible(False)
-        self.btn_action = QPushButton("")
-        self.btn_action.setObjectName("PrimaryButton")
-        self.btn_action.setVisible(False)
-        self.btn_dismiss = QPushButton("✕")
-        self.btn_dismiss.setAccessibleName("Fechar aviso de erro")
-        self.btn_dismiss.setFixedSize(28, 28)
-        self.btn_dismiss.setStyleSheet(
-            f"QPushButton {{ background: transparent; color: {PALETTE['text_secondary']}; "
-            "border: 2px solid transparent; border-radius: 6px; padding: 0px; font-weight: 600; }"
-            f"QPushButton:hover {{ color: {PALETTE['text']}; }}"
-            f"QPushButton:focus {{ border: 2px solid {PALETTE['primary']}; }}"
+        super().__init__(
+            parent,
+            dismissible=True,
+            auto_hide_on_action=True,
+            dismiss_accessible_name="Fechar aviso de erro",
         )
-
-        row.addWidget(self.lbl_message, 1)
-        row.addWidget(self.btn_secondary)
-        row.addWidget(self.btn_action)
-        row.addWidget(self.btn_dismiss)
-        outer.addLayout(row)
-
-        self._details_slot = QVBoxLayout()
-        self._details_slot.setContentsMargins(0, 0, 0, 0)
-        outer.addLayout(self._details_slot)
-
-        self.btn_action.clicked.connect(self._handle_primary)
-        self.btn_secondary.clicked.connect(self._handle_secondary)
-        self.btn_dismiss.clicked.connect(self._handle_dismiss)
-        self.setVisible(False)
+        self.details_disclosure: TechnicalDetailsDisclosure | None = None
 
     def _clear_details(self) -> None:
         if self.details_disclosure is not None:
@@ -225,6 +251,7 @@ class ActionErrorBanner(QFrame):
             self.details_disclosure.setParent(None)
             self.details_disclosure.deleteLater()
             self.details_disclosure = None
+            self._details_slot.setContentsMargins(0, 0, 0, 0)
 
     def show_error(
         self,
@@ -236,56 +263,26 @@ class ActionErrorBanner(QFrame):
         on_secondary: Callable[[], object] | None = None,
         technical_details: str | None = None,
     ) -> None:
-        self.setStyleSheet(
-            f"QFrame#CardAlt {{ background-color: {PALETTE['danger_bg']}; "
-            f"border: 1px solid {PALETTE['danger']}; border-radius: 10px; }}"
-        )
-        self.lbl_message.setText(text)
-        self._on_primary = on_action
-        self._on_secondary = on_secondary
-        self.btn_action.setVisible(bool(action_text and on_action is not None))
-        if action_text and on_action is not None:
-            self.btn_action.setText(action_text)
-        self.btn_secondary.setVisible(bool(secondary_text and on_secondary is not None))
-        if secondary_text and on_secondary is not None:
-            self.btn_secondary.setText(secondary_text)
         self._clear_details()
+        super().show_message(
+            text,
+            tone="danger",
+            action_text=action_text,
+            on_action=on_action,
+            secondary_text=secondary_text,
+            on_secondary=on_secondary,
+        )
         if technical_details and technical_details.strip():
             self.details_disclosure = TechnicalDetailsDisclosure(
                 technical_details.strip(),
                 accessible_name="Detalhes técnicos do erro da ação",
             )
+            self._details_slot.setContentsMargins(0, 6, 0, 0)
             self._details_slot.addWidget(self.details_disclosure)
-        self.setVisible(True)
 
     def hide_banner(self) -> None:
-        self._on_primary = self._on_secondary = None
-        self.lbl_message.setText("")
-        self.btn_action.setVisible(False)
-        self.btn_secondary.setVisible(False)
         self._clear_details()
-        self.setStyleSheet("")
-        self.setVisible(False)
-
-    def set_actions_enabled(self, enabled: bool) -> None:
-        self.btn_action.setEnabled(enabled)
-        self.btn_secondary.setEnabled(enabled)
-
-    def _handle_primary(self) -> None:
-        cb = self._on_primary
-        self.hide_banner()
-        if cb is not None:
-            cb()
-
-    def _handle_secondary(self) -> None:
-        cb = self._on_secondary
-        self.hide_banner()
-        if cb is not None:
-            cb()
-
-    def _handle_dismiss(self) -> None:
-        self.hide_banner()
-        self.dismissed.emit()
+        super().hide_banner()
 
 
 class ShellBanners(QWidget):

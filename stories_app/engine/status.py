@@ -149,9 +149,19 @@ def _build_sync_and_schedule(
         schedule_inspector()
         if schedule_inspector is not None
         else inspect_windows_task(
-            expected_timezone=tz_name, allow_subprocess=allow_schedule_subprocess
+            expected_timezone=tz_name,
+            expected_post_time=post_time,
+            allow_subprocess=allow_schedule_subprocess,
         )
     )
+    if (
+        isinstance(schedule, dict)
+        and "time_mismatch" not in schedule
+        and schedule.get("exists")
+        and schedule.get("enabled")
+        and schedule.get("scheduled_time")
+    ):
+        schedule["time_mismatch"] = schedule["scheduled_time"] != post_time
     if include_start_with_windows:
         schedule["start_with_windows"] = _engine_attr(
             "get_start_with_windows", get_start_with_windows

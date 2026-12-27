@@ -909,10 +909,12 @@ class AsyncUiWorkersTests(unittest.TestCase):
             side_effect=lambda *args: warnings.append(str(args[2])),
         ):
             cfg._save()
-            pump_until(lambda: len(warnings) == 1)
+            pump_until(lambda: not cfg._saving and cfg.error_banner.isVisible())
+        self.assertEqual(warnings, [])
         self.assertTrue(cfg.lbl_error.isVisible())
         self.assertIn(PALETTE["danger"], cfg.lbl_error.styleSheet())
         self.assertIn("acesso negado", cfg.lbl_error.text())
+        self.assertEqual(cfg.error_banner.btn_action.text(), "Tentar atualizar horário")
         self.assertFalse(cfg.lbl_feedback.isVisible())
 
         # 2. task_time_fn raises exception -> _on_task_time_failed
@@ -926,7 +928,14 @@ class AsyncUiWorkersTests(unittest.TestCase):
             side_effect=lambda *args: warnings.append(str(args[2])),
         ):
             cfg._save()
-            pump_until(lambda: len(warnings) == 2)
+            pump_until(
+                lambda: (
+                    not cfg._saving
+                    and cfg.error_banner.isVisible()
+                    and "schtasks falhou" in cfg.lbl_error.text()
+                )
+            )
+        self.assertEqual(warnings, [])
         self.assertTrue(cfg.lbl_error.isVisible())
         self.assertIn(PALETTE["danger"], cfg.lbl_error.styleSheet())
         self.assertIn("schtasks falhou", cfg.lbl_error.text())
@@ -1004,10 +1013,17 @@ class AsyncUiWorkersTests(unittest.TestCase):
                 ),
             ):
                 cfg._save()
-                pump_until(lambda: len(warnings) == 1 and not cfg._saving)
+                pump_until(
+                    lambda: (
+                        len(events) == 1
+                        and not cfg._saving
+                        and cfg.error_banner.isVisible()
+                    )
+                )
             self.assertEqual(task_calls, ["10:30", "11:15"])
             self.assertEqual(busy_on_saved, [False, False])
-            self.assertEqual(events, ["saved", "warning"])
+            self.assertEqual(events, ["saved"])
+            self.assertEqual(warnings, [])
             self.assertTrue(cfg.lbl_pwd_error.isVisible())
             self.assertIn("keyring bloqueado", cfg.lbl_pwd_error.text())
             self.assertTrue(cfg.lbl_error.isVisible())
@@ -1031,10 +1047,17 @@ class AsyncUiWorkersTests(unittest.TestCase):
                 ),
             ):
                 cfg._save()
-                pump_until(lambda: len(warnings) == 2 and not cfg._saving)
+                pump_until(
+                    lambda: (
+                        len(events) == 1
+                        and not cfg._saving
+                        and "schtasks erro" in cfg.lbl_error.text()
+                    )
+                )
             self.assertEqual(task_calls, ["10:30", "11:15", "12:00"])
             self.assertEqual(busy_on_saved, [False, False, False])
-            self.assertEqual(events, ["saved", "warning"])
+            self.assertEqual(events, ["saved"])
+            self.assertEqual(warnings, [])
             self.assertTrue(cfg.lbl_pwd_error.isVisible())
             self.assertIn("keyring bloqueado", cfg.lbl_pwd_error.text())
             self.assertTrue(cfg.lbl_error.isVisible())

@@ -26,31 +26,52 @@ def get_dashboard_state_fingerprint(
     except ValueError:
         post_time_passed = False
 
-    row = conn.execute(
+    latest_row = conn.execute(
+        """SELECT id, status, finished_at, observed_at, resolved_at
+           FROM attempts
+           ORDER BY id DESC
+           LIMIT 1"""
+    ).fetchone()
+    summary_row = conn.execute(
         """SELECT
-               (SELECT id FROM attempts ORDER BY id DESC LIMIT 1) AS latest_attempt_id,
-               (SELECT status FROM attempts ORDER BY id DESC LIMIT 1) AS latest_attempt_status,
-               (SELECT finished_at FROM attempts ORDER BY id DESC LIMIT 1) AS latest_attempt_finished_at,
-               (SELECT observed_at FROM attempts ORDER BY id DESC LIMIT 1) AS latest_attempt_observed_at,
-               (SELECT resolved_at FROM attempts ORDER BY id DESC LIMIT 1) AS latest_attempt_resolved_at,
                (SELECT COUNT(*) FROM attempts) AS attempt_count,
-               (SELECT MAX(resolved_at) FROM attempts) AS max_resolved_at,
-               (SELECT id FROM attempts WHERE status IN ('claimed', 'unknown') ORDER BY id DESC LIMIT 1) AS stuck_attempt_id,
-               (SELECT status FROM attempts WHERE status IN ('claimed', 'unknown') ORDER BY id DESC LIMIT 1) AS stuck_attempt_status,
-               (SELECT id FROM cycles WHERE completed_at IS NULL ORDER BY id DESC LIMIT 1) AS active_cycle_id,
-               (SELECT COUNT(*) FROM videos WHERE active = 1) AS active_video_count,
-               (SELECT MAX(id) FROM videos WHERE active = 1) AS max_active_video_id,
-               (SELECT SUM(id) FROM videos WHERE active = 1) AS sum_active_video_id,
-               (SELECT last_attempt_at FROM sync_metadata WHERE id = 1) AS sync_last_attempt_at,
-               (SELECT last_success_at FROM sync_metadata WHERE id = 1) AS sync_last_success_at,
-               (SELECT last_error FROM sync_metadata WHERE id = 1) AS sync_last_error,
-               (SELECT stale FROM sync_metadata WHERE id = 1) AS sync_stale,
-               (SELECT pause_until_day FROM profile_settings WHERE profile = ?) AS pause_until_day,
-               (SELECT updated_at FROM profile_settings WHERE profile = ?) AS pause_updated_at""",
-        (account, account),
+               (SELECT resolved_at FROM attempts WHERE resolved_at IS NOT NULL ORDER BY resolved_at DESC LIMIT 1) AS max_resolved_at,
+               (SELECT id FROM attempts WHERE status = 'claimed' ORDER BY id DESC LIMIT 1) AS claimed_attempt_id,
+               (SELECT id FROM attempts WHERE status = 'unknown' ORDER BY id DESC LIMIT 1) AS unknown_attempt_id,
+               (SELECT id FROM cycles WHERE completed_at IS NULL ORDER BY id DESC LIMIT 1) AS active_cycle_id"""
+    ).fetchone()
+    video_row = conn.execute(
+        """SELECT COUNT(*) AS active_video_count,
+                  MAX(id) AS max_active_video_id,
+                  SUM(id) AS sum_active_video_id
+           FROM videos
+           WHERE active = 1"""
+    ).fetchone()
+    sync_row = conn.execute(
+        """SELECT last_attempt_at, last_success_at, last_error, stale
+           FROM sync_metadata
+           WHERE id = 1"""
+    ).fetchone()
+    pause_row = conn.execute(
+        """SELECT pause_until_day, updated_at
+           FROM profile_settings
+           WHERE profile = ?""",
+        (account,),
     ).fetchone()
 
-    active_cycle_id = row["active_cycle_id"]
+    claimed_id = summary_row["claimed_attempt_id"]
+    unknown_id = summary_row["unknown_attempt_id"]
+    if claimed_id is not None and (unknown_id is None or claimed_id > unknown_id):
+        stuck_attempt_id: int | None = claimed_id
+        stuck_attempt_status: str | None = "claimed"
+    elif unknown_id is not None:
+        stuck_attempt_id = unknown_id
+        stuck_attempt_status = "unknown"
+    else:
+        stuck_attempt_id = None
+        stuck_attempt_status = None
+
+    active_cycle_id = summary_row["active_cycle_id"]
     cycle_counts: tuple[int, int, int, int] | None = None
     if active_cycle_id is not None:
         c_row = conn.execute(
@@ -68,32 +89,33 @@ def get_dashboard_state_fingerprint(
             c_row["skipped"] or 0,
         )
 
-    pause_until_day = row["pause_until_day"]
+    pause_until_day = pause_row["pause_until_day"] if pause_row is not None else None
+    pause_updated_at = pause_row["updated_at"] if pause_row is not None else None
     pause_active = bool(pause_until_day and today < pause_until_day)
     return (
         today,
         post_time_passed,
         cfg.post_time,
         account,
-        row["latest_attempt_id"],
-        row["latest_attempt_status"],
-        row["latest_attempt_finished_at"],
-        row["latest_attempt_observed_at"],
-        row["latest_attempt_resolved_at"],
-        row["attempt_count"],
-        row["max_resolved_at"],
-        row["stuck_attempt_id"],
-        row["stuck_attempt_status"],
+        latest_row["id"] if latest_row is not None else None,
+        latest_row["status"] if latest_row is not None else None,
+        latest_row["finished_at"] if latest_row is not None else None,
+        latest_row["observed_at"] if latest_row is not None else None,
+        latest_row["resolved_at"] if latest_row is not None else None,
+        summary_row["attempt_count"],
+        summary_row["max_resolved_at"],
+        stuck_attempt_id,
+        stuck_attempt_status,
         active_cycle_id,
         cycle_counts,
-        row["active_video_count"],
-        row["max_active_video_id"],
-        row["sum_active_video_id"],
-        row["sync_last_attempt_at"],
-        row["sync_last_success_at"],
-        row["sync_last_error"],
-        row["sync_stale"],
+        video_row["active_video_count"],
+        video_row["max_active_video_id"],
+        video_row["sum_active_video_id"],
+        sync_row["last_attempt_at"] if sync_row is not None else None,
+        sync_row["last_success_at"] if sync_row is not None else None,
+        sync_row["last_error"] if sync_row is not None else None,
+        sync_row["stale"] if sync_row is not None else None,
         pause_until_day,
-        row["pause_updated_at"],
+        pause_updated_at,
         pause_active,
     )

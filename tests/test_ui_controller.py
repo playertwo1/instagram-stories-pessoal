@@ -470,12 +470,19 @@ class UiControllerTests(unittest.TestCase):
             info_mock.assert_not_called()
             warn_mock.assert_not_called()
 
-            # Falha na atualização de horário exibe apenas QMessageBox.warning (sem inline duplicado)
+            # Falha na atualização de horário exibe ActionErrorBanner inline com recuperação (sem QMessageBox.warning)
             win.config_tab.task_time_fn = lambda _t: (False, "permissão negada")
             win.config_tab.ed_time.setText("20:00")
             win.config_tab._save()
-            pump_until(lambda: not win._busy)
-            warn_mock.assert_called_once()
+            pump_until(
+                lambda: not win._busy and not win.config_tab.error_banner.isHidden()
+            )
+            warn_mock.assert_not_called()
+            self.assertIn("permissão negada", win.config_tab.lbl_error.text())
+            self.assertEqual(
+                win.config_tab.error_banner.btn_action.text(),
+                "Tentar atualizar horário",
+            )
             self.assertFalse(win.config_tab.lbl_feedback.isVisible())
 
     def test_config_tab_dirty_tracking_disables_save_and_revert_when_clean(
@@ -736,7 +743,7 @@ class UiControllerTests(unittest.TestCase):
                 self.assertEqual(busy_on_saved, [False, False, False])
                 self.assertEqual(run_offline_mock.call_count, 3)
 
-                # 4. Task-time save (returned failure) emits saved before modal warning
+                # 4. Task-time save (returned failure) emits saved and shows inline banner without modal warning
                 events.clear()
                 cfg.task_time_fn = lambda _hhmm: (False, "sem permissão")
                 cfg.ed_time.setText("19:45")
@@ -746,13 +753,19 @@ class UiControllerTests(unittest.TestCase):
                     side_effect=lambda *_a: events.append("warning"),
                 ):
                     cfg._save()
-                    pump_until(lambda: not win._busy and len(events) == 2)
+                    pump_until(
+                        lambda: (
+                            not win._busy
+                            and len(events) == 1
+                            and cfg.error_banner.isVisible()
+                        )
+                    )
                 win.diag_tab.wait()
                 self.assertEqual(busy_on_saved[-1], False)
                 self.assertEqual(run_offline_mock.call_count, 4)
-                self.assertEqual(events, ["saved", "warning"])
+                self.assertEqual(events, ["saved"])
 
-                # 5. Task-time save (raised exception) emits saved before modal warning
+                # 5. Task-time save (raised exception) emits saved and shows inline banner without modal warning
                 events.clear()
                 cfg.task_time_fn = lambda _hhmm: (_ for _ in ()).throw(
                     RuntimeError("falha schtasks")
@@ -764,11 +777,17 @@ class UiControllerTests(unittest.TestCase):
                     side_effect=lambda *_a: events.append("warning"),
                 ):
                     cfg._save()
-                    pump_until(lambda: not win._busy and len(events) == 2)
+                    pump_until(
+                        lambda: (
+                            not win._busy
+                            and len(events) == 1
+                            and cfg.error_banner.isVisible()
+                        )
+                    )
                 win.diag_tab.wait()
                 self.assertEqual(busy_on_saved[-1], False)
                 self.assertEqual(run_offline_mock.call_count, 5)
-                self.assertEqual(events, ["saved", "warning"])
+                self.assertEqual(events, ["saved"])
 
 
 if __name__ == "__main__":
