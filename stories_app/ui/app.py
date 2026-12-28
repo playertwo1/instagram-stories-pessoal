@@ -108,6 +108,7 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
         self.footer.register_task_requested.connect(self.trigger_register_task)
         self.footer.startup_toggled.connect(self._on_startup_toggled)
         root.addWidget(self.footer)
+        self.updates.bind_ui()
 
         self.ui_controller.busy_changed.connect(self._on_busy_changed)
         self.ui_controller.feedback_requested.connect(self.banners.show_feedback)
@@ -228,11 +229,11 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
     def _on_setup_toggled(self) -> None:
         if (
             not self._busy
-            and self.snapshot
+            and self._has_loaded_snapshot()
             and self.next_tab.onboarding.strip_collapsed
         ):
             self.header.lbl_subtitle.setText(self.snapshot.get("headline") or "")
-        if self.snapshot:
+        if self._has_loaded_snapshot():
             self._update_banner(self.snapshot)
             self._update_footer(self.snapshot)
 
@@ -501,7 +502,7 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
             self.footer.btn_register_task,
         ):
             w.setEnabled(not busy)
-        ready = bool(self.snapshot) and not busy
+        ready = self._has_loaded_snapshot() and not busy
         self.header.btn_pause.setEnabled(ready)
         self.footer.chk_startup.setEnabled(ready)
         self.banners.action_error_banner.set_actions_enabled(not busy)
@@ -532,7 +533,7 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
                 )
             return
         self.banners.progress_bar.stop()
-        if self.snapshot:
+        if self._has_loaded_snapshot():
             self.header.lbl_subtitle.setText(self.snapshot.get("headline") or "")
             self.header.update_status_badge(self.snapshot)
             self._update_next_tab(self.snapshot)

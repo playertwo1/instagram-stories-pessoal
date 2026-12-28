@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import health
+from .. import health, updater
 from .shell_widgets import ActionErrorBanner
 from .theme import PALETTE
 from .widgets import AsyncProgressBar
@@ -189,6 +189,90 @@ def build_schedule_card(tab: ConfigTab) -> QFrame:
     )
     form.addRow("Pasta local de vídeos", folder_row)
     return card
+
+
+def build_updates_card(tab: ConfigTab) -> QFrame:
+    card = QFrame()
+    card.setObjectName("Card")
+    lay = QVBoxLayout(card)
+    lay.setContentsMargins(18, 16, 18, 16)
+    lay.setSpacing(10)
+
+    top = QHBoxLayout()
+    top.setContentsMargins(0, 0, 0, 0)
+    top.setSpacing(10)
+    tab.lbl_app_version = QLabel(f"Versão instalada: {updater.current_version()}")
+    tab.lbl_app_version.setStyleSheet("font-weight: 600;")
+    tab.btn_release_notes = QPushButton("Ver novidades")
+    tab.btn_release_notes.setAccessibleName("Abrir notas da versão no navegador")
+    tab.btn_check_updates = QPushButton("Procurar atualizações")
+    tab.btn_check_updates.setAccessibleName("Procurar atualizações do aplicativo")
+    top.addWidget(tab.lbl_app_version, 1)
+    top.addWidget(tab.btn_release_notes)
+    top.addWidget(tab.btn_check_updates)
+    lay.addLayout(top)
+
+    tab.lbl_update_status = QLabel("")
+    tab.lbl_update_status.setObjectName("Muted")
+    tab.lbl_update_status.setWordWrap(True)
+    tab.lbl_update_status.setVisible(False)
+    lay.addWidget(tab.lbl_update_status)
+
+    tab.chk_auto_updates = QCheckBox("Procurar atualizações automaticamente")
+    tab.chk_auto_updates.setAccessibleName("Procurar atualizações automaticamente")
+    tab.chk_auto_updates.setChecked(True)
+    lay.addWidget(tab.chk_auto_updates)
+
+    tab.btn_check_updates.clicked.connect(tab.check_updates_requested.emit)
+    tab.btn_release_notes.clicked.connect(tab.release_notes_requested.emit)
+    tab.chk_auto_updates.toggled.connect(tab.auto_updates_toggled.emit)
+    return card
+
+
+def apply_update_controls(
+    tab: ConfigTab,
+    *,
+    version: str | None = None,
+    auto_check: bool | None = None,
+    checking: bool | None = None,
+    available_version: str | None = None,
+    status_text: str | None = None,
+    show_actions: bool | None = None,
+) -> None:
+    """Atualiza o cartão de atualizações na aba Configuração sem marcar o formulário como sujo."""
+    if version is not None:
+        tab.lbl_app_version.setText(f"Versão instalada: {version}")
+    if auto_check is not None:
+        tab.chk_auto_updates.blockSignals(True)
+        tab.chk_auto_updates.setChecked(auto_check)
+        tab.chk_auto_updates.blockSignals(False)
+    if checking is not None:
+        tab.btn_check_updates.setEnabled(not checking)
+        tab.btn_check_updates.setText(
+            "Procurando…"
+            if checking
+            else (
+                f"Atualizar para {available_version}…"
+                if available_version
+                else "Procurar atualizações"
+            )
+        )
+    elif available_version is not None:
+        tab.btn_check_updates.setText(
+            f"Atualizar para {available_version}…"
+            if available_version
+            else "Procurar atualizações"
+        )
+    if status_text is not None:
+        tab.lbl_update_status.setText(status_text)
+        tab.lbl_update_status.setVisible(bool(status_text))
+    if show_actions is not None:
+        for widget in (
+            tab.btn_check_updates,
+            tab.btn_release_notes,
+            tab.chk_auto_updates,
+        ):
+            widget.setVisible(show_actions)
 
 
 def build_status_and_action_bars(tab: ConfigTab) -> tuple[QWidget, QFrame]:

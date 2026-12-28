@@ -1,4 +1,4 @@
-﻿; Instalador por usuário (sem administrador) do Stories Pessoal.
+; Instalador por usuário (sem administrador) do Stories Pessoal.
 ; Compilado por scripts\build_release.ps1:
 ;   ISCC /DMyAppVersion=v2.3.0 /DMyFileVersion=2.3.0 installer\StoriesPessoal.iss
 ;
@@ -166,17 +166,28 @@ end;
 { Na atualização pelo painel, reabre o app mesmo se a instalação não pôde continuar. }
 procedure DeinitializeSetup;
 var
-  Dir: String;
+  Dir, StateDir, MarkerPath: String;
   Code: Integer;
 begin
   if ExpandConstant('{param:RELAUNCH|0}') <> '1' then
     Exit;
   Dir := ExpandConstant('{param:DIR|}');
-  if (Dir <> '') and FileExists(Dir + '\{#GuiExe}') and not InUse(Dir + '\{#GuiExe}') then
-    if not Exec(Dir + '\{#GuiExe}', '', Dir, SW_SHOWNORMAL, ewNoWait, Code) then
-      Log('Falha ao reabrir o painel: ' + SysErrorMessage(Code));
-  if not Installed then
-    Log('Atualização não concluída; versão anterior mantida.');
+  if Dir <> '' then
+  begin
+    StateDir := Dir + '\state';
+    MarkerPath := StateDir + '\update_handoff_failed.txt';
+    if Installed then
+      DeleteFile(MarkerPath)
+    else
+    begin
+      ForceDirectories(StateDir);
+      SaveStringToFile(MarkerPath, 'failed', False);
+      Log('Atualização não concluída; versão anterior mantida.');
+    end;
+    if FileExists(Dir + '\{#GuiExe}') and not InUse(Dir + '\{#GuiExe}') then
+      if not Exec(Dir + '\{#GuiExe}', '', Dir, SW_SHOWNORMAL, ewNoWait, Code) then
+        Log('Falha ao reabrir o painel: ' + SysErrorMessage(Code));
+  end;
 end;
 
 function InitializeUninstall: Boolean;

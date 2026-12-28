@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QProgressBar,
     QPushButton,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -21,6 +22,7 @@ from stories_app.ui.theme import PALETTE
 __all__ = [
     "ActionBanner",
     "AsyncProgressBar",
+    "CurrentPageStackedWidget",
     "EmptyStateCard",
     "TechnicalDetailsDisclosure",
     "clear_tray_icon_cache",
@@ -422,3 +424,15 @@ class EmptyStateCard(QFrame):
     def set_content(self, title: str, description: str) -> None:
         self.lbl_title.setText(title)
         self.lbl_description.setText(description)
+
+
+class CurrentPageStackedWidget(QStackedWidget):
+    """QStackedWidget que calcula sizeHint/minimumSizeHint apenas pela página ativa."""
+
+    def sizeHint(self) -> QSize:
+        cur = self.currentWidget()
+        return cur.sizeHint() if cur is not None else super().sizeHint()
+
+    def minimumSizeHint(self) -> QSize:
+        cur = self.currentWidget()
+        return cur.minimumSizeHint() if cur is not None else super().minimumSizeHint()

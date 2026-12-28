@@ -19,6 +19,7 @@ REQUIRED_TOKENS = {
     "surface_alt",
     "surface_hover",
     "border",
+    "input_border",
     "text",
     "text_secondary",
     "text_muted",
@@ -224,6 +225,57 @@ class ThemeContrastTests(unittest.TestCase):
                         f"{theme_name}: focus_ring ({palette['focus_ring']}) on {bg_key} ({palette[bg_key]}) "
                         f"has contrast {ratio:.2f}:1 < 3.0:1",
                     )
+
+    def test_input_border_non_text_contrast_and_qss_rules(self) -> None:
+        for theme_name, palette in (("light", theme._LIGHT), ("dark", theme._DARK)):
+            for bg_key in ("surface", "bg", "surface_alt"):
+                with self.subTest(theme=theme_name, bg=bg_key):
+                    ratio = contrast_ratio(palette["input_border"], palette[bg_key])
+                    self.assertGreaterEqual(
+                        ratio,
+                        3.0,
+                        f"{theme_name}: input_border ({palette['input_border']}) on {bg_key} ({palette[bg_key]}) "
+                        f"has contrast {ratio:.2f}:1 < 3.0:1",
+                    )
+            with self.subTest(theme=theme_name, check="qss"):
+                qss = theme._build_qss(palette)
+                input_rule = re.search(
+                    r"QComboBox,\s*QLineEdit,\s*QDateEdit\s*\{([^}]*)\}", qss
+                )
+                self.assertIsNotNone(input_rule)
+                assert input_rule is not None
+                self.assertIn(
+                    f"border: 1px solid {palette['input_border']};",
+                    input_rule.group(1),
+                )
+                self.assertNotIn("transparent", input_rule.group(1))
+                self.assertIn("padding: 7px 13px;", input_rule.group(1))
+
+                focus_rule = re.search(
+                    r"QComboBox:focus,\s*QLineEdit:focus,\s*QDateEdit:focus\s*\{([^}]*)\}",
+                    qss,
+                )
+                self.assertIsNotNone(focus_rule)
+                assert focus_rule is not None
+                self.assertIn("padding: 6px 12px;", focus_rule.group(1))
+
+                disabled_rule = re.search(
+                    r"QComboBox:disabled,\s*QLineEdit:disabled,\s*QDateEdit:disabled\s*\{([^}]*)\}",
+                    qss,
+                )
+                self.assertIsNotNone(disabled_rule)
+                assert disabled_rule is not None
+                self.assertIn(
+                    f"border-color: {palette['border']};", disabled_rule.group(1)
+                )
+
+                spin_rule = re.search(r"QCalendarWidget QSpinBox\s*\{([^}]*)\}", qss)
+                self.assertIsNotNone(spin_rule)
+                assert spin_rule is not None
+                self.assertIn(
+                    f"border: 1px solid {palette['input_border']};",
+                    spin_rule.group(1),
+                )
 
 
 if __name__ == "__main__":

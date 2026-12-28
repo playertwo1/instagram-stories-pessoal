@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import QMessageBox, QWidget
+from PySide6.QtWidgets import QMessageBox
 
 import stories
 from stories_app import health
 from stories_app.sanitizer import sanitize_text
-from stories_app.ui.controller import UIStateController, confirm_instagram_login
+from stories_app.ui.controller import confirm_instagram_login
 from stories_app.ui.dialogs import (
     ConfirmPublishDialog,
     PauseDialog,
@@ -20,65 +19,21 @@ from stories_app.ui.dialogs import (
 )
 
 if TYPE_CHECKING:
-    from stories_app.framing import FramedCopyResult
-    from stories_app.ui.backend import AppBackend
+    from stories_app.ui._action_host import _ActionSubMixinHost
     from stories_app.ui.diagnostics_tab import DiagnosticsTab
-    from stories_app.ui.shell_widgets import ShellBanners
+else:
+    _ActionSubMixinHost = object
 
 
-class WindowWorkflowActionsMixin:
+class WindowWorkflowActionsMixin(_ActionSubMixinHost):
     """Mixin com fluxos de publicação, sincronização, pausa, login, agendamento e resolução."""
 
     if TYPE_CHECKING:
-        backend: AppBackend
-        snapshot: dict
         current_thumb: QPixmap | None
         framed_thumb: QPixmap | None
         _framed_thumb_key: tuple[str, int, int] | None
         _framed_thumb_error: str | None
-        active_framed_copy: FramedCopyResult | None
-        ui_controller: UIStateController
         diag_tab: DiagnosticsTab
-        banners: ShellBanners
-
-        @property
-        def _busy(self) -> bool: ...
-        def show_tab(self, name: str) -> None: ...
-        def refresh_snapshot(self) -> int: ...
-        def _parent_widget(self) -> QWidget | None: ...
-        def _set_busy(
-            self,
-            busy: bool,
-            status_text: str | None = None,
-            *,
-            op_id: str = "",
-            publishing: bool = False,
-            syncing: bool = False,
-        ) -> bool: ...
-        def _run_action(
-            self,
-            fn: Callable[[], object],
-            on_done: Callable[[Any], None],
-            status_text: str,
-            *,
-            op_id: str = "",
-            publishing: bool = False,
-            syncing: bool = False,
-            on_retry: Callable[[], object] | None = None,
-        ) -> bool: ...
-        def _show_action_error(
-            self,
-            raw_message: str,
-            *,
-            default_message: str,
-            action_text: str | None = None,
-            on_action: Callable[[], object] | None = None,
-            secondary_text: str | None = None,
-            on_secondary: Callable[[], object] | None = None,
-            classify: bool = True,
-            prefix: str = "",
-            technical_details: str | None = None,
-        ) -> None: ...
 
     def _open_publish_confirmation(self) -> None:
         if self._busy:

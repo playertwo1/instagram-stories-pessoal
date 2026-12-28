@@ -615,6 +615,102 @@ class UiRecoveryAndPollingPerfTests(unittest.TestCase):
         assert framed_thumb is not None
         self.assertGreater(Path(framed_thumb).stat().st_size, 0)
 
+    def test_history_filters_gated_before_initial_load_and_snapshot_not_corrupted(
+        self,
+    ) -> None:
+        backend = self._make_backend()
+        orig_load = backend.load_snapshot
+        mode = {"fail": True}
+
+        def controlled_load(**kwargs: object):
+            if mode["fail"]:
+                raise sqlite3.OperationalError("database is locked")
+            return orig_load(**kwargs)  # type: ignore[arg-type]
+
+        with (
+            patch.object(backend, "load_snapshot", side_effect=controlled_load),
+            patch.object(backend, "load_history_page") as hist_mock,
+        ):
+            win = MainWindow(backend, tray_available=True)
+            self.addCleanup(win.shutdown_workers)
+            win.show()
+            pump_until(
+                lambda: (
+                    win.next_tab.content_stack.currentWidget()
+                    is win.next_tab.error_page
+                )
+            )
+            # Filters stay disabled on HistoryTab before any full snapshot succeeds
+            self.assertFalse(win.history_tab.cmb_status.isEnabled())
+            self.assertFalse(win.history_tab.chk_date_filter.isEnabled())
+            self.assertFalse(win.history_tab.btn_clear_filters.isEnabled())
+            self.assertFalse(win._has_loaded_snapshot())
+
+            # Standalone refresh_history is a no-op before first full snapshot
+            win.refresh_history()
+            self.app.processEvents()
+            hist_mock.assert_not_called()
+
+            # Even if a stale history payload arrives, it must not poison win.snapshot
+            win._on_history_loaded(
+                win._history_seq,
+                {"items": [], "page": 1, "total_pages": 1, "total": 0},
+            )
+            self.assertFalse(win._has_loaded_snapshot())
+            self.assertEqual(win.snapshot, {})
+
+            # Busy transition still preserves error state
+            win._set_busy(True, "Sincronizando…")
+            win._set_busy(False)
+            self.assertEqual(win.header.lbl_status_pill.text(), "Erro ao atualizar")
+
+            # Recovery enables HistoryTab filters
+            mode["fail"] = False
+            win.refresh_snapshot()
+            pump_until(win._has_loaded_snapshot)
+            self.assertTrue(win.history_tab.cmb_status.isEnabled())
+            self.assertTrue(win.history_tab.chk_date_filter.isEnabled())
+            win.close()
+
+    def test_derived_snapshot_fingerprint_matches_standalone_and_avoids_extra_query(
+        self,
+    ) -> None:
+        make_synthetic_mp4(self.vdir / "clip.mp4", 1080, 1920, "#112233")
+        conn = stories.database(self.db_path)
+        stories.sync_files(conn, self.vdir)
+        with conn:
+            stories.ensure_cycle(conn)
+        conn.close()
+
+        backend = self._make_backend()
+        with (
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
+            patch.object(
+                stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
+            ),
+            patch(
+                "stories_app.ui.backend.get_dashboard_state_fingerprint",
+                wraps=get_dashboard_state_fingerprint,
+            ) as fp_spy,
+        ):
+            snap, _thumb, _notif = backend.load_snapshot(periodic=False)
+            self.assertFalse(snap.get("unchanged", False))
+            self.assertEqual(fp_spy.call_count, 0)
+
+            # Compare derived DB fingerprint directly against standalone query
+            conn2 = stories.database(self.db_path)
+            try:
+                standalone = get_dashboard_state_fingerprint(conn2, clock=backend.clock)
+            finally:
+                conn2.close()
+            assert backend._last_snapshot_fingerprint is not None
+            self.assertEqual(backend._last_snapshot_fingerprint[0], standalone)
+
+            # Subsequent periodic poll hits unchanged=True immediately
+            snap_periodic, _thumb2, _notif2 = backend.load_snapshot(periodic=True)
+            self.assertTrue(snap_periodic.get("unchanged"))
+            self.assertEqual(fp_spy.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

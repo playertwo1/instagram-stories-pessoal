@@ -294,10 +294,9 @@ class AppBackend:
                 self._cached_tray_status = None
                 self._cached_tray_fingerprint = None
                 self._notifications_drained = False
-                if not self.is_demo:
-                    self.health_service.invalidate_cache()
 
             dir_stats: dict[str, int] = {}
+            fingerprint_out: list[tuple] = []
             snap = get_dashboard_snapshot(
                 conn,
                 page=page,
@@ -312,6 +311,7 @@ class AppBackend:
                 session_path=self.session_path,
                 include_history=include_history,
                 _dir_stats=dir_stats,
+                _fingerprint_out=fingerprint_out if db_fingerprint is None else None,
             )
             if isinstance(snap.get("schedule"), dict):
                 self._cached_schedule = dict(snap["schedule"])
@@ -362,7 +362,11 @@ class AppBackend:
             else:
                 snap["setup_state"] = None
             if db_fingerprint is None:
-                db_fingerprint = get_dashboard_state_fingerprint(conn, clock=self.clock)
+                db_fingerprint = (
+                    fingerprint_out[0]
+                    if fingerprint_out
+                    else get_dashboard_state_fingerprint(conn, clock=self.clock)
+                )
             final_fingerprint = self._compose_state_fingerprint(db_fingerprint)
             self._last_snapshot_fingerprint = final_fingerprint
             self._cached_tray_status = self._extract_tray_envelope(snap)
