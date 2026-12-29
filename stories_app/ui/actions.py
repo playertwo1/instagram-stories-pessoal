@@ -18,8 +18,9 @@ from stories_app.ui.workers import CallableWorker
 from stories_app.ui.workflow_actions import WindowWorkflowActionsMixin
 
 if TYPE_CHECKING:
-    from stories_app.ui.shell_widgets import ShellBanners
-    from stories_app.ui.workers import WorkerPool
+    from stories_app.ui._action_host import _ActionHostBase
+else:
+    _ActionHostBase = object
 
 __all__ = [
     "PauseDialog",
@@ -42,33 +43,16 @@ def _resolve_symbol(name: str, fallback: Any) -> Any:
     return fallback
 
 
-_app_symbol = _resolve_symbol
-
-
 class WindowActionsMixin(
     WindowDesktopActionsMixin,
     WindowFramingActionsMixin,
     WindowWorkflowActionsMixin,
+    _ActionHostBase,
 ):
     """Mixin composto com execução compartilhada de ações e fluxos de usuário do MainWindow."""
 
     if TYPE_CHECKING:
-        _worker_pool: WorkerPool
-        banners: ShellBanners
-        _last_action_op_id: str
         _last_action_retry: Callable[[], object] | None
-
-        def show_tab(self, name: str) -> None: ...
-        def refresh_snapshot(self) -> int: ...
-        def _set_busy(
-            self,
-            busy: bool,
-            status_text: str | None = None,
-            *,
-            op_id: str = "main",
-            publishing: bool = False,
-            syncing: bool = False,
-        ) -> bool: ...
 
     def _run_action(
         self,
@@ -85,7 +69,6 @@ class WindowActionsMixin(
             True, status_text, op_id=op_id, publishing=publishing, syncing=syncing
         ):
             return False
-        self._last_action_op_id = op_id
         self._last_action_retry = on_retry
         self.banners.clear_action_error()
         worker = CallableWorker(fn)

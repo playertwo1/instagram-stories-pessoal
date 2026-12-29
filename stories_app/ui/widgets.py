@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QProgressBar,
     QPushButton,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -22,6 +23,7 @@ from stories_app.ui.theme import PALETTE
 __all__ = [
     "ActionBanner",
     "AsyncProgressBar",
+    "CurrentPageStackedWidget",
     "EmptyStateCard",
     "TechnicalDetailsDisclosure",
     "clear_tray_icon_cache",
@@ -118,7 +120,6 @@ class AsyncProgressBar(QFrame):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(12, 10, 12, 10)
         lay.setSpacing(6)
-
         top = QHBoxLayout()
         top.setSpacing(10)
         self.lbl_status = QLabel("")
@@ -130,13 +131,11 @@ class AsyncProgressBar(QFrame):
         top.addWidget(self.lbl_status, 1)
         top.addWidget(self.btn_cancel)
         lay.addLayout(top)
-
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self.progress.setTextVisible(False)
         lay.addWidget(self.progress)
-
         self.btn_cancel.clicked.connect(self._handle_cancel)
         self.setVisible(False)
 
@@ -198,11 +197,9 @@ class ActionBanner(QFrame):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(14, 10, 14, 10)
         outer.setSpacing(0)
-
         lay = QHBoxLayout()
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(12)
-
         self.lbl_message = QLabel("")
         self.lbl_message.setWordWrap(True)
         self.lbl_message.setStyleSheet(
@@ -223,17 +220,13 @@ class ActionBanner(QFrame):
             f"QPushButton:focus {{ border: 2px solid {PALETTE['primary']}; }}"
         )
         self.btn_dismiss.setVisible(False)
-
         lay.addWidget(self.lbl_message, 1)
-        lay.addWidget(self.btn_secondary)
-        lay.addWidget(self.btn_action)
-        lay.addWidget(self.btn_dismiss)
+        for btn in (self.btn_secondary, self.btn_action, self.btn_dismiss):
+            lay.addWidget(btn)
         outer.addLayout(lay)
-
         self._details_slot = QVBoxLayout()
         self._details_slot.setContentsMargins(0, 0, 0, 0)
         outer.addLayout(self._details_slot)
-
         self.btn_secondary.clicked.connect(self._handle_secondary)
         self.btn_action.clicked.connect(self._handle_action)
         self.btn_dismiss.clicked.connect(self._handle_dismiss)
@@ -249,46 +242,47 @@ class ActionBanner(QFrame):
         secondary_text: str | None = None,
         on_secondary: Callable[[], object] | None = None,
     ) -> None:
-        color_map = {
+        fg = {
             "attention": PALETTE["attention"],
             "danger": PALETTE["danger"],
             "success": PALETTE["success"],
             "info": PALETTE["primary"],
+        }.get(tone, PALETTE["attention"])
+        bg_map = {
+            "success": (PALETTE["success_bg"], PALETTE["success"]),
+            "danger": (PALETTE["danger_bg"], PALETTE["danger"]),
         }
-        fg = color_map.get(tone, PALETTE["attention"])
-        if tone == "success":
-            self.setStyleSheet(
-                f"QFrame#CardAlt {{ background-color: {PALETTE['success_bg']}; "
-                f"border: 1px solid {PALETTE['success']}; border-radius: 10px; }}"
-            )
-        elif tone == "danger":
-            self.setStyleSheet(
-                f"QFrame#CardAlt {{ background-color: {PALETTE['danger_bg']}; "
-                f"border: 1px solid {PALETTE['danger']}; border-radius: 10px; }}"
-            )
-        else:
-            self.setStyleSheet("")
+        self.setStyleSheet(
+            f"QFrame#CardAlt {{ background-color: {bg_map[tone][0]}; "
+            f"border: 1px solid {bg_map[tone][1]}; border-radius: 10px; }}"
+            if tone in bg_map
+            else ""
+        )
         self.lbl_message.setStyleSheet(f"color: {fg}; font-weight: 600;")
         self.lbl_message.setText(text)
         self.lbl_message.setVisible(True)
-        self._on_action = on_action
-        self._on_secondary = on_secondary
-        self.btn_secondary.setVisible(bool(secondary_text and on_secondary is not None))
-        if secondary_text and on_secondary is not None:
-            self.btn_secondary.setText(secondary_text)
-        self.btn_action.setVisible(bool(action_text and on_action is not None))
-        if action_text and on_action is not None:
-            self.btn_action.setText(action_text)
+        self._on_action, self._on_secondary = on_action, on_secondary
+        for btn, label, cb in (
+            (self.btn_secondary, secondary_text, on_secondary),
+            (self.btn_action, action_text, on_action),
+        ):
+            visible = bool(label and cb is not None)
+            btn.setVisible(visible)
+            if visible and label:
+                btn.setText(label)
         self.btn_dismiss.setVisible(self._dismissible)
         self.setVisible(True)
 
     def hide_banner(self) -> None:
         self._on_action = self._on_secondary = None
         self.lbl_message.setText("")
-        self.lbl_message.setVisible(False)
-        self.btn_secondary.setVisible(False)
-        self.btn_action.setVisible(False)
-        self.btn_dismiss.setVisible(False)
+        for w in (
+            self.lbl_message,
+            self.btn_secondary,
+            self.btn_action,
+            self.btn_dismiss,
+        ):
+            w.setVisible(False)
         self.setStyleSheet("")
         self.setVisible(False)
 
@@ -296,19 +290,17 @@ class ActionBanner(QFrame):
         self.btn_action.setEnabled(enabled)
         self.btn_secondary.setEnabled(enabled)
 
-    def _handle_secondary(self) -> None:
-        cb = self._on_secondary
+    def _invoke(self, cb: Callable[[], object] | None) -> None:
         if self._auto_hide_on_action:
             self.hide_banner()
         if cb is not None:
             cb()
 
+    def _handle_secondary(self) -> None:
+        self._invoke(self._on_secondary)
+
     def _handle_action(self) -> None:
-        cb = self._on_action
-        if self._auto_hide_on_action:
-            self.hide_banner()
-        if cb is not None:
-            cb()
+        self._invoke(self._on_action)
 
     def _handle_dismiss(self) -> None:
         self.hide_banner()
@@ -339,7 +331,6 @@ class TechnicalDetailsDisclosure(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 2, 0, 0)
         lay.setSpacing(6)
-
         hdr = QHBoxLayout()
         hdr.setContentsMargins(0, 0, 0, 0)
         if align_right:
@@ -413,17 +404,14 @@ class EmptyStateCard(QFrame):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 14, 16, 14)
         lay.setSpacing(8)
-
         self.lbl_title = QLabel(title)
         self.lbl_title.setStyleSheet(f"font-weight: 700; color: {PALETTE['text']};")
         self.lbl_title.setWordWrap(True)
         lay.addWidget(self.lbl_title)
-
         self.lbl_description = QLabel(description)
         self.lbl_description.setObjectName("Muted")
         self.lbl_description.setWordWrap(True)
         lay.addWidget(self.lbl_description)
-
         if actions:
             btn_row = QHBoxLayout()
             btn_row.setSpacing(8)
@@ -440,3 +428,15 @@ class EmptyStateCard(QFrame):
     def set_content(self, title: str, description: str) -> None:
         self.lbl_title.setText(title)
         self.lbl_description.setText(description)
+
+
+class CurrentPageStackedWidget(QStackedWidget):
+    """QStackedWidget que calcula sizeHint/minimumSizeHint apenas pela página ativa."""
+
+    def sizeHint(self) -> QSize:
+        cur = self.currentWidget()
+        return cur.sizeHint() if cur is not None else super().sizeHint()
+
+    def minimumSizeHint(self) -> QSize:
+        cur = self.currentWidget()
+        return cur.minimumSizeHint() if cur is not None else super().minimumSizeHint()

@@ -66,8 +66,8 @@ def _summarize_attempt_metadata(row: sqlite3.Row | None, tz_name: str) -> dict |
 def _fetch_snapshot_attempt_and_active_counts(
     conn: sqlite3.Connection,
     today: str,
-) -> tuple[sqlite3.Row | None, sqlite3.Row | None, int]:
-    """Busca a última tentativa, a agendada de hoje e o total de vídeos ativos."""
+) -> tuple[sqlite3.Row | None, sqlite3.Row | None, int, int | None, int | None]:
+    """Busca a última tentativa, a agendada de hoje e estatísticas de vídeos ativos."""
     latest_attempt_row = conn.execute(
         "SELECT a.* FROM attempts a ORDER BY a.id DESC LIMIT 1"
     ).fetchone()
@@ -78,10 +78,19 @@ def _fetch_snapshot_attempt_and_active_counts(
            ORDER BY a.id DESC LIMIT 1""",
         (today,),
     ).fetchone()
-    active_count = conn.execute(
-        "SELECT COUNT(*) AS n FROM videos WHERE active=1"
-    ).fetchone()["n"]
-    return latest_attempt_row, today_scheduled_row, active_count
+    video_row = conn.execute(
+        """SELECT COUNT(*) AS active_video_count,
+                  MAX(id) AS max_active_video_id,
+                  SUM(id) AS sum_active_video_id
+           FROM videos WHERE active=1"""
+    ).fetchone()
+    return (
+        latest_attempt_row,
+        today_scheduled_row,
+        video_row["active_video_count"],
+        video_row["max_active_video_id"],
+        video_row["sum_active_video_id"],
+    )
 
 
 def _build_snapshot_envelope(
@@ -131,7 +140,7 @@ def _build_sync_and_schedule(
     schedule_inspector: Callable[[], dict] | None,
     allow_schedule_subprocess: bool = True,
     include_start_with_windows: bool = True,
-) -> tuple[dict, dict, dict]:
+) -> tuple[dict, dict, dict, sqlite3.Row | None, sqlite3.Row | None]:
     """Carrega metadados da última sincronização, agendamento do Windows e pausa."""
     sync_row = conn.execute("SELECT * FROM sync_metadata WHERE id=1").fetchone()
     last_sync = {
@@ -167,10 +176,17 @@ def _build_sync_and_schedule(
             "get_start_with_windows", get_start_with_windows
         )(proj_root)
         schedule["configured_post_time"] = post_time
+    pause_rows: list[sqlite3.Row | None] = []
     pause = get_pause_state(
-        conn, profile=account, clock=clock, post_time=post_time, config=config
+        conn,
+        profile=account,
+        clock=clock,
+        post_time=post_time,
+        config=config,
+        _pause_row_out=pause_rows,
     )
-    return last_sync, schedule, pause
+    pause_row = pause_rows[0] if pause_rows else None
+    return last_sync, schedule, pause, sync_row, pause_row
 
 
 def _derive_dashboard_status(
@@ -310,6 +326,10 @@ class _StatusContext:
     latest_attempt_row: sqlite3.Row | None
     today_scheduled_row: sqlite3.Row | None
     active_count: int
+    max_active_video_id: int | None
+    sum_active_video_id: int | None
+    sync_row: sqlite3.Row | None
+    pause_row: sqlite3.Row | None
     last_sync: dict
     schedule: dict
     pause: dict
@@ -335,10 +355,14 @@ def _load_status_context(
 
     stuck_row = find_stuck_attempt(conn, include_video=True)
     today_posted_row = find_posted_for_day(conn, today, include_video=True)
-    latest_attempt_row, today_scheduled_row, active_count = (
-        _fetch_snapshot_attempt_and_active_counts(conn, today)
-    )
-    last_sync, schedule, pause = _build_sync_and_schedule(
+    (
+        latest_attempt_row,
+        today_scheduled_row,
+        active_count,
+        max_active_video_id,
+        sum_active_video_id,
+    ) = _fetch_snapshot_attempt_and_active_counts(conn, today)
+    last_sync, schedule, pause, sync_row, pause_row = _build_sync_and_schedule(
         conn,
         proj_root=proj_root,
         tz_name=tz_name,
@@ -362,6 +386,10 @@ def _load_status_context(
         latest_attempt_row=latest_attempt_row,
         today_scheduled_row=today_scheduled_row,
         active_count=active_count,
+        max_active_video_id=max_active_video_id,
+        sum_active_video_id=sum_active_video_id,
+        sync_row=sync_row,
+        pause_row=pause_row,
         last_sync=last_sync,
         schedule=schedule,
         pause=pause,

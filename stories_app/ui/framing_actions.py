@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import QMessageBox, QWidget
+from PySide6.QtWidgets import QMessageBox
 
 from stories_app.engine.runtime import _resolve_config, _resolve_make_thumbnail_fn
 from stories_app.framing import FramedCopyResult, cleanup_abandoned_copies
@@ -17,52 +16,26 @@ from stories_app.ui.framing_dialog import FramingDialog
 from stories_app.ui.workers import CallableWorker
 
 if TYPE_CHECKING:
-    from stories_app.ui.backend import AppBackend
-    from stories_app.ui.controller import UIStateController
+    from stories_app.ui._action_host import _ActionSubMixinHost
     from stories_app.ui.next_tab import NextTab
-    from stories_app.ui.shell_widgets import ShellBanners
-    from stories_app.ui.workers import WorkerPool
+else:
+    _ActionSubMixinHost = object
 
 
-class WindowFramingActionsMixin:
+class WindowFramingActionsMixin(_ActionSubMixinHost):
     """Mixin com ações de enquadramento 9:16, limpeza de cópias e regeneração de prévia."""
 
     if TYPE_CHECKING:
-        backend: AppBackend
-        snapshot: dict
         current_thumb: QPixmap | None
         framed_thumb: QPixmap | None
         _current_thumb_key: tuple[str, int, int] | None
         _framed_thumb_key: tuple[str, int, int] | None
         _current_thumb_error: str | None
         _framed_thumb_error: str | None
-        active_framed_copy: FramedCopyResult | None
         _framing_busy: bool
-        _worker_pool: WorkerPool
-        ui_controller: UIStateController
         next_tab: NextTab
-        banners: ShellBanners
 
-        @property
-        def _busy(self) -> bool: ...
-
-        def show_tab(self, name: str) -> None: ...
-        def refresh_snapshot(self) -> int: ...
         def _update_next_tab(self, snap: dict) -> None: ...
-        def _parent_widget(self) -> QWidget | None: ...
-        def _show_action_error(
-            self,
-            raw_message: str,
-            *,
-            default_message: str,
-            action_text: str | None = None,
-            on_action: Callable[[], object] | None = None,
-            secondary_text: str | None = None,
-            on_secondary: Callable[[], object] | None = None,
-            classify: bool = True,
-            prefix: str = "",
-            technical_details: str | None = None,
-        ) -> None: ...
 
     def _schedule_framed_cleanup(
         self, framed_dir: Path, keep_copy: FramedCopyResult | None
@@ -233,12 +206,6 @@ class WindowFramingActionsMixin:
             self.snapshot["thumb_error"] = load_err
             self._update_next_tab(self.snapshot)
         return pm, load_err
-
-    def _reload_candidate_preview(
-        self, cand: dict
-    ) -> tuple[QPixmap | None, str | None]:
-        thumb_file, err = self._regenerate_candidate_preview_file(cand)
-        return self._apply_reloaded_candidate_preview(thumb_file, err)
 
     def _open_framing_dialog(self) -> None:
         if self._busy or self._framing_busy:

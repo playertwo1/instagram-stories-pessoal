@@ -59,6 +59,8 @@ class UiModularizationTests(unittest.TestCase):
             "dialogs.py": 400,
             "config_tab.py": 670,
             "diagnostics_tab.py": 620,
+            "next_tab.py": 600,
+            "next_tab_helpers.py": 350,
             "actions.py": 200,
             "framing_actions.py": 350,
             "workflow_actions.py": 350,

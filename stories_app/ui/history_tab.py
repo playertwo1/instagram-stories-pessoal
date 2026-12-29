@@ -51,6 +51,7 @@ class HistoryTab(QWidget):
         self._loading = False
         self._busy = False
         self._has_loaded_once = False
+        self._initial_error = False
         self._last_history_sig: object = None
         self._history_resolve_buttons: list[QPushButton] = []
 
@@ -167,6 +168,7 @@ class HistoryTab(QWidget):
         self.cmb_status.currentIndexChanged.connect(self._reset_page_and_emit)
         self.btn_prev_page.clicked.connect(self._prev_page)
         self.btn_next_page.clicked.connect(self._next_page)
+        self._sync_controls_enabled()
 
     def status_filter(self) -> str:
         return str(self.cmb_status.currentData() or "all")
@@ -187,7 +189,7 @@ class HistoryTab(QWidget):
         self._date_debounce_timer.stop()
 
     def _sync_controls_enabled(self) -> None:
-        controls_enabled = not self._loading
+        controls_enabled = not (self._loading or self._initial_error)
         self.cmb_status.setEnabled(controls_enabled)
         self.chk_date_filter.setEnabled(controls_enabled)
         self.date_filter_edit.setEnabled(
@@ -228,6 +230,7 @@ class HistoryTab(QWidget):
     def set_initial_loading_state(self) -> None:
         if self._has_loaded_once:
             return
+        self._initial_error = False
         self.clear_error()
         self._last_history_sig = None
         self._clear_history_cards()
@@ -241,6 +244,7 @@ class HistoryTab(QWidget):
     def set_initial_error_state(self, message: str) -> None:
         if self._has_loaded_once:
             return
+        self._initial_error = True
         self.clear_error()
         self.set_loading(False)
         self._last_history_sig = None
@@ -315,6 +319,7 @@ class HistoryTab(QWidget):
     def update_view(self, snap: dict, *, busy: bool = False) -> None:
         self._busy = bool(busy)
         self._has_loaded_once = True
+        self._initial_error = False
         if self._loading:
             self.set_loading(False)
         hist = snap.get("history") or {}

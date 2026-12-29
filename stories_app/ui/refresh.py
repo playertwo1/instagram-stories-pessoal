@@ -80,6 +80,9 @@ class WindowRefreshMixin:
         self._queue_dirty = False
         self._queue_initialized = False
 
+    def _has_loaded_snapshot(self) -> bool:
+        return bool(self.snapshot)
+
     def _is_history_tab_active(self) -> bool:
         return self.tabs.currentWidget() is self.history_tab
 
@@ -87,11 +90,19 @@ class WindowRefreshMixin:
         return self.tabs.currentWidget() is self.queue_tab
 
     def _on_tab_changed(self, _index: int = 0) -> None:
-        if self._queue_dirty and self._is_queue_tab_active() and self.snapshot:
+        if (
+            self._queue_dirty
+            and self._is_queue_tab_active()
+            and self._has_loaded_snapshot()
+        ):
             self._queue_dirty = False
             self._queue_initialized = True
             self._update_queue_tab(self.snapshot)
-        if self._history_dirty and self._is_history_tab_active():
+        if (
+            self._history_dirty
+            and self._is_history_tab_active()
+            and self._has_loaded_snapshot()
+        ):
             self._history_dirty = False
             self.refresh_history()
 
@@ -129,7 +140,7 @@ class WindowRefreshMixin:
         self._snapshot_pending = False
         self._snapshot_pending_light = None
         self._snapshot_pending_periodic = None
-        if not self.snapshot and not light_poll:
+        if not self._has_loaded_snapshot() and not light_poll:
             self._set_unloaded_loading_state()
         include_history = (not periodic) or self._is_history_tab_active()
         worker = SnapshotWorker(
@@ -199,7 +210,7 @@ class WindowRefreshMixin:
         self._snapshot_state = "failed"
         self._snapshot_error = msg
         self.backend.invalidate_snapshot_cache()
-        if not self.snapshot:
+        if not self._has_loaded_snapshot():
             if not self._busy:
                 self.header.set_error_state(msg)
                 self.footer.set_error()
@@ -222,6 +233,8 @@ class WindowRefreshMixin:
         )
 
     def refresh_history(self) -> int:
+        if not self._has_loaded_snapshot():
+            return self._history_seq
         self._history_seq += 1
         req_id = self._history_seq
         self.history_tab.clear_error()
@@ -251,13 +264,12 @@ class WindowRefreshMixin:
     def _on_history_loaded(self, request_id: int, hist: dict) -> None:
         if request_id < self._history_seq or request_id < self._applied_history_seq:
             return
+        if not self._has_loaded_snapshot():
+            return
         self._applied_history_seq = request_id
         self._history_dirty = False
         self.history_tab.clear_error()
-        if self.snapshot:
-            self.snapshot["history"] = hist
-        else:
-            self.snapshot = {"history": hist}
+        self.snapshot["history"] = hist
         self._update_history_tab({"history": hist})
 
     def _on_history_worker_finished(self) -> None:

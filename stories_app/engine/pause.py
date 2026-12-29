@@ -38,13 +38,24 @@ def get_pause_state(
     clock: Clock | None = None,
     post_time: str | None = None,
     config: RuntimeConfig | None = None,
+    _pause_row_out: list[sqlite3.Row | None] | None = None,
 ) -> dict:
     cfg = _resolve_config(config)
     clk = clock or Clock()
     now_loc = clk.local_now()
     today = now_loc.date().isoformat()
     prof = profile or current_profile_name()
-    pause_until_day = get_pause_until(conn, profile=prof)
+    if _pause_row_out is not None:
+        pause_row = conn.execute(
+            "SELECT pause_until_day, updated_at FROM profile_settings WHERE profile = ?",
+            (prof,),
+        ).fetchone()
+        _pause_row_out.append(pause_row)
+        pause_until_day = (
+            pause_row["pause_until_day"] if pause_row is not None else None
+        )
+    else:
+        pause_until_day = get_pause_until(conn, profile=prof)
     active = bool(pause_until_day and today < pause_until_day)
     pt = post_time or cfg.post_time
     next_dt = compute_next_scheduled_run(

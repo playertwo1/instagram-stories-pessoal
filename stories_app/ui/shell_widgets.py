@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from stories_app import settings_store
+from stories_app import settings_store, updater
 from stories_app.ui.theme import PALETTE
 from stories_app.ui.widgets import (
     ActionBanner,
@@ -118,6 +118,7 @@ class FooterBar(QFrame):
 
     register_task_requested = Signal()
     startup_toggled = Signal(bool)
+    update_pill_clicked = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -148,10 +149,40 @@ class FooterBar(QFrame):
         self.chk_startup.setEnabled(False)
         controls_row.addWidget(self.chk_startup)
         controls_row.addStretch(1)
+
+        self.btn_update_pill = QPushButton("")
+        self.btn_update_pill.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_update_pill.setAccessibleName("Abrir aviso de atualização disponível")
+        self.btn_update_pill.setStyleSheet(
+            f"QPushButton {{ background-color: {PALETTE['scheduled_bg']}; "
+            f"color: {PALETTE['scheduled']}; border: 1px solid {PALETTE['scheduled']}; "
+            f"border-radius: 10px; padding: 3px 10px; font-weight: 600; }}"
+            f"QPushButton:hover {{ background-color: {PALETTE['surface_alt']}; }}"
+        )
+        self.btn_update_pill.setVisible(False)
+        controls_row.addWidget(self.btn_update_pill)
+
+        version = updater.current_version()
+        self.lbl_version = QLabel(version)
+        self.lbl_version.setObjectName("Subtle")
+        self.lbl_version.setAccessibleName(f"Versão instalada: {version}")
+        controls_row.addWidget(self.lbl_version)
         foot_lay.addLayout(controls_row)
 
         self.btn_register_task.clicked.connect(self.register_task_requested.emit)
         self.chk_startup.toggled.connect(self.startup_toggled.emit)
+        self.btn_update_pill.clicked.connect(self.update_pill_clicked.emit)
+
+    def set_version(self, version: str) -> None:
+        self.lbl_version.setText(version)
+        self.lbl_version.setAccessibleName(f"Versão instalada: {version}")
+
+    def set_update_pill(self, version: str | None, *, visible: bool) -> None:
+        if visible and version:
+            self.btn_update_pill.setText(f"Atualização {version} disponível")
+            self.btn_update_pill.setVisible(True)
+        else:
+            self.btn_update_pill.setVisible(False)
 
     def set_loading(self) -> None:
         self.lbl_schedule.setStyleSheet("")
@@ -311,7 +342,6 @@ class ShellBanners(QWidget):
 
         self.progress_bar = AsyncProgressBar()
         self.busy_bar_card = self.progress_bar
-        self.lbl_busy_detail = self.progress_bar.lbl_status
         self.busy_progress = self.progress_bar.progress
         lay.addWidget(self.progress_bar)
 

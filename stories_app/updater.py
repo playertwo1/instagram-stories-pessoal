@@ -29,6 +29,8 @@ DOWNLOAD_PREFIX = f"https://github.com/{REPO}/releases/download/"
 CHECKSUMS_NAME = "SHA256SUMS.txt"
 CHECK_INTERVAL = timedelta(hours=24)
 STATE_FILE_NAME = "update.json"
+HANDOFF_FILE_NAME = "update_handoff.json"
+HANDOFF_FAILED_MARKER = "update_handoff_failed.txt"
 
 _VERSION_FILE = Path(__file__).with_name("_build_version.txt")
 _VERSION_RE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
@@ -170,6 +172,13 @@ def check_for_update(
     return UpdateInfo(tag, name, url, size, digest)
 
 
+def format_size(num_bytes: int) -> str:
+    """Formata tamanho de arquivo em KB/MB legível para exibição no painel."""
+    if num_bytes >= 1024 * 1024:
+        return f"{num_bytes / (1024 * 1024):.1f} MB"
+    return f"{max(1, round(num_bytes / 1024))} KB"
+
+
 def _sha256(path: Path) -> str:
     with path.open("rb") as fh:
         return hashlib.file_digest(fh, "sha256").hexdigest()
@@ -181,6 +190,7 @@ def download_installer(
     *,
     opener: Opener | None = None,
     cancelled: Callable[[], bool] = lambda: False,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> Path:
     """Baixa para arquivo temporário e só entrega o instalador se tamanho e SHA-256 baterem."""
     folder = dest_dir or Path(tempfile.gettempdir()) / "StoriesPessoal-Update"
@@ -191,6 +201,8 @@ def download_installer(
         and target.stat().st_size == info.size
         and _sha256(target) == info.sha256
     ):
+        if on_progress is not None:
+            on_progress(info.size, info.size)
         return target
 
     partial = target.with_suffix(".part")
@@ -209,6 +221,8 @@ def download_installer(
                         break
                     hasher.update(chunk)
                     out.write(chunk)
+                    if on_progress is not None:
+                        on_progress(received, info.size)
         except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
             raise _network_error(exc) from exc
         except OSError as exc:
@@ -322,3 +336,71 @@ class UpdatePreferences:
     def mark_checked(self, now: datetime | None = None) -> None:
         self.last_check = now or datetime.now(UTC)
         self.save()
+
+
+def write_handoff_state(state_dir: Path, info: UpdateInfo, installer: Path) -> None:
+    """Registra metadados da atualização antes de iniciar o instalador."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    target = state_dir / HANDOFF_FILE_NAME
+    payload = {
+        "version": info.version,
+        "installer_name": info.installer_name,
+        "installer_url": info.installer_url,
+        "size": info.size,
+        "sha256": info.sha256,
+        "installer_path": str(installer),
+    }
+    tmp = target.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload), encoding="utf-8")
+    os.replace(tmp, target)
+
+
+def clear_handoff_state(state_dir: Path) -> None:
+    """Remove marcadores temporários de entrega ao instalador."""
+    for name in (HANDOFF_FAILED_MARKER, HANDOFF_FILE_NAME):
+        try:
+            (state_dir / name).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def consume_handoff_failure(state_dir: Path) -> dict[str, object] | None:
+    """Se o instalador sinalizou falha ao reabrir o painel, consome o marcador e devolve os dados."""
+    marker = state_dir / HANDOFF_FAILED_MARKER
+    if not marker.is_file():
+        return None
+    try:
+        marker.unlink(missing_ok=True)
+    except OSError:
+        pass
+    handoff_file = state_dir / HANDOFF_FILE_NAME
+    version = ""
+    installer_path: Path | None = None
+    info: UpdateInfo | None = None
+    try:
+        data = json.loads(handoff_file.read_text(encoding="utf-8"))
+        version = str(data.get("version") or "")
+        raw_path = str(data.get("installer_path") or "")
+        if raw_path:
+            installer_path = Path(raw_path)
+        if (
+            version
+            and data.get("installer_name")
+            and data.get("installer_url")
+            and isinstance(data.get("size"), int)
+            and data.get("sha256")
+        ):
+            info = UpdateInfo(
+                version=version,
+                installer_name=str(data["installer_name"]),
+                installer_url=str(data["installer_url"]),
+                size=int(data["size"]),
+                sha256=str(data["sha256"]),
+            )
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    try:
+        handoff_file.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return {"version": version, "installer_path": installer_path, "info": info}

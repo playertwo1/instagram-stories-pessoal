@@ -10,6 +10,9 @@ from pathlib import Path
 from ..core.config import RuntimeConfig
 from ..core.queries import current_cycle, format_local_dt, next_video
 from .fingerprint import (
+    build_fingerprint_from_snapshot_context,
+)
+from .fingerprint import (
     get_dashboard_state_fingerprint as get_dashboard_state_fingerprint,
 )
 from .history import get_history_page as get_history_page
@@ -45,7 +48,16 @@ def _build_cycle_snapshot(
     conn: sqlite3.Connection,
     video_dir: Path,
     tz_name: str,
-) -> tuple[int | None, dict | None, list[dict], list[dict], list[dict], set[str], int]:
+) -> tuple[
+    int | None,
+    dict | None,
+    list[dict],
+    list[dict],
+    list[dict],
+    set[str],
+    int,
+    tuple[int, int, int, int] | None,
+]:
     """Lê o estado da rodada atual sem criar ciclo (100% somente leitura)."""
     cycle_id = current_cycle(conn)
     remaining_items: list[dict] = []
@@ -73,6 +85,7 @@ def _build_cycle_snapshot(
             pending_next_cycle,
             existing_files,
             mp4_count,
+            None,
         )
 
     cyc_row = conn.execute(
@@ -87,20 +100,30 @@ def _build_cycle_snapshot(
     ).fetchall()
     completed_count = 0
     skipped_count = 0
+    raw_pending = 0
+    raw_posted = 0
+    raw_skipped = 0
     for r in rows:
+        raw_status = r["status"]
+        if raw_status == "pending":
+            raw_pending += 1
+        elif raw_status == "posted":
+            raw_posted += 1
+        elif raw_status == "skipped":
+            raw_skipped += 1
         entry = {
             "cycle_id": r["cycle_id"],
             "video_id": r["video_id"],
             "position": r["position"],
-            "status": r["status"],
+            "status": raw_status,
             "filename": r["filename"],
             "sha256": r["sha256"],
             "active": bool(r["active"]),
             "file_exists": r["filename"] in existing_files,
         }
-        if r["status"] == "posted":
+        if raw_status == "posted":
             completed_count += 1
-        elif r["status"] == "skipped" or not r["active"]:
+        elif raw_status == "skipped" or not r["active"]:
             skipped_count += 1
             unavailable_items.append(entry)
         else:
@@ -133,6 +156,7 @@ def _build_cycle_snapshot(
         "remaining": len(remaining_items),
         "skipped": skipped_count,
     }
+    raw_cycle_counts = (len(rows), raw_pending, raw_posted, raw_skipped)
     return (
         cycle_id,
         cycle_info,
@@ -141,6 +165,7 @@ def _build_cycle_snapshot(
         pending_next_cycle,
         existing_files,
         mp4_count,
+        raw_cycle_counts,
     )
 
 
@@ -224,6 +249,7 @@ def get_dashboard_snapshot(
     config: RuntimeConfig | None = None,
     include_history: bool = True,
     _dir_stats: dict[str, int] | None = None,
+    _fingerprint_out: list[tuple] | None = None,
 ) -> dict:
     """Consulta 100% somente leitura e sem efeitos colaterais para a bandeja e o painel."""
     ctx = _load_status_context(
@@ -246,9 +272,29 @@ def get_dashboard_snapshot(
         pending_next_cycle,
         existing_files,
         mp4_count,
+        raw_cycle_counts,
     ) = _build_cycle_snapshot(conn, vdir, ctx.tz_name)
     if _dir_stats is not None:
         _dir_stats["mp4_count"] = mp4_count
+    if _fingerprint_out is not None:
+        _fingerprint_out.append(
+            build_fingerprint_from_snapshot_context(
+                conn,
+                now_loc=ctx.now_loc,
+                today=ctx.today,
+                post_time=ctx.cfg.post_time,
+                account=ctx.account,
+                latest_row=ctx.latest_attempt_row,
+                stuck_row=ctx.stuck_row,
+                active_cycle_id=cycle_id,
+                cycle_counts=raw_cycle_counts,
+                active_video_count=ctx.active_count,
+                max_active_video_id=ctx.max_active_video_id,
+                sum_active_video_id=ctx.sum_active_video_id,
+                sync_row=ctx.sync_row,
+                pause_row=ctx.pause_row,
+            )
+        )
     next_candidate = _build_next_candidate(
         conn,
         cycle_id,

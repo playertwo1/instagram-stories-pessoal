@@ -9,6 +9,7 @@ import os
 import tempfile
 import unittest
 import urllib.error
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -240,18 +241,20 @@ class UpdateUiTests(unittest.TestCase):
         self.assertFalse(self.updates.prefs.is_due())
 
     def test_automatic_failure_is_silent_and_manual_is_not(self) -> None:
-        with (
-            patch.object(
-                updater, "check_for_update", side_effect=UpdateError("falhou")
-            ),
-            patch.object(self.updates, "_feedback") as feedback,
+        with patch.object(
+            updater, "check_for_update", side_effect=UpdateError("falhou")
         ):
             self.updates.check()
             pump_until(lambda: not self.updates._checking)
-            feedback.assert_not_called()
+            self.assertFalse(self.updates.bar.isVisible())
+
             self.updates.check(manual=True)
             pump_until(lambda: not self.updates._checking)
-            feedback.assert_called_with("falhou", "attention")
+            self.assertTrue(self.updates.bar.isVisible())
+            self.assertEqual(self.updates.bar.state, "error")
+            self.assertIn("falhou", self.updates.bar.label.text())
+            self.assertTrue(self.updates.bar.btn_retry.isVisible())
+            self.assertTrue(self.updates.bar.btn_manual.isVisible())
         self.assertTrue(
             self.updates.prefs.is_due(), "falha não adia a próxima consulta"
         )
@@ -268,11 +271,26 @@ class UpdateUiTests(unittest.TestCase):
             pump_until(lambda: quit_.called)
         launch.assert_called_once_with(target, INFO, self.updates.app_dir)
 
+    def test_newer_release_discards_previously_downloaded_installer(self) -> None:
+        self._find()
+        old = self.dir / NAME
+        old.write_bytes(PAYLOAD)
+        self.updates._downloaded_path = old
+        self.updates._on_checked(INFO)
+        self.assertEqual(self.updates._downloaded_path, old)
+
+        newer = replace(INFO, version="v9.1.0", sha256="0" * 64)
+        self.updates._on_checked(newer)
+        self.assertIsNone(self.updates._downloaded_path)
+        self.assertEqual(self.updates.available, newer)
+
     def test_install_blocked_by_running_engine_or_unsaved_config(self) -> None:
         self._find()
         with patch.object(updater, "download_installer") as download:
             with FileLock(str(self.updates.lock_path)):
                 self.updates.install()
+                pump_until(lambda: self.updates._download_worker is None)
+                self.assertEqual(self.updates.bar.state, "error")
             with patch.object(
                 self.win.config_tab, "has_unsaved_changes", return_value=True
             ):
@@ -289,10 +307,177 @@ class UpdateUiTests(unittest.TestCase):
             patch.object(self.win, "request_quit") as quit_,
         ):
             self.updates.install()
-            pump_until(lambda: launch.called)
+            pump_until(lambda: launch.called and not self.updates._launching)
             self.app.processEvents()
             quit_.assert_not_called()
+        self.assertEqual(self.updates.bar.state, "error")
+        self.assertTrue(self.updates.bar.btn_retry.isVisible())
         self.assertTrue(self.updates.bar.btn_install.isEnabled())
+
+    def test_lock_check_and_launch_run_off_gui_thread_and_tabs_stay_unlocked(
+        self,
+    ) -> None:
+        import threading
+
+        gui_tid = threading.get_ident()
+        lock_tids: list[int] = []
+        launch_tids: list[int] = []
+        download_started = threading.Event()
+        release_download = threading.Event()
+        target = self.dir / NAME
+        target.write_bytes(PAYLOAD)
+
+        def spy_idle(path: Path) -> bool:
+            lock_tids.append(threading.get_ident())
+            return True
+
+        def slow_download(info, *, cancelled=lambda: False, on_progress=None):
+            if on_progress is not None:
+                on_progress(len(PAYLOAD) // 2, len(PAYLOAD))
+            download_started.set()
+            release_download.wait(timeout=5)
+            if on_progress is not None:
+                on_progress(len(PAYLOAD), len(PAYLOAD))
+            return target
+
+        def spy_launch(path, info, app_dir):
+            launch_tids.append(threading.get_ident())
+
+        self._find()
+        with (
+            patch.object(updater, "engine_is_idle", side_effect=spy_idle),
+            patch.object(updater, "download_installer", side_effect=slow_download),
+            patch.object(updater, "launch_installer", side_effect=spy_launch),
+            patch.object(self.win, "request_quit") as quit_,
+        ):
+            self.updates.install()
+            self.assertTrue(download_started.wait(timeout=3))
+            self.app.processEvents()
+            # MainWindow tabs remain unlocked during download
+            self.assertTrue(self.win.tabs.isEnabled())
+            self.assertEqual(self.updates.bar.state, "downloading")
+            self.assertGreaterEqual(self.updates.bar.progress.value(), 50)
+            release_download.set()
+            pump_until(lambda: quit_.called)
+
+        self.assertGreaterEqual(len(lock_tids), 2)
+        self.assertTrue(all(tid != gui_tid for tid in lock_tids))
+        self.assertEqual(len(launch_tids), 1)
+        self.assertNotEqual(launch_tids[0], gui_tid)
+
+    def test_cancel_download_returns_to_available_state(self) -> None:
+        import threading
+
+        started = threading.Event()
+
+        def cancellable_download(info, *, cancelled=lambda: False, on_progress=None):
+            started.set()
+            while not cancelled():
+                threading.Event().wait(0.02)
+            raise UpdateError("Atualização cancelada.")
+
+        self._find()
+        with patch.object(
+            updater, "download_installer", side_effect=cancellable_download
+        ):
+            self.updates.install()
+            self.assertTrue(started.wait(timeout=3))
+            self.app.processEvents()
+            self.updates.bar.btn_cancel.click()
+            pump_until(lambda: self.updates._download_worker is None)
+            self.app.processEvents()
+        self.assertEqual(self.updates.bar.state, "available")
+        self.assertTrue(self.updates.bar.isVisible())
+
+    def test_ready_to_install_preserves_cached_installer_when_engine_busy_post_download(
+        self,
+    ) -> None:
+        target = self.dir / NAME
+        target.write_bytes(PAYLOAD)
+        idle_results = iter([True, False, True])
+
+        self._find()
+        with (
+            patch.object(
+                updater, "engine_is_idle", side_effect=lambda _p: next(idle_results)
+            ),
+            patch.object(updater, "download_installer", return_value=target) as dl_mock,
+            patch.object(updater, "launch_installer") as launch_mock,
+            patch.object(self.win, "request_quit") as quit_,
+        ):
+            self.updates.install()
+            pump_until(lambda: self.updates.bar.state == "ready_to_install")
+            self.assertEqual(dl_mock.call_count, 1)
+            launch_mock.assert_not_called()
+            # Clicking "Instalar agora" reuses cached installer without re-downloading
+            self.updates.bar.btn_install.click()
+            pump_until(lambda: quit_.called)
+            self.assertEqual(dl_mock.call_count, 1)
+            launch_mock.assert_called_once_with(target, INFO, self.updates.app_dir)
+
+    def test_handoff_failure_marker_shows_persistent_recovery_on_startup(self) -> None:
+        state_dir = self.win.backend.lock_path.parent
+        target = self.dir / NAME
+        target.write_bytes(PAYLOAD)
+        updater.write_handoff_state(state_dir, INFO, target)
+        (state_dir / updater.HANDOFF_FAILED_MARKER).write_text(
+            "failed", encoding="utf-8"
+        )
+        self.updates._check_handoff_failure()
+        self.assertFalse((state_dir / updater.HANDOFF_FAILED_MARKER).exists())
+        self.assertTrue(self.updates.bar.isVisible())
+        self.assertEqual(self.updates.bar.state, "error")
+        self.assertEqual(self.updates.bar.btn_retry.text(), "Tentar instalar agora")
+        self.assertTrue(self.updates.bar.btn_manual.isVisible())
+
+    def test_footer_version_pill_and_config_tab_bidirectional_sync(self) -> None:
+        self.assertEqual(self.win.footer.lbl_version.text(), updater.current_version())
+        self.assertFalse(self.win.footer.btn_update_pill.isVisible())
+
+        # Demo mode hides update action controls in ConfigTab but keeps version label
+        if self.win.backend.is_demo:
+            self.assertTrue(
+                self.win.config_tab.lbl_app_version.isVisibleTo(self.win.config_tab)
+            )
+            self.assertFalse(
+                self.win.config_tab.btn_check_updates.isVisibleTo(self.win.config_tab)
+            )
+            self.assertFalse(
+                self.win.config_tab.chk_auto_updates.isVisibleTo(self.win.config_tab)
+            )
+
+        # Dismissing UpdateBar surfaces clickable footer recovery pill
+        self._find()
+        self.assertTrue(self.updates.bar.isVisible())
+        self.assertFalse(self.win.footer.btn_update_pill.isVisible())
+        self.updates.bar.btn_later.click()
+        self.assertFalse(self.updates.bar.isVisible())
+        self.assertTrue(self.win.footer.btn_update_pill.isVisible())
+        self.assertIn("v9.0.0", self.win.footer.btn_update_pill.text())
+
+        # Clicking footer pill restores UpdateBar
+        self.win.footer.btn_update_pill.click()
+        self.assertTrue(self.updates.bar.isVisible())
+        self.assertFalse(self.win.footer.btn_update_pill.isVisible())
+
+        # Non-demo window: toggling chk_auto_updates persists immediately without dirtying ConfigTab
+        non_demo_backend = make_test_backend(base_dir=self.dir / "prod")
+        non_demo_backend.is_demo = False
+        win2 = MainWindow(non_demo_backend, tray_available=False)
+        self.addCleanup(win2.close)
+        self.addCleanup(lambda: win2.shutdown_workers(wait_for_completion=True))
+        win2.show()
+        pump_until(lambda: bool(win2.snapshot))
+        win2.config_tab.wait()
+        self.app.processEvents()
+        self.assertTrue(win2.config_tab.btn_check_updates.isVisibleTo(win2.config_tab))
+        self.assertTrue(win2.config_tab.chk_auto_updates.isVisibleTo(win2.config_tab))
+        self.assertFalse(win2.config_tab.has_unsaved_changes())
+        win2.config_tab.chk_auto_updates.setChecked(False)
+        self.assertFalse(win2.updates.prefs.auto_check)
+        self.assertFalse(win2.config_tab.has_unsaved_changes())
+        win2.updates.set_auto_check(True)
+        self.assertTrue(win2.config_tab.chk_auto_updates.isChecked())
 
 
 if __name__ == "__main__":

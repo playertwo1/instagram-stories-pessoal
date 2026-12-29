@@ -20,9 +20,11 @@ from PySide6.QtWidgets import (
 from .. import health, settings_store
 from ..sanitizer import sanitize_text
 from .config_helpers import (
+    apply_update_controls,
     build_account_card,
     build_schedule_card,
     build_status_and_action_bars,
+    build_updates_card,
     confirm_revert_config,
     format_schedule_error_message,
     run_config_save,
@@ -38,6 +40,9 @@ class ConfigTab(QWidget):
     saved = Signal()
     dirty_changed = Signal(bool)
     open_video_folder_requested = Signal()
+    check_updates_requested = Signal()
+    release_notes_requested = Signal()
+    auto_updates_toggled = Signal(bool)
 
     def __init__(
         self,
@@ -64,7 +69,6 @@ class ConfigTab(QWidget):
         self._saving: bool = False
         self._loading: bool = False
         self._initial_load_done: bool = False
-        self._load_failed: bool = False
         self._last_dirty: bool = False
         self._pending_schedule_retry_time: str | None = None
         root = QVBoxLayout(self)
@@ -106,9 +110,15 @@ class ConfigTab(QWidget):
         self.lbl_dirty_status: QLabel
         self.btn_revert: QPushButton
         self.btn_save: QPushButton
+        self.lbl_app_version: QLabel
+        self.lbl_update_status: QLabel
+        self.btn_check_updates: QPushButton
+        self.btn_release_notes: QPushButton
+        self.chk_auto_updates: QCheckBox
 
         account_card = build_account_card(self)
         schedule_card = build_schedule_card(self)
+        self.updates_card = build_updates_card(self)
         self._field_widgets: dict[str, QWidget] = {
             "IG_USERNAME": self.ed_user,
             "DRIVE_REMOTE": self.ed_remote,
@@ -126,6 +136,8 @@ class ConfigTab(QWidget):
         outer.addWidget(account_card)
         outer.addWidget(self._group_title("Envio e agendamento"))
         outer.addWidget(schedule_card)
+        outer.addWidget(self._group_title("Atualizações do aplicativo"))
+        outer.addWidget(self.updates_card)
         outer.addStretch(1)
 
         status_box, action_bar = build_status_and_action_bars(self)
@@ -290,7 +302,6 @@ class ConfigTab(QWidget):
         if self._saving or self._loading or self.controller.is_busy:
             return
         req_id = self._next_request_id()
-        self._load_failed = False
         self._show_error("")
         if not self._initial_load_done:
             self._loading = True
@@ -335,7 +346,6 @@ class ConfigTab(QWidget):
             if was_initial:
                 self._update_controls_state()
             return
-        self._load_failed = False
         self.error_banner.hide_banner()
         s, has_pwd = result
         self._cached_settings = dict(s)
@@ -356,7 +366,6 @@ class ConfigTab(QWidget):
             self.progress_bar.stop()
         if req_id != self._request_seq and not was_initial:
             return
-        self._load_failed = True
         self.error_banner.show_error(
             f"Não foi possível carregar configuração: {detail}",
             action_text="Tentar novamente",
@@ -380,10 +389,6 @@ class ConfigTab(QWidget):
 
     def has_unsaved_changes(self) -> bool:
         return self._is_dirty()
-
-    def _on_form_changed(self, *_args: object) -> None:
-        self._mark_user_edited()
-        self._update_controls_state()
 
     def _on_busy_changed(self, _busy: bool) -> None:
         self._update_controls_state()
@@ -653,6 +658,9 @@ class ConfigTab(QWidget):
                 self._on_task_time_failed, new_time=target, base_msg=base_msg
             ),
         )
+
+    def set_update_controls(self, **kwargs: object) -> None:
+        apply_update_controls(self, **kwargs)  # type: ignore[arg-type]
 
     def wait(self) -> None:
         self._worker_pool.wait_all()

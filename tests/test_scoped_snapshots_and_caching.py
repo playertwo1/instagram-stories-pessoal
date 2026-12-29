@@ -1315,12 +1315,21 @@ class ScopedSnapshotsAndCachingTests(unittest.TestCase):
 
             # save_password() invalidates cache
             service.save_password("nova_senha", username="conta_teste")
+            self.assertEqual(service.settings()["POST_TIME"], "10:30")
             self.assertTrue(service.has_password("conta_teste"))
+            self.assertEqual(read_calls, 3)
             self.assertEqual(pwd_calls, 3)
 
-            # Explicit load_snapshot(periodic=False) invalidates cache and refreshes
+            # Interactive load_snapshot(periodic=False) reuses warm caches when .env is unchanged
+            backend.load_snapshot(page=1, page_size=10, periodic=False)
             backend.load_snapshot(page=1, page_size=10, periodic=False)
             self.assertEqual(read_calls, 3)
+            self.assertEqual(pwd_calls, 3)
+
+            # Explicit invalidate_cache() forces a fresh read
+            service.invalidate_cache()
+            backend.load_snapshot(page=1, page_size=10, periodic=False)
+            self.assertEqual(read_calls, 4)
             self.assertEqual(pwd_calls, 4)
 
     def test_periodic_visible_poll_detects_state_changes_and_lazy_loads_history_on_tab_switch(

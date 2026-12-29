@@ -144,19 +144,13 @@ def _discard(path: Path) -> None:
             time.sleep(0.2)
 
 
-def render_framed_copy(
+def _preflight_source(
     source_path: Path,
-    mode: str,
-    offset: float = 0.0,
-    *,
-    out_dir: Path | None = None,
-    original_sha256: str | None = None,
-    progress_cb: Callable[[int], None] | None = None,
-    cancel_event: threading.Event | None = None,
-    disk_usage_fn: Callable[[Path], object] | None = None,
-    timeout: float | None = DEFAULT_RENDER_TIMEOUT,
-) -> FramedCopyResult:
-    """Renderiza cópia local 1080x1920 em segundo plano sem modificar o original."""
+    out_dir: Path | None,
+    original_sha256: str | None,
+    disk_usage_fn: Callable[[Path], object] | None,
+) -> tuple[tuple[int, int], str, dict, Path]:
+    """Valida o arquivo original, metadados e espaço livre antes do FFmpeg."""
     try:
         src_stat_before = source_path.stat()
     except OSError:
@@ -178,14 +172,22 @@ def render_framed_copy(
     target_dir.mkdir(parents=True, exist_ok=True)
 
     # Checagem conservadora de espaço em disco antes de iniciar o render.
-    src_size = src_stat_before.st_size
-    min_required = max(50 * 1024 * 1024, src_size * 2)
+    min_required = max(50 * 1024 * 1024, src_stat_before.st_size * 2)
     usage = (disk_usage_fn or shutil.disk_usage)(target_dir)
     if getattr(usage, "free", 0) < min_required:
         raise RuntimeError("Espaço insuficiente em disco para gerar a cópia local.")
+    return src_fingerprint_before, orig_sha, meta, target_dir
 
-    stamp = int(time.time() * 1000)
-    out_path = target_dir / f"{orig_sha[:12]}_{mode}_{stamp}.mp4"
+
+def _build_ffmpeg_command(
+    source_path: Path,
+    out_path: Path,
+    mode: str,
+    offset: float,
+    *,
+    has_audio: bool,
+) -> list[str]:
+    """Monta a linha de comando do FFmpeg para renderizar a cópia 9:16."""
     vf = build_ffmpeg_filter(mode, offset)
     cmd = [
         "ffmpeg",
@@ -206,14 +208,26 @@ def render_framed_copy(
         "-pix_fmt",
         "yuv420p",
     ]
-    if meta["has_audio"]:
+    if has_audio:
         cmd.extend(["-c:a", "aac", "-b:a", "128k"])
     else:
         cmd.append("-an")
     cmd.extend(
         ["-movflags", "+faststart", "-progress", "pipe:1", "-nostats", str(out_path)]
     )
+    return cmd
 
+
+def _run_ffmpeg_process(
+    cmd: list[str],
+    out_path: Path,
+    *,
+    duration_s: float,
+    progress_cb: Callable[[int], None] | None,
+    cancel_event: threading.Event | None,
+    timeout: float | None,
+) -> tuple[int, bool, bool, str]:
+    """Executa o FFmpeg drenando stdout/stderr em threads e tratando cancelamento/timeout."""
     try:
         proc = subprocess.Popen(
             cmd,
@@ -228,7 +242,7 @@ def render_framed_copy(
             "FFmpeg não encontrado. Instale FFmpeg e adicione ao PATH."
         ) from exc
 
-    total_us = max(1, int(meta["duration"] * 1_000_000))
+    total_us = max(1, int(duration_s * 1_000_000))
     cancelled = timed_out = completed = False
     stderr_tail: deque[str] = deque()
     lines: queue.Queue[str] = queue.Queue()
@@ -283,12 +297,20 @@ def render_framed_copy(
         if not completed:
             _discard(out_path)
 
-    stderr_text = "".join(stderr_tail.copy())
+    return rc, cancelled, timed_out, "".join(stderr_tail.copy())
 
+
+def _check_render_outcome(
+    out_path: Path,
+    rc: int,
+    cancelled: bool,
+    timed_out: bool,
+    stderr_text: str,
+) -> None:
+    """Interpreta o encerramento do FFmpeg e descarta cópias inválidas."""
     if cancelled:
         _discard(out_path)
         raise RuntimeError("Renderização cancelada pelo usuário.")
-
     if timed_out:
         _discard(out_path)
         detail = f" {stderr_text[-300:]}" if stderr_text else ""
@@ -296,14 +318,20 @@ def render_framed_copy(
             "A renderização da cópia local passou do tempo limite e foi interrompida."
             + detail
         )
-
     if rc != 0 or not out_path.is_file() or out_path.stat().st_size == 0:
         _discard(out_path)
         raise RuntimeError(
             "Falha ao gerar cópia local: " + (stderr_text[-300:] or f"código {rc}")
         )
 
-    # Garante que o original não foi substituído durante o render.
+
+def _verify_source_unchanged(
+    source_path: Path,
+    out_path: Path,
+    fingerprint_before: tuple[int, int],
+    orig_sha: str,
+) -> None:
+    """Garante que o arquivo original não foi substituído durante o render."""
     try:
         src_stat_after = source_path.stat()
     except OSError:
@@ -316,13 +344,15 @@ def render_framed_copy(
     if (
         src_stat_after.st_size,
         src_stat_after.st_mtime_ns,
-    ) != src_fingerprint_before and sha256_file(source_path) != orig_sha:
+    ) != fingerprint_before and sha256_file(source_path) != orig_sha:
         _discard(out_path)
         raise RuntimeError(
             "O arquivo original mudou durante o processamento. Cópia descartada."
         )
 
-    # Valida a cópia gerada com ffprobe em passagem única.
+
+def _validate_framed_output(out_path: Path, *, expected_audio: bool) -> dict:
+    """Valida a cópia gerada com ffprobe em passagem única."""
     out_meta = inspect_media_file(out_path)
     issues = out_meta["issues"]
     if issues:
@@ -333,9 +363,44 @@ def render_framed_copy(
         raise RuntimeError(
             f"Dimensões inesperadas na cópia: {out_meta['width']}x{out_meta['height']}."
         )
-    if meta["has_audio"] and not out_meta["has_audio"]:
+    if expected_audio and not out_meta["has_audio"]:
         _discard(out_path)
         raise RuntimeError("A cópia gerada perdeu a faixa de áudio original.")
+    return out_meta
+
+
+def render_framed_copy(
+    source_path: Path,
+    mode: str,
+    offset: float = 0.0,
+    *,
+    out_dir: Path | None = None,
+    original_sha256: str | None = None,
+    progress_cb: Callable[[int], None] | None = None,
+    cancel_event: threading.Event | None = None,
+    disk_usage_fn: Callable[[Path], object] | None = None,
+    timeout: float | None = DEFAULT_RENDER_TIMEOUT,
+) -> FramedCopyResult:
+    """Renderiza cópia local 1080x1920 em segundo plano sem modificar o original."""
+    src_fingerprint_before, orig_sha, meta, target_dir = _preflight_source(
+        source_path, out_dir, original_sha256, disk_usage_fn
+    )
+    stamp = int(time.time() * 1000)
+    out_path = target_dir / f"{orig_sha[:12]}_{mode}_{stamp}.mp4"
+    cmd = _build_ffmpeg_command(
+        source_path, out_path, mode, offset, has_audio=bool(meta["has_audio"])
+    )
+    rc, cancelled, timed_out, stderr_text = _run_ffmpeg_process(
+        cmd,
+        out_path,
+        duration_s=float(meta["duration"]),
+        progress_cb=progress_cb,
+        cancel_event=cancel_event,
+        timeout=timeout,
+    )
+    _check_render_outcome(out_path, rc, cancelled, timed_out, stderr_text)
+    _verify_source_unchanged(source_path, out_path, src_fingerprint_before, orig_sha)
+    out_meta = _validate_framed_output(out_path, expected_audio=bool(meta["has_audio"]))
 
     if progress_cb is not None:
         progress_cb(100)

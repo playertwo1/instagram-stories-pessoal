@@ -3,70 +3,27 @@
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
-from PySide6.QtWidgets import QMessageBox, QWidget
+from PySide6.QtWidgets import QMessageBox
 
 if TYPE_CHECKING:
-    from stories_app.framing import FramedCopyResult
-    from stories_app.ui.backend import AppBackend
+    from stories_app.ui._action_host import _ActionSubMixinHost
     from stories_app.ui.config_tab import ConfigTab
-    from stories_app.ui.controller import UIStateController
     from stories_app.ui.diagnostics_tab import DiagnosticsTab
-    from stories_app.ui.shell_widgets import FooterBar, ShellBanners
+    from stories_app.ui.shell_widgets import FooterBar
+else:
+    _ActionSubMixinHost = object
 
 
-class WindowDesktopActionsMixin:
+class WindowDesktopActionsMixin(_ActionSubMixinHost):
     """Mixin com ações locais de sistema (inicialização, agendamento, pasta, player e fechamento)."""
 
     if TYPE_CHECKING:
-        backend: AppBackend
-        snapshot: dict
-        active_framed_copy: FramedCopyResult | None
-        ui_controller: UIStateController
         config_tab: ConfigTab
         diag_tab: DiagnosticsTab
-        banners: ShellBanners
         footer: FooterBar
-
-        def show_tab(self, name: str) -> None: ...
-        def refresh_snapshot(self) -> int: ...
-        def _parent_widget(self) -> QWidget | None: ...
-        def _set_busy(
-            self,
-            busy: bool,
-            status_text: str | None = None,
-            *,
-            op_id: str = "",
-            publishing: bool = False,
-            syncing: bool = False,
-        ) -> bool: ...
-        def _run_action(
-            self,
-            fn: Callable[[], object],
-            on_done: Callable[[Any], None],
-            status_text: str,
-            *,
-            op_id: str = "",
-            publishing: bool = False,
-            syncing: bool = False,
-            on_retry: Callable[[], object] | None = None,
-        ) -> bool: ...
-        def _show_action_error(
-            self,
-            raw_message: str,
-            *,
-            default_message: str,
-            action_text: str | None = None,
-            on_action: Callable[[], object] | None = None,
-            secondary_text: str | None = None,
-            on_secondary: Callable[[], object] | None = None,
-            classify: bool = True,
-            prefix: str = "",
-            technical_details: str | None = None,
-        ) -> None: ...
 
     def _on_startup_toggled(self, checked: bool) -> None:
         try:

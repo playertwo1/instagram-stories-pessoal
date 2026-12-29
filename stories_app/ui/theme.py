@@ -17,6 +17,7 @@ _LIGHT = {
     "surface_alt": "#ECECF2",
     "surface_hover": "#E4E4EC",
     "border": "#D8D8E0",
+    "input_border": "#76767E",
     "text": "#1C1C1E",
     "text_secondary": "#57575C",
     "text_muted": "#636368",
@@ -46,6 +47,7 @@ _DARK = {
     "surface_alt": "#262629",
     "surface_hover": "#36363A",
     "border": "#323236",
+    "input_border": "#76767E",
     "text": "#F5F5F7",
     "text_secondary": "#B0B0B6",
     "text_muted": "#9A9AA0",
@@ -256,15 +258,15 @@ QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
 QComboBox, QLineEdit, QDateEdit {{
     background-color: {c["surface_alt"]};
     color: {c["text"]};
-    border: 2px solid transparent;
+    border: 1px solid {c["input_border"]};
     border-radius: 10px;
-    padding: 6px 12px;
+    padding: 7px 13px;
     selection-background-color: {c["primary"]};
     selection-color: {c["primary_text"]};
 }}
-QComboBox:focus, QLineEdit:focus, QDateEdit:focus {{ border: 2px solid {c["primary"]}; }}
-QComboBox[invalid="true"], QLineEdit[invalid="true"] {{ border: 2px solid {c["danger"]}; }}
-QComboBox:disabled, QLineEdit:disabled, QDateEdit:disabled {{ color: {c["text_muted"]}; }}
+QComboBox:focus, QLineEdit:focus, QDateEdit:focus {{ border: 2px solid {c["primary"]}; padding: 6px 12px; }}
+QComboBox[invalid="true"], QLineEdit[invalid="true"] {{ border: 2px solid {c["danger"]}; padding: 6px 12px; }}
+QComboBox:disabled, QLineEdit:disabled, QDateEdit:disabled {{ color: {c["text_muted"]}; border-color: {c["border"]}; }}
 
 QProgressBar {{
     background-color: {c["surface_alt"]};
@@ -335,7 +337,7 @@ QCalendarWidget QToolButton:hover {{ background-color: {c["surface_hover"]}; }}
 QCalendarWidget QSpinBox {{
     background-color: {c["surface_alt"]};
     color: {c["text"]};
-    border: 1px solid {c["border"]};
+    border: 1px solid {c["input_border"]};
     border-radius: 6px;
     padding: 2px 6px;
 }}
