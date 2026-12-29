@@ -196,9 +196,10 @@ class WindowRefreshMixin:
     def _on_snapshot_failed(self, request_id: int, msg: str) -> None:
         if request_id < self._snapshot_seq:
             return
+        self._snapshot_state = "failed"
+        self._snapshot_error = msg
+        self.backend.invalidate_snapshot_cache()
         if not self.snapshot:
-            self._snapshot_state = "failed"
-            self._snapshot_error = msg
             if not self._busy:
                 self.header.set_error_state(msg)
                 self.footer.set_error()

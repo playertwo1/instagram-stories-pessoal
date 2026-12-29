@@ -81,20 +81,28 @@ def build_runtime_config(
 
 def runtime_config_from_stories(stories_module) -> RuntimeConfig:
     """Constrói um RuntimeConfig refletindo os atributos atuais do módulo stories (compatibilidade)."""
-    root = Path(getattr(stories_module, "ROOT", default_root()))
-    state_dir = Path(getattr(stories_module, "STATE_DIR", root / "state"))
+    raw_root = getattr(stories_module, "ROOT", None)
+    root = (
+        raw_root
+        if isinstance(raw_root, Path)
+        else (Path(raw_root) if raw_root is not None else default_root())
+    )
+
+    def _path_attr(name: str, fallback: Path) -> Path:
+        val = getattr(stories_module, name, None)
+        if isinstance(val, Path):
+            return val
+        return Path(val) if val is not None else fallback
+
+    state_dir = _path_attr("STATE_DIR", root / "state")
     return RuntimeConfig(
         root=root,
-        video_dir=Path(getattr(stories_module, "VIDEO_DIR", root / "data" / "cache")),
+        video_dir=_path_attr("VIDEO_DIR", root / "data" / "cache"),
         state_dir=state_dir,
-        work_dir=Path(getattr(stories_module, "WORK_DIR", state_dir / "work")),
-        db_path=Path(getattr(stories_module, "DB_PATH", state_dir / "stories.sqlite3")),
-        session_path=Path(
-            getattr(stories_module, "SESSION_PATH", state_dir / "session.json")
-        ),
-        thumb_path=Path(
-            getattr(stories_module, "THUMB_PATH", state_dir / "thumbnail.jpg")
-        ),
+        work_dir=_path_attr("WORK_DIR", state_dir / "work"),
+        db_path=_path_attr("DB_PATH", state_dir / "stories.sqlite3"),
+        session_path=_path_attr("SESSION_PATH", state_dir / "session.json"),
+        thumb_path=_path_attr("THUMB_PATH", state_dir / "thumbnail.jpg"),
         timezone=str(getattr(stories_module, "TIMEZONE", DEFAULT_TIMEZONE)),
         post_time=str(getattr(stories_module, "POST_TIME", DEFAULT_POST_TIME)),
         drive_enabled=bool(

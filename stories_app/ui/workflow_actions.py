@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING, Any
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QMessageBox, QWidget
 
-import stories
 from stories_app import health
+from stories_app.engine.runtime import _resolve_config
 from stories_app.sanitizer import sanitize_text
 from stories_app.ui.controller import UIStateController, confirm_instagram_login
 from stories_app.ui.dialogs import (
@@ -207,8 +207,9 @@ class WindowWorkflowActionsMixin:
             )
             return
         settings = self.backend.health_service.settings()
-        post_time = settings.get("POST_TIME") or stories.POST_TIME
-        tz_name = settings.get("TIMEZONE") or stories.TIMEZONE
+        cfg = _resolve_config()
+        post_time = settings.get("POST_TIME") or cfg.post_time
+        tz_name = settings.get("TIMEZONE") or cfg.timezone
         pause_dlg_cls = _resolve_symbol("PauseDialog", PauseDialog)
         dlg = pause_dlg_cls(
             self.backend.clock.local_now(),
