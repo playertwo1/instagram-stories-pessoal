@@ -182,19 +182,33 @@ class UxFramingAndConfigTests(unittest.TestCase):
         self.assertEqual(dlg_reopen.offset_slider.value(), 35)
         self.assertIn("+35%", dlg_reopen.offset_label.text())
 
-        # 3) Unapplied render prompts before rejecting; No keeps open, Yes closes
+        # 3) Unapplied render prompts before rejecting; keep leaves open, discard closes
         dlg_reopen._on_render_done(initial)
-        with patch.object(
-            QMessageBox, "question", return_value=QMessageBox.StandardButton.No
-        ) as q_no:
+        prompt_calls: list[str] = []
+
+        def _make_fake_box(choose_discard: bool):
+            class _FakeBox(QMessageBox):
+                def exec(self) -> int:
+                    prompt_calls.append("exec")
+                    self._chosen = (
+                        self.buttons()[1] if choose_discard else self.defaultButton()
+                    )
+                    return 0
+
+                def clickedButton(self):
+                    return self._chosen
+
+            return _FakeBox
+
+        with patch("stories_app.ui.framing_dialog.QMessageBox", _make_fake_box(False)):
             dlg_reopen.reject()
-            q_no.assert_called_once()
+            self.assertEqual(len(prompt_calls), 1)
             self.assertTrue(dlg_reopen._unapplied_render)
-        with patch.object(
-            QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes
-        ) as q_yes:
+            self.assertFalse(dlg_reopen._closing_confirmed)
+        with patch("stories_app.ui.framing_dialog.QMessageBox", _make_fake_box(True)):
             dlg_reopen.reject()
-            q_yes.assert_called_once()
+            self.assertEqual(len(prompt_calls), 2)
+            self.assertTrue(dlg_reopen._closing_confirmed)
 
         # 4) Missing preview disables offset_slider even in fill mode and reload re-enables it
         reloaded = QPixmap(160, 90)

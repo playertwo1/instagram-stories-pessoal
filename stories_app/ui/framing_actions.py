@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QMessageBox, QWidget
 
-import stories
+from stories_app.engine.runtime import _resolve_config, _resolve_make_thumbnail_fn
 from stories_app.framing import FramedCopyResult, cleanup_abandoned_copies
 from stories_app.sanitizer import sanitize_text
 from stories_app.ui.framing_dialog import FramingDialog
@@ -194,17 +194,18 @@ class WindowFramingActionsMixin:
         try:
             if target_thumb.is_file():
                 target_thumb.unlink()
+            thumb_fn = _resolve_make_thumbnail_fn(_resolve_config())
             if cancel_event is not None:
                 try:
-                    stories.make_thumbnail(
+                    thumb_fn(
                         Path(cand["path"]),
                         output_path=target_thumb,
                         cancel_event=cancel_event,
                     )
                 except TypeError:
-                    stories.make_thumbnail(Path(cand["path"]), output_path=target_thumb)
+                    thumb_fn(Path(cand["path"]), output_path=target_thumb)
             else:
-                stories.make_thumbnail(Path(cand["path"]), output_path=target_thumb)
+                thumb_fn(Path(cand["path"]), output_path=target_thumb)
         except Exception as exc:  # noqa: BLE001  # UI boundary: return preview error to dialog
             err = (
                 sanitize_text(str(exc))

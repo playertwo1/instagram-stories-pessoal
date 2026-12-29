@@ -7,6 +7,7 @@ from collections.abc import Callable
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -24,10 +25,28 @@ __all__ = [
     "EmptyStateCard",
     "TechnicalDetailsDisclosure",
     "clear_tray_icon_cache",
+    "configure_dialog_buttons",
     "create_tray_icon",
     "make_badge",
     "update_badge",
 ]
+
+
+def configure_dialog_buttons(
+    dialog: QDialog,
+    *,
+    default_button: QPushButton | None = None,
+    initial_focus: QWidget | None = None,
+) -> None:
+    """Desativa autoDefault/default em todos os botões do diálogo e aplica botão padrão/foco."""
+    for btn in dialog.findChildren(QPushButton):
+        btn.setAutoDefault(False)
+        btn.setDefault(False)
+    if default_button is not None:
+        default_button.setDefault(True)
+    if initial_focus is not None:
+        initial_focus.setFocus()
+
 
 _TRAY_ICON_CACHE: dict[str, QIcon] = {}
 
@@ -326,6 +345,8 @@ class TechnicalDetailsDisclosure(QWidget):
         if align_right:
             hdr.addStretch(1)
         self.btn_toggle = QPushButton(f"{self._title} ▸")
+        self.btn_toggle.setAutoDefault(False)
+        self.btn_toggle.setDefault(False)
         self.btn_toggle.setCheckable(True)
         self.btn_toggle.setChecked(False)
         self.btn_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -350,7 +371,6 @@ class TechnicalDetailsDisclosure(QWidget):
         box_lay = QVBoxLayout(self.content_box)
         box_lay.setContentsMargins(10, 8, 10, 8)
         box_lay.setSpacing(2)
-
         self.lbl_details = QLabel(text)
         self.lbl_details.setObjectName("Subtle")
         self.lbl_details.setWordWrap(True)
@@ -361,10 +381,8 @@ class TechnicalDetailsDisclosure(QWidget):
             f"background: transparent; border: none; color: {PALETTE['text_secondary']}; font-size: 9pt;"
         )
         box_lay.addWidget(self.lbl_details)
-
         self.content_box.setVisible(False)
         lay.addWidget(self.content_box)
-
         self.btn_toggle.toggled.connect(self._on_toggled)
 
     def _on_toggled(self, expanded: bool) -> None:

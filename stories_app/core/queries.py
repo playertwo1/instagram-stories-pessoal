@@ -349,6 +349,34 @@ def next_video(conn: sqlite3.Connection, cycle_id: int):
     ).fetchone()
 
 
+def count_active_videos(conn: sqlite3.Connection) -> int:
+    """Retorna a quantidade de vídeos únicos ativos no inventário."""
+    row = conn.execute("SELECT count(*) AS n FROM videos WHERE active=1").fetchone()
+    return int(row["n"]) if row is not None else 0
+
+
+def list_cycle_items(conn: sqlite3.Connection, cycle_id: int) -> list[sqlite3.Row]:
+    """Lista os itens do ciclo ordenados por posição com o nome do arquivo."""
+    return conn.execute(
+        """SELECT ci.position, ci.status, v.filename
+           FROM cycle_items ci JOIN videos v ON v.id=ci.video_id
+           WHERE ci.cycle_id=? ORDER BY ci.position""",
+        (cycle_id,),
+    ).fetchall()
+
+
+def list_recent_attempts(
+    conn: sqlite3.Connection, *, limit: int = 5
+) -> list[sqlite3.Row]:
+    """Lista as tentativas mais recentes ordenadas do maior ID para o menor."""
+    return conn.execute(
+        """SELECT a.id, a.local_day, a.status, v.filename, a.story_pk
+           FROM attempts a JOIN videos v ON v.id=a.video_id
+           ORDER BY a.id DESC LIMIT ?""",
+        (limit,),
+    ).fetchall()
+
+
 def get_pause_until(conn: sqlite3.Connection, profile: str | None = None) -> str | None:
     prof = profile or current_profile_name()
     row = conn.execute(

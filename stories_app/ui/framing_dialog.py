@@ -32,6 +32,7 @@ from stories_app.framing import FramedCopyResult, render_framed_copy
 from stories_app.sanitizer import sanitize_text
 from stories_app.ui.framing_preview import FramingPreviewWidget as FramingPreviewWidget
 from stories_app.ui.theme import PALETTE
+from stories_app.ui.widgets import configure_dialog_buttons
 from stories_app.ui.workers import CallableWorker, WorkerPool
 
 _DEFAULT_RELOAD_POOL: WorkerPool | None = None
@@ -59,12 +60,12 @@ class _RenderWorker(QThread):
         cancel_event: threading.Event,
     ) -> None:
         super().__init__()
-        self.source_path = source_path
-        self.mode = mode
-        self.offset = offset
-        self.original_sha256 = original_sha256
-        self.out_dir = out_dir
-        self.cancel_event = cancel_event
+        self.source_path, self.mode, self.offset = source_path, mode, offset
+        self.original_sha256, self.out_dir, self.cancel_event = (
+            original_sha256,
+            out_dir,
+            cancel_event,
+        )
 
     def run(self) -> None:
         try:
@@ -108,9 +109,11 @@ class FramingDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Ajustar para Story (9:16)")
         self.setMinimumSize(720, 520)
-        self.source_path = source_path
-        self.original_sha256 = original_sha256
-        self.out_dir = out_dir
+        self.source_path, self.original_sha256, self.out_dir = (
+            source_path,
+            original_sha256,
+            out_dir,
+        )
         self.open_video_fn = open_video_fn
         self._reload_preview_fn = reload_preview_fn
         self._apply_reloaded_preview_fn = apply_reloaded_preview_fn
@@ -118,15 +121,12 @@ class FramingDialog(QDialog):
         self._src_h = max(1, int(media_check.get("height") or 9))
         self._initial_copy = (
             initial_copy
-            if (
-                initial_copy is not None
-                and initial_copy.original_sha256 == original_sha256
-            )
+            if initial_copy is not None
+            and initial_copy.original_sha256 == original_sha256
             else None
         )
         self.result_copy: FramedCopyResult | None = None
-        self._unapplied_render = False
-        self._closing_confirmed = False
+        self._unapplied_render = self._closing_confirmed = False
         self._cancel_event: threading.Event | None = None
         self._worker: _RenderWorker | None = None
         self._reload_worker_pool: WorkerPool = (
@@ -142,10 +142,7 @@ class FramingDialog(QDialog):
         left_col = QVBoxLayout()
         left_col.setSpacing(8)
         self.preview = FramingPreviewWidget(
-            thumb_pixmap,
-            self._src_w,
-            self._src_h,
-            preview_error=preview_error,
+            thumb_pixmap, self._src_w, self._src_h, preview_error=preview_error
         )
         left_col.addWidget(self.preview, 1)
         self.btn_reload_preview = QPushButton("Recarregar prévia")
@@ -156,13 +153,13 @@ class FramingDialog(QDialog):
             (not self.preview.has_pixmap()) and self._reload_preview_fn is not None
         )
         self.btn_reload_preview.clicked.connect(self._reload_preview)
-        left_col.addWidget(self.btn_reload_preview)
         self.reload_progress = QProgressBar()
         self.reload_progress.setRange(0, 0)
         self.reload_progress.setTextVisible(False)
         self.reload_progress.setFixedHeight(6)
         self.reload_progress.setVisible(False)
-        left_col.addWidget(self.reload_progress)
+        for w in (self.btn_reload_preview, self.reload_progress):
+            left_col.addWidget(w)
         root.addLayout(left_col, 0)
 
         self.right_scroll = QScrollArea()
@@ -188,19 +185,14 @@ class FramingDialog(QDialog):
         mode_col.setSpacing(6)
         self.rb_fit = QRadioButton("Encaixar (vídeo inteiro)")
         self.rb_fill = QRadioButton("Preencher (cortar bordas)")
-        init_mode = self._initial_copy.mode if self._initial_copy is not None else "fit"
-        init_offset = int(
-            round(
-                (self._initial_copy.offset if self._initial_copy is not None else 0.0)
-                * 100
-            )
-        )
+        init_mode = self._initial_copy.mode if self._initial_copy else "fit"
+        raw_offset = self._initial_copy.offset if self._initial_copy else 0.0
+        init_offset = int(round(raw_offset * 100))
         (self.rb_fill if init_mode == "fill" else self.rb_fit).setChecked(True)
         grp = QButtonGroup(self)
-        grp.addButton(self.rb_fit)
-        grp.addButton(self.rb_fill)
-        mode_col.addWidget(self.rb_fit)
-        mode_col.addWidget(self.rb_fill)
+        for rb in (self.rb_fit, self.rb_fill):
+            grp.addButton(rb)
+            mode_col.addWidget(rb)
         right.addLayout(mode_col)
 
         self.offset_label = QLabel("")
@@ -239,12 +231,11 @@ class FramingDialog(QDialog):
         self.btn_render = QPushButton("Gerar cópia local")
         self.btn_render.setObjectName("PrimaryButton")
         self.btn_cancel_render = QPushButton("Cancelar")
-        self.btn_cancel_render.setVisible(False)
         self.btn_preview_copy = QPushButton("Ver cópia")
-        self.btn_preview_copy.setVisible(False)
-        btn_row1.addWidget(self.btn_render)
-        btn_row1.addWidget(self.btn_cancel_render)
-        btn_row1.addWidget(self.btn_preview_copy)
+        for b in (self.btn_cancel_render, self.btn_preview_copy):
+            b.setVisible(False)
+        for b in (self.btn_render, self.btn_cancel_render, self.btn_preview_copy):
+            btn_row1.addWidget(b)
         btn_row1.addStretch(1)
         right.addLayout(btn_row1)
 
@@ -253,8 +244,8 @@ class FramingDialog(QDialog):
         self.btn_apply.setEnabled(False)
         self.btn_close = QPushButton("Fechar")
         btn_row2.addStretch(1)
-        btn_row2.addWidget(self.btn_apply)
-        btn_row2.addWidget(self.btn_close)
+        for b in (self.btn_apply, self.btn_close):
+            btn_row2.addWidget(b)
         right.addLayout(btn_row2)
         self.right_scroll.setWidget(right_container)
         root.addWidget(self.right_scroll, 1)
@@ -267,6 +258,7 @@ class FramingDialog(QDialog):
         self.btn_preview_copy.clicked.connect(self._open_copy)
         self.btn_apply.clicked.connect(self.accept)
         self.btn_close.clicked.connect(self.reject)
+        configure_dialog_buttons(self, default_button=self.btn_render)
         self._on_controls_changed()
 
     def _current_mode(self) -> str:
@@ -371,6 +363,9 @@ class FramingDialog(QDialog):
     def _set_primary_action(self, apply_ready: bool) -> None:
         self.btn_render.setObjectName("" if apply_ready else "PrimaryButton")
         self.btn_apply.setObjectName("PrimaryButton" if apply_ready else "")
+        configure_dialog_buttons(
+            self, default_button=self.btn_apply if apply_ready else self.btn_render
+        )
         for btn in (self.btn_render, self.btn_apply):
             btn.style().unpolish(btn)
             btn.style().polish(btn)
@@ -478,8 +473,7 @@ class FramingDialog(QDialog):
 
     def _on_render_failed(self, message: str) -> None:
         self._finish_worker()
-        self.result_copy = None
-        self._unapplied_render = False
+        self.result_copy, self._unapplied_render = None, False
         self.progress.setVisible(False)
         self.progress.setValue(0)
         self._set_controls_locked(False)
@@ -498,27 +492,33 @@ class FramingDialog(QDialog):
         copy_path = self.result_copy.copy_path
         if not copy_path.is_file():
             msg = "A cópia local 9:16 não foi encontrada no disco. Gere uma nova cópia."
-            self.status_label.setText(msg)
-            self.status_label.setStyleSheet(f"color: {PALETTE['danger']};")
-            QMessageBox.warning(self, "Ver cópia", msg)
-            return
-        try:
-            self.open_video_fn(copy_path)
-        except Exception as exc:  # noqa: BLE001  # UI boundary: report playback launch failure
-            msg = f"Não foi possível abrir a cópia local: {sanitize_text(str(exc))}"
-            self.status_label.setText(msg)
-            self.status_label.setStyleSheet(f"color: {PALETTE['danger']};")
-            QMessageBox.warning(self, "Ver cópia", msg)
+        else:
+            try:
+                self.open_video_fn(copy_path)
+                return
+            except Exception as exc:  # noqa: BLE001  # UI boundary: report playback launch failure
+                msg = f"Não foi possível abrir a cópia local: {sanitize_text(str(exc))}"
+        self.status_label.setText(msg)
+        self.status_label.setStyleSheet(f"color: {PALETTE['danger']};")
+        QMessageBox.warning(self, "Ver cópia", msg)
 
     def _confirm_discard_unapplied(self) -> bool:
         if not self._unapplied_render or self._closing_confirmed:
             return True
-        ans = QMessageBox.question(
-            self,
-            "Descartar cópia local?",
-            "Você gerou uma cópia local 9:16 que ainda não foi aplicada na prévia. Deseja fechar e descartá-la?",
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("Descartar cópia local?")
+        box.setText(
+            "Você gerou uma cópia local 9:16 que ainda não foi aplicada na prévia. Deseja fechar e descartá-la?"
         )
-        if ans == QMessageBox.StandardButton.Yes:
+        btn_keep = box.addButton("Manter cópia", QMessageBox.ButtonRole.RejectRole)
+        btn_discard = box.addButton(
+            "Fechar e descartar", QMessageBox.ButtonRole.DestructiveRole
+        )
+        box.setDefaultButton(btn_keep)
+        box.setEscapeButton(btn_keep)
+        box.exec()
+        if box.clickedButton() is btn_discard:
             self._closing_confirmed = True
             return True
         return False

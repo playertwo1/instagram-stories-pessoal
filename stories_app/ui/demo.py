@@ -5,7 +5,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-import stories
+from stories_app.core.queries import database, ensure_cycle
+from stories_app.core.sync import sync_files
 from stories_app.health import HealthService
 from stories_app.ui.backend import AppBackend
 
@@ -77,7 +78,7 @@ def create_demo_backend(tmp_dir: Path) -> AppBackend:
     vdir = tmp_dir / "cache"
     vdir.mkdir(parents=True, exist_ok=True)
     db_path = tmp_dir / "demo.sqlite3"
-    conn = stories.database(db_path)
+    conn = database(db_path)
     try:
         make_synthetic_mp4(vdir / "fim_de_tarde_demo.mp4", 1080, 1920, "#3a2d4c")
         make_synthetic_mp4(vdir / "praia_horizontal_demo.mp4", 1280, 720, "#26354a")
@@ -86,9 +87,9 @@ def create_demo_backend(tmp_dir: Path) -> AppBackend:
         (vdir / "fim_de_tarde_demo.mp4").write_bytes(b"demo-video-1")
         (vdir / "praia_horizontal_demo.mp4").write_bytes(b"demo-video-2")
         (vdir / "depois_da_chuva_demo.mp4").write_bytes(b"demo-video-3")
-    stories.sync_files(conn, vdir)
+    sync_files(conn, vdir)
     with conn:
-        stories.ensure_cycle(conn)
+        ensure_cycle(conn)
     conn.close()
     demo_env = tmp_dir / "demo.env"
     demo_env.write_text(
