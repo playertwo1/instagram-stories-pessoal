@@ -711,6 +711,114 @@ class UiRecoveryAndPollingPerfTests(unittest.TestCase):
             self.assertTrue(snap_periodic.get("unchanged"))
             self.assertEqual(fp_spy.call_count, 1)
 
+    def test_periodic_poll_failure_invalidates_fingerprint_and_recovers_shell(
+        self,
+    ) -> None:
+        make_synthetic_mp4(self.vdir / "clip.mp4", 1080, 1920, "#112233")
+        conn = stories.database(self.db_path)
+        stories.sync_files(conn, self.vdir)
+        with conn:
+            stories.ensure_cycle(conn)
+        conn.close()
+
+        backend = self._make_backend()
+        state = {"fail_next": False}
+        seen_unchanged: list[bool] = []
+        orig_load = backend.load_snapshot
+
+        def controlled_load(**kwargs: object):
+            if state["fail_next"]:
+                state["fail_next"] = False
+                raise sqlite3.OperationalError("database is locked")
+            snap, thumb, notif = orig_load(**kwargs)  # type: ignore[arg-type]
+            seen_unchanged.append(bool(snap.get("unchanged")))
+            return snap, thumb, notif
+
+        with (
+            patch.object(stories, "media_probe", return_value=probe_vertical_ok()),
+            patch.object(
+                stories, "make_thumbnail", side_effect=lambda p, output_path=None: p
+            ),
+            patch.object(backend, "load_snapshot", side_effect=controlled_load),
+        ):
+            win = MainWindow(backend, tray_available=True)
+            self.addCleanup(win.shutdown_workers)
+            win.show()
+            pump_until(lambda: bool(win.snapshot))
+
+            orig_headline = win.header.lbl_subtitle.text()
+            orig_pill = win.header.lbl_status_pill.text()
+            self.assertEqual(win._snapshot_state, "ready")
+            self.assertIsNotNone(backend._last_snapshot_fingerprint)
+            self.assertTrue(win.banners.banner.isHidden())
+
+            # 1. Transient periodic poll failure on loaded window
+            state["fail_next"] = True
+            fail_seq = win.refresh_snapshot(periodic=True)
+            pump_until(
+                lambda: (
+                    win._snapshot_state == "failed"
+                    and not win.banners.banner.isHidden()
+                )
+            )
+            self.assertEqual(win.header.lbl_status_pill.text(), "Erro ao atualizar")
+            self.assertIn("database is locked", win.banners.banner.lbl_message.text())
+            self.assertIsNone(backend._last_snapshot_fingerprint)
+
+            # 2. First healthy periodic poll with unchanged DB performs full load & restores shell
+            seen_unchanged.clear()
+            recover_seq = win.refresh_snapshot(periodic=True)
+            pump_until(lambda: win._applied_snapshot_seq >= recover_seq)
+            self.assertEqual(seen_unchanged, [False])
+            self.assertEqual(win._snapshot_state, "ready")
+            self.assertEqual(win._snapshot_error, "")
+            self.assertEqual(win.header.lbl_subtitle.text(), orig_headline)
+            self.assertEqual(win.header.lbl_status_pill.text(), orig_pill)
+            self.assertTrue(win.banners.banner.isHidden())
+            self.assertIsNotNone(backend._last_snapshot_fingerprint)
+
+            # 3. Subsequent healthy periodic poll still takes unchanged=True fast path
+            seen_unchanged.clear()
+            fast_seq = win.refresh_snapshot(periodic=True)
+            pump_until(lambda: win._applied_snapshot_seq >= fast_seq)
+            self.assertEqual(seen_unchanged, [True])
+
+            # 4. Out-of-order stale failure does NOT invalidate cache or flip _snapshot_state
+            fp_before = backend._last_snapshot_fingerprint
+            win._on_snapshot_failed(fail_seq, "erro atrasado")
+            self.assertEqual(win._snapshot_state, "ready")
+            self.assertEqual(backend._last_snapshot_fingerprint, fp_before)
+
+            # 5. Defensive unchanged=True recovery directly in _apply_snapshot
+            win._on_snapshot_failed(win._snapshot_seq, "erro defensivo")
+            self.assertEqual(win._snapshot_state, "failed")
+            self.assertFalse(win.banners.banner.isHidden())
+            win._apply_snapshot(
+                {
+                    "unchanged": True,
+                    "tray_state": win.snapshot.get("tray_state", "ready"),
+                    "tray_label": win.snapshot.get("tray_label", "Pronto"),
+                    "pause": win.snapshot.get("pause") or {},
+                },
+                None,
+                None,
+            )
+            self.assertEqual(win._snapshot_state, "ready")
+            self.assertEqual(win._snapshot_error, "")
+            self.assertEqual(win.header.lbl_subtitle.text(), orig_headline)
+            self.assertEqual(win.header.lbl_status_pill.text(), orig_pill)
+            self.assertTrue(win.banners.banner.isHidden())
+
+            # 6. Failure during busy clears _snapshot_state when busy ends
+            win._set_busy(True, "Sincronizando…", op_id="sync", syncing=True)
+            win._on_snapshot_failed(win._snapshot_seq, "falha durante busy")
+            self.assertEqual(win._snapshot_state, "failed")
+            win._set_busy(False)
+            self.assertEqual(win._snapshot_state, "ready")
+            self.assertEqual(win._snapshot_error, "")
+            self.assertEqual(win.header.lbl_status_pill.text(), orig_pill)
+            win.close()
+
 
 if __name__ == "__main__":
     unittest.main()

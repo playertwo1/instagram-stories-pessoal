@@ -81,7 +81,7 @@ class WindowRefreshMixin:
         self._queue_initialized = False
 
     def _has_loaded_snapshot(self) -> bool:
-        return self._snapshot_state == "ready" and bool(self.snapshot)
+        return bool(self.snapshot)
 
     def _is_history_tab_active(self) -> bool:
         return self.tabs.currentWidget() is self.history_tab
@@ -207,9 +207,10 @@ class WindowRefreshMixin:
     def _on_snapshot_failed(self, request_id: int, msg: str) -> None:
         if request_id < self._snapshot_seq:
             return
+        self._snapshot_state = "failed"
+        self._snapshot_error = msg
+        self.backend.invalidate_snapshot_cache()
         if not self._has_loaded_snapshot():
-            self._snapshot_state = "failed"
-            self._snapshot_error = msg
             if not self._busy:
                 self.header.set_error_state(msg)
                 self.footer.set_error()

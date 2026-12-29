@@ -19,7 +19,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-import stories
+from stories_app.core.config import current_profile_name
+from stories_app.engine.runtime import _resolve_config
 from stories_app.framing import FramedCopyResult
 from stories_app.scheduler_info import invalidate_windows_task_cache, update_task_time
 from stories_app.ui.actions import WindowActionsMixin
@@ -78,48 +79,38 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
         self._two_factor_bridge = TwoFactorBridge(parent=self)
         if not self.backend.is_demo and self.backend.two_factor_code_provider is None:
             self.backend.two_factor_code_provider = self._two_factor_bridge.request_code
-
         self.setWindowTitle(
             "Stories Pessoal" + (" · Demonstração" if backend.is_demo else "")
         )
         self.setMinimumSize(760, 560)
         self.resize(960, 740)
-
         central = QWidget()
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
         root.setContentsMargins(18, 16, 18, 14)
         root.setSpacing(12)
-
         self.header = HeaderBar()
         self.header.sync_requested.connect(self.trigger_sync)
         self.header.pause_requested.connect(self.trigger_pause_or_resume)
-        root.addWidget(self.header)
-
         self.banners = ShellBanners()
-        root.addWidget(self.banners)
         self.updates = UpdateManager(
-            self, state_dir=backend.lock_path.parent, app_dir=stories.ROOT
+            self, state_dir=backend.lock_path.parent, app_dir=_resolve_config().root
         )
-        root.addWidget(self.updates.bar)
+        for w in (self.header, self.banners, self.updates.bar):
+            root.addWidget(w)
         self._build_tabs(root)
-
         self.footer = FooterBar()
         self.footer.register_task_requested.connect(self.trigger_register_task)
         self.footer.startup_toggled.connect(self._on_startup_toggled)
         root.addWidget(self.footer)
         self.updates.bind_ui()
-
         self.ui_controller.busy_changed.connect(self._on_busy_changed)
         self.ui_controller.feedback_requested.connect(self.banners.show_feedback)
         self._setup_shortcuts()
-
-        # Atualização periódica somente leitura (nunca cria rodada nem publica)
         self.poll_timer = QTimer(self)
         self.poll_timer.setInterval(60_000)
         self.poll_timer.timeout.connect(self._on_poll_timer)
         self.poll_timer.start()
-
         self.refresh_snapshot()
         self._startup_diag_timer = QTimer(self)
         self._startup_diag_timer.setSingleShot(True)
@@ -369,6 +360,8 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
             self._emit_tray_notification(notif)
             return
         if snap.get("unchanged"):
+            if self._snapshot_state == "failed" and self.snapshot:
+                self._restore_shell_from_snapshot(include_ui=not self._busy)
             self._sync_tray_pause_menu(pause)
             if not self._busy:
                 self._update_tray_appearance(
@@ -495,6 +488,24 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
         self.ui_controller.end_operation()
         return True
 
+    def _restore_shell_from_snapshot(
+        self, *, include_ui: bool = True, include_tabs: bool = False
+    ) -> None:
+        self._snapshot_state, self._snapshot_error = "ready", ""
+        if not include_ui:
+            return
+        snap = self.snapshot
+        self.header.lbl_subtitle.setText(snap.get("headline") or "")
+        self.header.update_status_badge(snap)
+        self._update_banner(snap)
+        if include_tabs:
+            self._update_next_tab(snap)
+            self._update_footer(snap)
+            self._update_tray_appearance(
+                snap.get("tray_state", "ready"),
+                f"Stories Pessoal — {snap.get('tray_label', 'Pronto')}",
+            )
+
     def _on_busy_changed(self, busy: bool) -> None:
         for w in (
             self.header.btn_sync,
@@ -534,29 +545,21 @@ class MainWindow(WindowTrayMixin, WindowRefreshMixin, WindowActionsMixin, QMainW
             return
         self.banners.progress_bar.stop()
         if self._has_loaded_snapshot():
-            self.header.lbl_subtitle.setText(self.snapshot.get("headline") or "")
-            self.header.update_status_badge(self.snapshot)
-            self._update_next_tab(self.snapshot)
-            self._update_banner(self.snapshot)
-            self._update_footer(self.snapshot)
-            self._update_tray_appearance(
-                self.snapshot.get("tray_state", "ready"),
-                f"Stories Pessoal — {self.snapshot.get('tray_label', 'Pronto')}",
-            )
+            self._restore_shell_from_snapshot(include_tabs=True)
         else:
             self._sync_unloaded_shell_state()
 
 
 def run_gui(*, minimized: bool = False, demo: bool = False) -> int:
     if not demo:
-        install_crash_log(stories.ROOT / "logs")
+        install_crash_log(_resolve_config().root / "logs")
     inst = QApplication.instance()
     app = inst if isinstance(inst, QApplication) else QApplication(sys.argv)
     app.setApplicationName("Stories Pessoal")
     app.setStyleSheet(APP_QSS)
     demo_tmp = tempfile.TemporaryDirectory(prefix="stories_demo_") if demo else None
     backend = create_demo_backend(Path(demo_tmp.name)) if demo_tmp else AppBackend()
-    guard = SingleInstanceGuard("demo" if demo else stories.current_profile_name())
+    guard = SingleInstanceGuard("demo" if demo else current_profile_name())
     if not guard.try_acquire():
         return 0
     tray_available = QSystemTrayIcon.isSystemTrayAvailable()

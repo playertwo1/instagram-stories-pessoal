@@ -80,8 +80,8 @@ def _resolve_make_thumbnail_fn(config: RuntimeConfig) -> Callable[..., Path]:
     stories_mod = _loaded_stories_module()
     if stories_mod is not None:
         return stories_mod.make_thumbnail
-    return lambda p, output_path=None: _core_make_thumbnail(
-        p, output_path=output_path, config=config
+    return lambda p, output_path=None, cancel_event=None: _core_make_thumbnail(
+        p, output_path=output_path, config=config, cancel_event=cancel_event
     )
 
 

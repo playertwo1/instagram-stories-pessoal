@@ -12,8 +12,9 @@ from pathlib import Path
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
 
-import stories
 from stories_app import settings_store
+from stories_app.core.publish import auth_client as _core_auth_client
+from stories_app.core.queries import database as _core_database
 from stories_app.engine import (
     Clock,
     IncidentTracker,
@@ -27,6 +28,11 @@ from stories_app.engine import (
     resolve_attempt,
     set_pause_until,
     sync_queue,
+)
+from stories_app.engine.runtime import (
+    _loaded_stories_module,
+    _resolve_config,
+    _resolve_make_thumbnail_fn,
 )
 from stories_app.framing import FramedCopyResult
 from stories_app.health import HealthService
@@ -62,19 +68,20 @@ class AppBackend:
         register_task_fn: Callable[[str], tuple[bool, str]] | None = None,
         is_demo: bool = False,
     ) -> None:
-        self.db_path = db_path or stories.DB_PATH
-        self.video_dir = video_dir or stories.VIDEO_DIR
-        self.work_dir = work_dir or stories.WORK_DIR
-        self.thumb_dir = thumb_dir or (stories.STATE_DIR / "ui_thumbs")
-        self.lock_path = lock_path or (stories.STATE_DIR / "process.lock")
-        self.session_path = session_path or stories.SESSION_PATH
+        cfg = _resolve_config()
+        self.db_path = db_path or cfg.db_path
+        self.video_dir = video_dir or cfg.video_dir
+        self.work_dir = work_dir or cfg.work_dir
+        self.thumb_dir = thumb_dir or (cfg.state_dir / "ui_thumbs")
+        self.lock_path = lock_path or (cfg.state_dir / "process.lock")
+        self.session_path = session_path or cfg.session_path
         self.clock = clock or Clock()
         self.drive_sync_fn = drive_sync_fn
         self.uploader = uploader
         self.schedule_inspector = schedule_inspector
         self.open_video_fn = open_video_fn or self._default_open_video
         self.startup_toggle_fn = startup_toggle_fn or (
-            lambda enabled: set_start_with_windows(enabled, stories.ROOT)
+            lambda enabled: set_start_with_windows(enabled, _resolve_config().root)
         )
         self.two_factor_code_provider = two_factor_code_provider
         self.register_task_fn = register_task_fn
@@ -87,28 +94,42 @@ class AppBackend:
         self._notifications_drained: bool = False
         self.last_framed_thumb_error: str | None = None
 
+    def _login_instagram(self):
+        stories_mod = _loaded_stories_module()
+        if stories_mod is not None and hasattr(stories_mod, "auth_client"):
+            return stories_mod.auth_client(
+                interactive=False, code_provider=self.two_factor_code_provider
+            )
+        return _core_auth_client(
+            interactive=False,
+            code_provider=self.two_factor_code_provider,
+            config=_resolve_config(),
+        )
+
     @property
     def health_service(self) -> HealthService:
         """Serviço de configuração/diagnóstico; por padrão usa o .env e o ambiente reais."""
         if self._health_service is None:
+            cfg = _resolve_config()
             self._health_service = HealthService(
-                env_path=stories.ROOT / ".env",
+                env_path=cfg.root / ".env",
                 video_dir=self.video_dir,
                 state_dir=self.db_path.parent,
                 session_path=self.session_path,
                 db_path=self.db_path,
-                stories_module=stories,
+                stories_module=_loaded_stories_module(),
                 schedule_inspector=self.schedule_inspector or inspect_windows_task,
                 register_task_fn=self.register_task_fn,
-                login_fn=lambda: stories.auth_client(
-                    interactive=False, code_provider=self.two_factor_code_provider
-                ),
-                app_root=stories.ROOT,
+                login_fn=self._login_instagram,
+                app_root=cfg.root,
             )
         return self._health_service
 
     def _connect(self) -> sqlite3.Connection:
-        return stories.database(self.db_path)
+        stories_mod = _loaded_stories_module()
+        if stories_mod is not None and hasattr(stories_mod, "database"):
+            return stories_mod.database(self.db_path)
+        return _core_database(self.db_path, config=_resolve_config())
 
     def _default_open_video(self, path: Path) -> None:
         if os.name == "nt":
@@ -242,7 +263,7 @@ class AppBackend:
         env_path = (
             self._health_service.env_path
             if self._health_service is not None
-            else (stories.ROOT / ".env")
+            else (_resolve_config().root / ".env")
         )
         cache_version = (
             self._health_service.cache_version
@@ -258,6 +279,10 @@ class AppBackend:
             self.is_demo,
             self._schedule_cache_key(),
         )
+
+    def invalidate_snapshot_cache(self) -> None:
+        """Invalida a assinatura do último snapshot para forçar recarga completa no próximo poll."""
+        self._last_snapshot_fingerprint = None
 
     def _compute_state_fingerprint(self, conn: sqlite3.Connection) -> tuple:
         return self._compose_state_fingerprint(
@@ -330,7 +355,7 @@ class AppBackend:
                     except OSError:
                         pass
                     try:
-                        stories.make_thumbnail(
+                        _resolve_make_thumbnail_fn(_resolve_config())(
                             Path(cand["path"]), output_path=target_thumb
                         )
                     except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -472,7 +497,9 @@ class AppBackend:
             except OSError:
                 pass
             try:
-                stories.make_thumbnail(framed_copy.copy_path, output_path=target_thumb)
+                _resolve_make_thumbnail_fn(_resolve_config())(
+                    framed_copy.copy_path, output_path=target_thumb
+                )
             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                 self.last_framed_thumb_error = (
                     sanitize_text(str(exc))

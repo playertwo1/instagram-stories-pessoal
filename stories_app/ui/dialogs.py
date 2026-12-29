@@ -27,7 +27,11 @@ from stories_app import settings_store
 from stories_app.engine import compute_next_scheduled_run
 from stories_app.framing import FramedCopyResult
 from stories_app.ui.theme import PALETTE
-from stories_app.ui.widgets import TechnicalDetailsDisclosure, make_badge
+from stories_app.ui.widgets import (
+    TechnicalDetailsDisclosure,
+    configure_dialog_buttons,
+    make_badge,
+)
 
 
 class ConfirmPublishDialog(QDialog):
@@ -128,6 +132,9 @@ class ConfirmPublishDialog(QDialog):
 
         self.btn_cancel.clicked.connect(self.reject)
         self.btn_confirm.clicked.connect(self.accept)
+        configure_dialog_buttons(
+            self, default_button=self.btn_confirm, initial_focus=self.pause_checkbox
+        )
 
 
 class PauseDialog(QDialog):
@@ -188,16 +195,19 @@ class PauseDialog(QDialog):
 
         btns = QHBoxLayout()
         btns.addStretch(1)
-        btn_cancel = QPushButton("Cancelar")
-        btn_ok = QPushButton("Confirmar pausa")
-        btn_ok.setObjectName("PrimaryButton")
-        btns.addWidget(btn_cancel)
-        btns.addWidget(btn_ok)
+        self.btn_cancel = QPushButton("Cancelar")
+        self.btn_ok = QPushButton("Confirmar pausa")
+        self.btn_ok.setObjectName("PrimaryButton")
+        btns.addWidget(self.btn_cancel)
+        btns.addWidget(self.btn_ok)
         layout.addLayout(btns)
 
         self.date_edit.dateChanged.connect(self._update_preview)
-        btn_cancel.clicked.connect(self.reject)
-        btn_ok.clicked.connect(self.accept)
+        self.btn_cancel.clicked.connect(self.reject)
+        self.btn_ok.clicked.connect(self.accept)
+        configure_dialog_buttons(
+            self, default_button=self.btn_ok, initial_focus=self.date_edit
+        )
         self._update_preview()
 
     def selected_iso_day(self) -> str:
@@ -266,6 +276,9 @@ class ResolveAttemptDialog(QDialog):
         self.btn_yes.clicked.connect(lambda: self._finish("posted"))
         self.btn_no.clicked.connect(lambda: self._finish("not-posted"))
         self.btn_close.clicked.connect(self.reject)
+        configure_dialog_buttons(
+            self, default_button=self.btn_close, initial_focus=self.btn_close
+        )
 
     def _finish(self, res: str) -> None:
         self.chosen_resolution = res
@@ -314,9 +327,11 @@ class TwoFactorDialog(QDialog):
         self.ed_code.textChanged.connect(
             lambda txt: self.btn_confirm.setEnabled(bool(txt.strip()))
         )
-        self.ed_code.returnPressed.connect(self._try_accept)
         self.btn_cancel.clicked.connect(self.reject)
         self.btn_confirm.clicked.connect(self._try_accept)
+        configure_dialog_buttons(
+            self, default_button=self.btn_confirm, initial_focus=self.ed_code
+        )
 
     def _try_accept(self) -> None:
         if self.ed_code.text().strip():
