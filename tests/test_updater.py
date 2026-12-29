@@ -9,6 +9,7 @@ import os
 import tempfile
 import unittest
 import urllib.error
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -269,6 +270,19 @@ class UpdateUiTests(unittest.TestCase):
             self.updates.bar.btn_install.click()
             pump_until(lambda: quit_.called)
         launch.assert_called_once_with(target, INFO, self.updates.app_dir)
+
+    def test_newer_release_discards_previously_downloaded_installer(self) -> None:
+        self._find()
+        old = self.dir / NAME
+        old.write_bytes(PAYLOAD)
+        self.updates._downloaded_path = old
+        self.updates._on_checked(INFO)
+        self.assertEqual(self.updates._downloaded_path, old)
+
+        newer = replace(INFO, version="v9.1.0", sha256="0" * 64)
+        self.updates._on_checked(newer)
+        self.assertIsNone(self.updates._downloaded_path)
+        self.assertEqual(self.updates.available, newer)
 
     def test_install_blocked_by_running_engine_or_unsaved_config(self) -> None:
         self._find()

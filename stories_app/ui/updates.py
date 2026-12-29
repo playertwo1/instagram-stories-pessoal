@@ -480,7 +480,12 @@ class UpdateManager(QObject):
             self.check()
 
     def check(self, *, manual: bool = False) -> None:
-        if self._checking or self.win._shutting_down:
+        if (
+            self._checking
+            or self._download_worker is not None
+            or self._launching
+            or self.win._shutting_down
+        ):
             return
         if not updater.can_self_update():
             if manual:
@@ -523,6 +528,8 @@ class UpdateManager(QObject):
             self._sync_footer_pill()
             return
 
+        if self.available is None or self.available.sha256 != result.sha256:
+            self._downloaded_path = None
         self.available = result
         self._show_available_bar()
         if self._act_check is not None:
